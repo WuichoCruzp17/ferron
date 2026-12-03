@@ -1,12 +1,17 @@
 # Primera publicación de Ferron
 
-Ferron se distribuye como un paquete npm ESM con binarios NAPI dentro del mismo
+Ferron se distribuye como `@ferron-engine/batch`, un paquete npm ESM con binarios NAPI dentro del mismo
 tarball. La primera matriz de publicación cubre Node.js 24 en Windows x64
 (MSVC), Linux x64 (glibc), macOS Apple Silicon y macOS Intel.
 
+El nombre instalado usa el ámbito de la organización npm `@ferron-engine`.
+Crea esa organización o confirma que tu cuenta tenga permiso de publicación
+en ella antes de intentar publicar. El repositorio de GitHub conserva su
+propietario actual.
+
 ## Preparar y verificar el candidato
 
-1. Comprueba el nombre con `npm view ferron name version --registry=https://registry.npmjs.org`.
+1. Comprueba el nombre con `npm view @ferron-engine/batch name version --registry=https://registry.npmjs.org`.
 2. Lleva los cambios a GitHub y ejecuta **Ferron release candidate** desde
    **Actions**. El workflow compila y prueba cada binario en su plataforma,
    reúne los binarios en un tarball y verifica la instalación de ese mismo
@@ -14,15 +19,15 @@ tarball. La primera matriz de publicación cubre Node.js 24 en Windows x64
 3. Cuando todos los jobs terminen correctamente, descarga el artefacto
    `ferron-npm-tarball`. Usa ese tarball validado para publicar.
 4. Confirma el registro y la cuenta con `npm whoami --registry=https://registry.npmjs.org`
-   y revisa el contenido con `npm publish /ruta/al/ferron-0.1.0.tgz --dry-run --access public`.
+   y revisa el contenido con `npm publish /ruta/al/ferron-engine-batch-0.1.0.tgz --dry-run --access public`.
    Con la autorización y la autenticación requeridas por npm, ejecuta:
 
    ```sh
-   npm publish /ruta/al/ferron-0.1.0.tgz --access public --registry=https://registry.npmjs.org
-   npm view ferron@0.1.0 version dist.integrity --registry=https://registry.npmjs.org
+   npm publish /ruta/al/ferron-engine-batch-0.1.0.tgz --access public --registry=https://registry.npmjs.org
+   npm view @ferron-engine/batch@0.1.0 version dist.integrity --registry=https://registry.npmjs.org
    ```
 
-5. Instala `ferron@0.1.0` desde npm en un proyecto limpio y ejecuta un CSV de
+5. Instala `@ferron-engine/batch@0.1.0` desde npm en un proyecto limpio y ejecuta un CSV de
    prueba con la API pública. Registra las plataformas verificadas. En TyORM,
    sustituye la referencia al tarball por la versión publicada después de
    verificar el importador PostgreSQL.

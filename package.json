@@ -1,5 +1,5 @@
 {
-    "name":  "ferron",
+    "name":  "@ferron-engine/batch",
     "version":  "0.1.0",
     "description":  "Rust-powered CSV batch validation, classification and dispatch for Node.js",
     "license":  "MIT",

@@ -80,7 +80,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: ferron-npm-tarball
-          path: release/ferron-*.tgz
+          path: release/ferron-engine-batch-*.tgz
           if-no-files-found: error
 
   smoke:
@@ -107,4 +107,4 @@ jobs:
           name: ferron-npm-tarball
           path: release
       - shell: bash
-        run: node scripts/test-packed-consumer.mjs release/ferron-*.tgz
+        run: node scripts/test-packed-consumer.mjs release/ferron-engine-batch-*.tgz

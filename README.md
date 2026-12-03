@@ -28,7 +28,7 @@ pnpm pack
 El ejemplo espera un archivo `customers.csv` con el encabezado `id` y al menos una fila con un entero. El ejecutor inyectado recibe cada bloque de registros y devuelve su número de filas afectadas.
 
 ```ts
-import { executeBatch, type BatchEntitySchema } from 'ferron';
+import { executeBatch, type BatchEntitySchema } from '@ferron-engine/batch';
 
 const schema: BatchEntitySchema = {
     entityName: 'Customer',
@@ -70,6 +70,6 @@ El modo `full` conserva los resultados individuales. El modo `metrics` conserva 
 
 ## Distribución y migración
 
-Instala el tarball generado con `npm install /ruta/al/ferron-0.1.0.tgz`. Compila y empaqueta en la plataforma del consumidor para incluir su binario nativo. El nombre local del paquete es `ferron`. El procedimiento para preparar un tarball multiplataforma y publicar la primera versión está en [la guía de publicación](docs/release.md).
+Instala el tarball generado con `npm install /ruta/al/ferron-engine-batch-0.1.0.tgz`. Compila y empaqueta en la plataforma del consumidor para incluir su binario nativo. El paquete npm se llama `@ferron-engine/batch`. El procedimiento para preparar un tarball multiplataforma y publicar la primera versión está en [la guía de publicación](docs/release.md).
 
 Ferron deriva del módulo Batch y del lector CSV de TyORM. El consumidor TyORM puede seguir usando sus metadatos, transacciones y `Repository.saveMany` mediante un ejecutor inyectado. La migración del ejemplo PostgreSQL al paquete Ferron se realiza en TyORM.

@@ -35,14 +35,15 @@ try {
         run('npm', npmArgs);
     }
 
-    assert.deepEqual((await readdir(join(directory, 'node_modules'))).filter(name => !name.startsWith('.')), ['ferron']);
-    const files = await readdir(join(directory, 'node_modules', 'ferron'));
+    assert.deepEqual((await readdir(join(directory, 'node_modules'))).filter(name => !name.startsWith('.')), ['@ferron-engine']);
+    assert.deepEqual(await readdir(join(directory, 'node_modules', '@ferron-engine')), ['batch']);
+    const files = await readdir(join(directory, 'node_modules', '@ferron-engine', 'batch'));
     for (const name of ['crates', 'src', 'target', 'tests', 'typescript']) {
         assert(!files.includes(name), `Unexpected package directory: ${name}`);
     }
 
     await writeFile(join(directory, 'consumer.mts'), `
-import { executeBatch, CsvTrim, type BatchEntitySchema } from 'ferron';
+import { executeBatch, CsvTrim, type BatchEntitySchema } from '@ferron-engine/batch';
 
 const schema: BatchEntitySchema = {
     entityName: 'Customer',
