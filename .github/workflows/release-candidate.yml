@@ -1,0 +1,110 @@
+name: Ferron release candidate
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and test (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2022
+            target: win32-x64-msvc
+          - runner: ubuntu-22.04
+            target: linux-x64-gnu
+          - runner: macos-15
+            target: darwin-arm64
+          - runner: macos-15-intel
+            target: darwin-x64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: rustup toolchain install stable --profile minimal
+      - run: rustup default stable
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm typecheck
+      - run: cargo test --locked --workspace
+      - run: pnpm run test:typescript
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ matrix.target }}
+          path: index.${{ matrix.target }}.node
+          if-no-files-found: error
+      - if: matrix.target == 'linux-x64-gnu'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ferron-javascript
+          path: |
+            dist/
+            index.js
+            index.d.ts
+          if-no-files-found: error
+
+  package:
+    name: Assemble npm tarball
+    needs: build
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          name: ferron-javascript
+          path: .
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: native-*
+          path: .
+          merge-multiple: true
+      - run: pnpm pack --pack-destination release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ferron-npm-tarball
+          path: release/ferron-*.tgz
+          if-no-files-found: error
+
+  smoke:
+    name: Install packed candidate (${{ matrix.runner }})
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-2022, ubuntu-22.04, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@v4
+        with:
+          name: ferron-npm-tarball
+          path: release
+      - shell: bash
+        run: node scripts/test-packed-consumer.mjs release/ferron-*.tgz

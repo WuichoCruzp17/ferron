@@ -70,6 +70,6 @@ El modo `full` conserva los resultados individuales. El modo `metrics` conserva 
 
 ## Distribución y migración
 
-Instala el tarball generado con `npm install /ruta/al/ferron-0.1.0.tgz`. Compila y empaqueta en la plataforma del consumidor para incluir su binario nativo. El nombre local del paquete es `ferron`. La publicación y la matriz de binarios se prepararán en una fase posterior.
+Instala el tarball generado con `npm install /ruta/al/ferron-0.1.0.tgz`. Compila y empaqueta en la plataforma del consumidor para incluir su binario nativo. El nombre local del paquete es `ferron`. El procedimiento para preparar un tarball multiplataforma y publicar la primera versión está en [la guía de publicación](docs/release.md).
 
 Ferron deriva del módulo Batch y del lector CSV de TyORM. El consumidor TyORM puede seguir usando sus metadatos, transacciones y `Repository.saveMany` mediante un ejecutor inyectado. La migración del ejemplo PostgreSQL al paquete Ferron se realiza en TyORM.

@@ -1,0 +1,33 @@
+# Primera publicación de Ferron
+
+Ferron se distribuye como un paquete npm ESM con binarios NAPI dentro del mismo
+tarball. La primera matriz de publicación cubre Node.js 24 en Windows x64
+(MSVC), Linux x64 (glibc), macOS Apple Silicon y macOS Intel.
+
+## Preparar y verificar el candidato
+
+1. Comprueba el nombre con `npm view ferron name version --registry=https://registry.npmjs.org`.
+2. Lleva los cambios a GitHub y ejecuta **Ferron release candidate** desde
+   **Actions**. El workflow compila y prueba cada binario en su plataforma,
+   reúne los binarios en un tarball y verifica la instalación de ese mismo
+   tarball en las cuatro plataformas.
+3. Cuando todos los jobs terminen correctamente, descarga el artefacto
+   `ferron-npm-tarball`. Usa ese tarball validado para publicar.
+4. Confirma el registro y la cuenta con `npm whoami --registry=https://registry.npmjs.org`
+   y revisa el contenido con `npm publish /ruta/al/ferron-0.1.0.tgz --dry-run --access public`.
+   Con la autorización y la autenticación requeridas por npm, ejecuta:
+
+   ```sh
+   npm publish /ruta/al/ferron-0.1.0.tgz --access public --registry=https://registry.npmjs.org
+   npm view ferron@0.1.0 version dist.integrity --registry=https://registry.npmjs.org
+   ```
+
+5. Instala `ferron@0.1.0` desde npm en un proyecto limpio y ejecuta un CSV de
+   prueba con la API pública. Registra las plataformas verificadas. En TyORM,
+   sustituye la referencia al tarball por la versión publicada después de
+   verificar el importador PostgreSQL.
+
+El workflow prepara artefactos y ejecuta pruebas. La publicación se realiza de
+forma manual sobre el tarball validado. Un `404` en `npm view` indica que el
+registro no devolvió el paquete en la consulta, y el primer intento de
+publicación sigue sujeto a las reglas de nombres y permisos de npm.
