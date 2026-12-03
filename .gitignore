@@ -1,0 +1,7 @@
+node_modules/
+dist/
+target/
+*.node
+*.tgz
+.napi-rs-filesystem-transaction.swp
+.env

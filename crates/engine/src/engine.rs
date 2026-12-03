@@ -1,0 +1,1042 @@
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
+
+use ferron_csv::contracts::{CsvChunk, RawBatchRecord};
+use ferron_csv::streaming::CsvSession;
+use serde::{Deserialize, Serialize};
+use serde_json::{Number, Value};
+use thiserror::Error;
+
+use crate::config::{BatchConfig, BatchEntityColumn, BatchReportMode, BatchSourcePosition};
+use crate::rules::{BatchAction, ClassifiedBatchItem};
+
+const REPORT_SAMPLE_LIMIT: usize = 100;
+
+#[derive(Debug, Error)]
+pub enum BatchEngineError {
+    #[error("Invalid batch configuration: {0}")]
+    InvalidConfiguration(String),
+    #[error("Batch protocol error: {0}")]
+    Protocol(String),
+    #[error("Batch source error: {0}")]
+    Source(String),
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "state", rename_all = "camelCase")]
+pub enum BatchNextWork {
+    Work { work: ClassifiedBatchChunk },
+    Waiting,
+    Complete,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClassifiedBatchChunk {
+    pub chunk_id: String,
+    pub sequence: u64,
+    pub action: BatchAction,
+    pub items: Vec<ClassifiedBatchItem>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BatchWorkCompletion {
+    pub chunk_id: String,
+    pub started: bool,
+    pub succeeded: bool,
+    pub affected_rows: Option<u64>,
+    pub result_count: Option<u64>,
+    pub error: Option<BatchCompletionError>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BatchCompletionError {
+    pub code: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchExecutionReport {
+    pub status: BatchExecutionStatus,
+    pub duration_ms: u64,
+    pub metrics: BatchExecutionMetrics,
+    pub items: Vec<BatchItemOutcome>,
+    pub errors: Vec<BatchExecutionError>,
+    pub chunks: Vec<BatchChunkOutcome>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum BatchExecutionStatus {
+    Completed,
+    PartialSuccess,
+    Failed,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchExecutionMetrics {
+    pub total_read: u64,
+    pub valid_count: u64,
+    pub inserted_count: u64,
+    pub updated_count: u64,
+    pub upserted_count: u64,
+    pub api_dispatched_count: u64,
+    pub rejected_count: u64,
+    pub failed_count: u64,
+    pub unknown_count: u64,
+    pub undispatched_count: u64,
+    pub undelivered_source_count: u64,
+    pub chunks_processed: u64,
+    pub chunks_succeeded: u64,
+    pub chunks_failed: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum BatchItemOutcomeStatus {
+    Succeeded,
+    Failed,
+    Rejected,
+    Undispatched,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchItemOutcome {
+    pub record_index: u64,
+    pub source_line: u64,
+    pub source_position: BatchSourcePosition,
+    pub record_identifier: Option<BTreeMap<String, Value>>,
+    pub action: Option<BatchAction>,
+    pub status: BatchItemOutcomeStatus,
+    pub errors: Vec<BatchStructuredError>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum BatchFailureStage {
+    SourceIngestion,
+    BusinessRule,
+    DbExecution,
+    ApiExecution,
+    Job,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchStructuredError {
+    pub stage: BatchFailureStage,
+    pub code: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchExecutionError {
+    pub scope: &'static str,
+    pub stage: BatchFailureStage,
+    pub code: String,
+    pub message: String,
+    pub chunk_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum BatchChunkOutcomeStatus {
+    Succeeded,
+    Unknown,
+    Undispatched,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchChunkOutcome {
+    pub chunk_id: String,
+    pub action: BatchAction,
+    pub status: BatchChunkOutcomeStatus,
+    pub item_count: usize,
+    pub affected_rows: Option<u64>,
+    pub result_count: Option<u64>,
+}
+
+struct PendingChunk {
+    chunk: ClassifiedBatchChunk,
+}
+
+pub struct BatchEngine {
+    config: BatchConfig,
+    source: Option<CsvSession<std::fs::File>>,
+    headers: Vec<String>,
+    pending: VecDeque<PendingChunk>,
+    in_flight: HashMap<String, ClassifiedBatchChunk>,
+    next_chunk_sequence: u64,
+    metrics: BatchExecutionMetrics,
+    items: Vec<BatchItemOutcome>,
+    errors: Vec<BatchExecutionError>,
+    chunks: Vec<BatchChunkOutcome>,
+    stop_scheduling: bool,
+    cancelled: bool,
+    fatal: bool,
+    cancellation: Arc<AtomicBool>,
+    started_at: Instant,
+}
+
+impl BatchEngine {
+    pub fn open(
+        path: impl AsRef<Path>,
+        config_json: &str,
+        cancellation: Arc<AtomicBool>,
+    ) -> Result<Self, BatchEngineError> {
+        let config: BatchConfig = serde_json::from_str(config_json)
+            .map_err(|error| BatchEngineError::InvalidConfiguration(error.to_string()))?;
+        config
+            .validate()
+            .map_err(BatchEngineError::InvalidConfiguration)?;
+        let reader_options = config
+            .csv_reader_options()
+            .map_err(BatchEngineError::InvalidConfiguration)?;
+        let source = CsvSession::from_path(path, reader_options)
+            .map_err(|error| BatchEngineError::Source(error.to_string()))?;
+        let headers = if let Some(headers) = source.headers() {
+            headers.to_vec()
+        } else {
+            config
+                .schema
+                .columns
+                .iter()
+                .map(|column| column.property_name.clone())
+                .collect()
+        };
+        Self::validate_headers(&config, &headers)?;
+
+        Ok(Self {
+            config,
+            source: Some(source),
+            headers,
+            pending: VecDeque::new(),
+            in_flight: HashMap::new(),
+            next_chunk_sequence: 1,
+            metrics: BatchExecutionMetrics::default(),
+            items: Vec::new(),
+            errors: Vec::new(),
+            chunks: Vec::new(),
+            stop_scheduling: false,
+            cancelled: false,
+            fatal: false,
+            cancellation,
+            started_at: Instant::now(),
+        })
+    }
+
+    fn validate_headers(config: &BatchConfig, headers: &[String]) -> Result<(), BatchEngineError> {
+        let schema_properties: HashSet<&str> = config
+            .schema
+            .columns
+            .iter()
+            .map(|column| column.property_name.as_str())
+            .collect();
+        let mut seen = HashSet::new();
+        for header in headers {
+            if !seen.insert(header.as_str()) {
+                return Err(BatchEngineError::InvalidConfiguration(format!(
+                    "Duplicate input header \"{header}\"."
+                )));
+            }
+            if !schema_properties.contains(header.as_str()) {
+                return Err(BatchEngineError::InvalidConfiguration(format!(
+                    "Input header \"{header}\" does not match an entity property."
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn next_work(&mut self) -> Result<BatchNextWork, BatchEngineError> {
+        self.observe_cancellation();
+
+        if self.stop_scheduling {
+            return Ok(if self.in_flight.is_empty() {
+                BatchNextWork::Complete
+            } else {
+                BatchNextWork::Waiting
+            });
+        }
+        if self.in_flight.len() >= self.config.concurrency {
+            return Ok(BatchNextWork::Waiting);
+        }
+
+        loop {
+            self.observe_cancellation();
+            if self.stop_scheduling {
+                return Ok(if self.in_flight.is_empty() {
+                    BatchNextWork::Complete
+                } else {
+                    BatchNextWork::Waiting
+                });
+            }
+
+            if let Some(pending) = self.pending.pop_front() {
+                let chunk = pending.chunk;
+                let chunk_id = chunk.chunk_id.clone();
+                if self
+                    .in_flight
+                    .insert(chunk_id.clone(), chunk.clone())
+                    .is_some()
+                {
+                    return Err(BatchEngineError::Protocol(format!(
+                        "Duplicate in-flight chunk ID \"{chunk_id}\"."
+                    )));
+                }
+                return Ok(BatchNextWork::Work { work: chunk });
+            }
+
+            let Some(source) = self.source.as_mut() else {
+                return Ok(self.end_of_source());
+            };
+            match source.next_chunk() {
+                Ok(Some(chunk)) => self.process_csv_chunk(chunk),
+                Ok(None) => {
+                    self.source = None;
+                    return Ok(self.end_of_source());
+                }
+                Err(error) => {
+                    if self.cancellation.load(Ordering::Acquire) {
+                        self.observe_cancellation();
+                        return Ok(self.end_of_source());
+                    }
+                    let source_read = self
+                        .source
+                        .as_ref()
+                        .map(|session| session.statistics().records_read)
+                        .unwrap_or_default();
+                    self.metrics.undelivered_source_count =
+                        source_read.saturating_sub(self.metrics.total_read);
+                    self.metrics.total_read = self.metrics.total_read.max(source_read);
+                    self.add_job_error(
+                        BatchFailureStage::SourceIngestion,
+                        "SOURCE_INGESTION_FAILED",
+                        error.to_string(),
+                    );
+                    self.stop_scheduling = true;
+                    self.fatal = true;
+                    self.mark_pending_undispatched();
+                    if let Some(mut source) = self.source.take() {
+                        source.close();
+                    }
+                    return Ok(self.end_of_source());
+                }
+            }
+        }
+    }
+
+    pub fn complete_work(
+        &mut self,
+        completion: BatchWorkCompletion,
+    ) -> Result<(), BatchEngineError> {
+        let Some(chunk) = self.in_flight.remove(&completion.chunk_id) else {
+            return Err(BatchEngineError::Protocol(format!(
+                "Chunk \"{}\" is not in flight.",
+                completion.chunk_id
+            )));
+        };
+        let item_count = chunk.items.len();
+        if !completion.started {
+            self.metrics.undispatched_count += item_count as u64;
+            self.record_chunk_items(chunk.items, BatchItemOutcomeStatus::Undispatched);
+            if self.sample_capacity(self.chunks.len()) > 0 {
+                self.chunks.push(BatchChunkOutcome {
+                    chunk_id: chunk.chunk_id,
+                    action: chunk.action,
+                    status: BatchChunkOutcomeStatus::Undispatched,
+                    item_count,
+                    affected_rows: None,
+                    result_count: None,
+                });
+            }
+            return Ok(());
+        }
+
+        self.metrics.chunks_processed += 1;
+
+        if completion.succeeded {
+            self.metrics.chunks_succeeded += 1;
+            self.register_action_success(chunk.action, chunk.items.len() as u64);
+            if self.config.report_mode == BatchReportMode::Full {
+                self.record_chunk_items(chunk.items, BatchItemOutcomeStatus::Succeeded);
+                self.chunks.push(BatchChunkOutcome {
+                    chunk_id: chunk.chunk_id,
+                    action: chunk.action,
+                    status: BatchChunkOutcomeStatus::Succeeded,
+                    item_count,
+                    affected_rows: completion.affected_rows,
+                    result_count: completion.result_count,
+                });
+            }
+        } else {
+            self.metrics.chunks_failed += 1;
+            self.metrics.unknown_count += chunk.items.len() as u64;
+            let stage = match chunk.action {
+                BatchAction::Api => BatchFailureStage::ApiExecution,
+                _ => BatchFailureStage::DbExecution,
+            };
+            let error = completion.error.unwrap_or(BatchCompletionError {
+                code: "DISPATCH_FAILED".to_owned(),
+                message: "The dispatcher rejected the chunk without a structured error.".to_owned(),
+            });
+            if self.sample_capacity(self.errors.len()) > 0 {
+                self.errors.push(BatchExecutionError {
+                    scope: "CHUNK",
+                    stage,
+                    code: error.code,
+                    message: error.message,
+                    chunk_id: Some(chunk.chunk_id.clone()),
+                });
+            }
+            self.record_chunk_items(chunk.items, BatchItemOutcomeStatus::Unknown);
+            if self.sample_capacity(self.chunks.len()) > 0 {
+                self.chunks.push(BatchChunkOutcome {
+                    chunk_id: chunk.chunk_id,
+                    action: chunk.action,
+                    status: BatchChunkOutcomeStatus::Unknown,
+                    item_count,
+                    affected_rows: None,
+                    result_count: None,
+                });
+            }
+            if self.config.error_policy == crate::config::BatchExecutionPolicy::FailFast {
+                self.stop_scheduling = true;
+                self.mark_pending_undispatched();
+                if let Some(mut source) = self.source.take() {
+                    source.close();
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn cancel(&mut self) {
+        self.cancellation.store(true, Ordering::Release);
+        self.observe_cancellation();
+    }
+
+    pub fn fail_job(&mut self, code: String, message: String) {
+        self.add_job_error(BatchFailureStage::Job, &code, message);
+        self.fatal = true;
+        self.stop_scheduling = true;
+        self.mark_pending_undispatched();
+        if let Some(mut source) = self.source.take() {
+            source.close();
+        }
+    }
+
+    pub fn close(&mut self) {
+        if let Some(mut source) = self.source.take() {
+            source.close();
+        }
+    }
+
+    pub fn report(&self) -> BatchExecutionReport {
+        let status = if self.cancelled {
+            BatchExecutionStatus::Cancelled
+        } else if self.fatal {
+            BatchExecutionStatus::Failed
+        } else if !self.errors.is_empty()
+            || self.metrics.rejected_count > 0
+            || self.metrics.undispatched_count > 0
+            || self.metrics.unknown_count > 0
+        {
+            BatchExecutionStatus::PartialSuccess
+        } else {
+            BatchExecutionStatus::Completed
+        };
+        BatchExecutionReport {
+            status,
+            duration_ms: self.started_at.elapsed().as_millis().min(u64::MAX as u128) as u64,
+            metrics: BatchExecutionMetrics {
+                total_read: self.metrics.total_read,
+                valid_count: self.metrics.valid_count,
+                inserted_count: self.metrics.inserted_count,
+                updated_count: self.metrics.updated_count,
+                upserted_count: self.metrics.upserted_count,
+                api_dispatched_count: self.metrics.api_dispatched_count,
+                rejected_count: self.metrics.rejected_count,
+                failed_count: self.metrics.failed_count,
+                unknown_count: self.metrics.unknown_count,
+                undispatched_count: self.metrics.undispatched_count,
+                undelivered_source_count: self.metrics.undelivered_source_count,
+                chunks_processed: self.metrics.chunks_processed,
+                chunks_succeeded: self.metrics.chunks_succeeded,
+                chunks_failed: self.metrics.chunks_failed,
+            },
+            items: self.items.clone(),
+            errors: self.errors.clone(),
+            chunks: self.chunks.clone(),
+        }
+    }
+
+    fn process_csv_chunk(&mut self, csv_chunk: CsvChunk) {
+        let mut groups: Vec<(BatchAction, Vec<ClassifiedBatchItem>)> = Vec::new();
+        for record in csv_chunk.records {
+            self.metrics.total_read += 1;
+            let (item, validation_errors) = self.classify_record(record);
+            if let Some(item) = item {
+                if item.action == BatchAction::Reject {
+                    self.metrics.rejected_count += 1;
+                    if self.sample_capacity(self.items.len()) > 0 {
+                        self.items.push(BatchItemOutcome {
+                            record_index: item.record_index,
+                            source_line: item.source_line,
+                            source_position: item.source_position,
+                            record_identifier: item.record_identifier,
+                            action: Some(BatchAction::Reject),
+                            status: BatchItemOutcomeStatus::Rejected,
+                            errors: validation_errors,
+                        });
+                    }
+                    continue;
+                }
+                if let Some((_, items)) =
+                    groups.iter_mut().find(|(action, _)| *action == item.action)
+                {
+                    items.push(item);
+                } else {
+                    groups.push((item.action, vec![item]));
+                }
+            }
+        }
+
+        for (action, items) in groups {
+            for group in items.chunks(self.config.chunk_size) {
+                let sequence = self.next_chunk_sequence;
+                self.next_chunk_sequence += 1;
+                self.pending.push_back(PendingChunk {
+                    chunk: ClassifiedBatchChunk {
+                        chunk_id: format!("chunk-{sequence}"),
+                        sequence,
+                        action,
+                        items: group.to_vec(),
+                    },
+                });
+            }
+        }
+    }
+
+    fn classify_record(
+        &mut self,
+        record: RawBatchRecord,
+    ) -> (Option<ClassifiedBatchItem>, Vec<BatchStructuredError>) {
+        let record_index = record.position.record_number;
+        let source_position = BatchSourcePosition {
+            record_number: record.position.record_number.to_string(),
+            line_start: record.position.line_start.to_string(),
+            line_end: record.position.line_end.to_string(),
+            byte_offset: record.position.byte_offset.to_string(),
+        };
+        let mut raw_fields = HashMap::new();
+        for (index, value) in record.values.iter().enumerate() {
+            if let Some(header) = self.headers.get(index) {
+                raw_fields.insert(header.clone(), value.clone());
+            }
+        }
+
+        if !record.is_valid() {
+            let errors = record
+                .anomalies
+                .into_iter()
+                .filter(|anomaly| {
+                    matches!(
+                        anomaly.severity,
+                        ferron_csv::contracts::AnomalySeverity::Error
+                            | ferron_csv::contracts::AnomalySeverity::Fatal
+                    )
+                })
+                .map(|anomaly| BatchStructuredError {
+                    stage: BatchFailureStage::SourceIngestion,
+                    code: format!("{:?}", anomaly.code),
+                    message: anomaly.message,
+                })
+                .collect();
+            return (
+                Some(ClassifiedBatchItem {
+                    record_index,
+                    source_line: record.position.line_start,
+                    source_position,
+                    record_identifier: None,
+                    action: BatchAction::Reject,
+                    payload: BTreeMap::new(),
+                    rule_id: None,
+                }),
+                errors,
+            );
+        }
+
+        let mut payload = BTreeMap::new();
+        let mut issues = Vec::new();
+        for column in &self.config.schema.columns {
+            let Some(raw_value) = raw_fields.get(&column.property_name) else {
+                if !column.nullable && !column.is_generated {
+                    issues.push(field_error(
+                        &column.property_name,
+                        "MISSING_REQUIRED_FIELD",
+                        "Required field is absent.",
+                    ));
+                }
+                continue;
+            };
+            if raw_value.is_empty() && !column.nullable && !column.is_generated {
+                issues.push(field_error(
+                    &column.property_name,
+                    "MISSING_REQUIRED_FIELD",
+                    "Required field is empty.",
+                ));
+                continue;
+            }
+            match convert_value(column, raw_value) {
+                Ok(value) => {
+                    payload.insert(column.property_name.clone(), value);
+                }
+                Err(message) => issues.push(field_error(
+                    &column.property_name,
+                    "INVALID_FIELD_TYPE",
+                    &message,
+                )),
+            }
+        }
+
+        let record_identifier = self.extract_identifier(&payload);
+        if !issues.is_empty() {
+            return (
+                Some(ClassifiedBatchItem {
+                    record_index,
+                    source_line: record.position.line_start,
+                    source_position,
+                    record_identifier,
+                    action: BatchAction::Reject,
+                    payload,
+                    rule_id: None,
+                }),
+                issues,
+            );
+        }
+        self.metrics.valid_count += 1;
+
+        let matching_rule = self
+            .config
+            .rules
+            .iter()
+            .find(|rule| rule.condition.matches(&raw_fields));
+        let (action, rule_id) = match matching_rule {
+            Some(rule) => (rule.action, Some(rule.id.clone())),
+            None => (self.config.default_action, None),
+        };
+
+        if action == BatchAction::Reject {
+            return (
+                Some(ClassifiedBatchItem {
+                    record_index,
+                    source_line: record.position.line_start,
+                    source_position,
+                    record_identifier,
+                    action,
+                    payload,
+                    rule_id,
+                }),
+                vec![BatchStructuredError {
+                    stage: BatchFailureStage::BusinessRule,
+                    code: "EXPLICIT_REJECT".to_owned(),
+                    message: format!(
+                        "Record explicitly rejected by rule \"{}\".",
+                        matching_rule.map_or("default", |rule| rule.id.as_str())
+                    ),
+                }],
+            );
+        }
+
+        if matches!(action, BatchAction::Update | BatchAction::Upsert)
+            && self
+                .config
+                .schema
+                .primary_keys
+                .iter()
+                .any(|property| !payload.contains_key(property))
+        {
+            return (
+                Some(ClassifiedBatchItem {
+                    record_index,
+                    source_line: record.position.line_start,
+                    source_position,
+                    record_identifier,
+                    action: BatchAction::Reject,
+                    payload,
+                    rule_id,
+                }),
+                vec![field_error(
+                    "primaryKeys",
+                    "MISSING_PRIMARY_KEY",
+                    "UPDATE and UPSERT records require every primary-key value.",
+                )],
+            );
+        }
+
+        (
+            Some(ClassifiedBatchItem {
+                record_index,
+                source_line: record.position.line_start,
+                source_position,
+                record_identifier,
+                action,
+                payload,
+                rule_id,
+            }),
+            Vec::new(),
+        )
+    }
+
+    fn extract_identifier(
+        &self,
+        payload: &BTreeMap<String, Value>,
+    ) -> Option<BTreeMap<String, Value>> {
+        let mut identifier = BTreeMap::new();
+        for property in &self.config.schema.primary_keys {
+            let value = payload.get(property)?;
+            identifier.insert(property.clone(), value.clone());
+        }
+        Some(identifier)
+    }
+
+    fn register_action_success(&mut self, action: BatchAction, count: u64) {
+        match action {
+            BatchAction::Insert => self.metrics.inserted_count += count,
+            BatchAction::Update => self.metrics.updated_count += count,
+            BatchAction::Upsert => self.metrics.upserted_count += count,
+            BatchAction::Api => self.metrics.api_dispatched_count += count,
+            BatchAction::Reject => {}
+        }
+    }
+
+    fn observe_cancellation(&mut self) {
+        if !self.cancelled && self.cancellation.load(Ordering::Acquire) {
+            self.cancelled = true;
+            self.stop_scheduling = true;
+            self.mark_pending_undispatched();
+            if let Some(mut source) = self.source.take() {
+                source.cancel();
+                source.close();
+            }
+        }
+    }
+
+    fn mark_pending_undispatched(&mut self) {
+        while let Some(PendingChunk { chunk }) = self.pending.pop_front() {
+            let item_count = chunk.items.len();
+            self.metrics.undispatched_count += item_count as u64;
+            self.record_chunk_items(chunk.items, BatchItemOutcomeStatus::Undispatched);
+            if self.sample_capacity(self.chunks.len()) > 0 {
+                self.chunks.push(BatchChunkOutcome {
+                    chunk_id: chunk.chunk_id,
+                    action: chunk.action,
+                    status: BatchChunkOutcomeStatus::Undispatched,
+                    item_count,
+                    affected_rows: None,
+                    result_count: None,
+                });
+            }
+        }
+    }
+
+    fn record_chunk_items(
+        &mut self,
+        items: Vec<ClassifiedBatchItem>,
+        status: BatchItemOutcomeStatus,
+    ) {
+        let remaining = self.sample_capacity(self.items.len());
+        self.items.extend(
+            items
+                .into_iter()
+                .take(remaining)
+                .map(|item| BatchItemOutcome {
+                    record_index: item.record_index,
+                    source_line: item.source_line,
+                    source_position: item.source_position,
+                    record_identifier: item.record_identifier,
+                    action: Some(item.action),
+                    status: status.clone(),
+                    errors: Vec::new(),
+                }),
+        );
+    }
+
+    fn sample_capacity(&self, retained: usize) -> usize {
+        match self.config.report_mode {
+            BatchReportMode::Full => usize::MAX,
+            BatchReportMode::Metrics => REPORT_SAMPLE_LIMIT.saturating_sub(retained),
+        }
+    }
+
+    fn add_job_error(&mut self, stage: BatchFailureStage, code: &str, message: String) {
+        if self.sample_capacity(self.errors.len()) == 0 {
+            return;
+        }
+        self.errors.push(BatchExecutionError {
+            scope: "JOB",
+            stage,
+            code: code.to_owned(),
+            message,
+            chunk_id: None,
+        });
+    }
+
+    fn end_of_source(&mut self) -> BatchNextWork {
+        if self.in_flight.is_empty() {
+            BatchNextWork::Complete
+        } else {
+            BatchNextWork::Waiting
+        }
+    }
+}
+
+fn field_error(property_name: &str, code: &str, detail: &str) -> BatchStructuredError {
+    BatchStructuredError {
+        stage: BatchFailureStage::BusinessRule,
+        code: code.to_owned(),
+        message: format!("Field \"{property_name}\": {detail}"),
+    }
+}
+
+fn convert_value(column: &BatchEntityColumn, value: &str) -> Result<Value, String> {
+    match column.data_type.as_str() {
+        "integer" => {
+            let number = value
+                .parse::<i64>()
+                .map_err(|_| "Expected a base-10 integer.".to_owned())?;
+            if number.unsigned_abs() > 9_007_199_254_740_991 {
+                return Err("Integer exceeds the JavaScript safe integer range.".to_owned());
+            }
+            Ok(Value::Number(Number::from(number)))
+        }
+        "float" => {
+            let number = value
+                .parse::<f64>()
+                .map_err(|_| "Expected a finite decimal number.".to_owned())?;
+            Number::from_f64(number)
+                .map(Value::Number)
+                .ok_or_else(|| "Expected a finite decimal number.".to_owned())
+        }
+        "boolean" => match value {
+            "true" => Ok(Value::Bool(true)),
+            "false" => Ok(Value::Bool(false)),
+            _ => Err("Expected exactly \"true\" or \"false\".".to_owned()),
+        },
+        "json" | "vector" => {
+            let parsed: Value =
+                serde_json::from_str(value).map_err(|_| "Expected valid JSON.".to_owned())?;
+            if column.data_type == "vector"
+                && !parsed.as_array().is_some_and(|values| {
+                    values
+                        .iter()
+                        .all(|item| item.as_f64().is_some_and(f64::is_finite))
+                })
+            {
+                return Err("Expected a JSON array of finite numbers.".to_owned());
+            }
+            Ok(parsed)
+        }
+        _ => Ok(Value::String(value.to_owned())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn config_json() -> &'static str {
+        r#"{
+          "version":1,
+          "schema":{
+            "entityName":"User",
+            "tableName":"users",
+            "columns":[
+              {"propertyName":"id","columnName":"user_id","dataType":"integer","nullable":false,"isPrimaryKey":true,"isGenerated":false,"updatable":false},
+              {"propertyName":"name","columnName":"user_name","dataType":"string","nullable":false,"isPrimaryKey":false,"isGenerated":false,"updatable":true},
+              {"propertyName":"operation","columnName":"operation","dataType":"string","nullable":true,"isPrimaryKey":false,"isGenerated":false,"updatable":true}
+            ],
+            "primaryKeys":["id"]
+          },
+          "rules":[
+            {"id":"api-rule","condition":{"operator":"equals","field":"operation","value":"API"},"action":"API"},
+            {"id":"reject-rule","condition":{"operator":"isEmpty","field":"operation"},"action":"REJECT"}
+          ],
+          "defaultAction":"UPSERT",
+          "chunkSize":2,
+          "concurrency":2,
+          "errorPolicy":"CONTINUE_ON_ERROR"
+        }"#
+    }
+
+    fn open_engine(contents: &str, config: &str) -> (tempfile::TempDir, BatchEngine) {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("input.csv");
+        fs::write(&path, contents).unwrap();
+        let engine = BatchEngine::open(&path, config, Arc::new(AtomicBool::new(false))).unwrap();
+        (directory, engine)
+    }
+
+    #[test]
+    fn reads_csv_directly_and_emits_classified_bounded_chunks() {
+        let (_directory, mut engine) = open_engine(
+            "id,name,operation\n1,Alice,API\n2,Bob,UPSERT\n3,Cara,UPSERT\n",
+            config_json(),
+        );
+
+        let BatchNextWork::Work { work: first } = engine.next_work().unwrap() else {
+            panic!("expected first work chunk");
+        };
+        assert_eq!(first.action, BatchAction::Api);
+        assert_eq!(first.items[0].payload["id"], 1);
+        assert_eq!(first.items[0].source_position.line_start, "2");
+        engine
+            .complete_work(BatchWorkCompletion {
+                chunk_id: first.chunk_id,
+                started: true,
+                succeeded: true,
+                affected_rows: Some(1),
+                result_count: None,
+                error: None,
+            })
+            .unwrap();
+
+        let BatchNextWork::Work { work: second } = engine.next_work().unwrap() else {
+            panic!("expected second work chunk");
+        };
+        assert_eq!(second.action, BatchAction::Upsert);
+        assert_eq!(second.items.len(), 1);
+        let BatchNextWork::Work { work: third } = engine.next_work().unwrap() else {
+            panic!("expected third work chunk");
+        };
+        assert_eq!(third.action, BatchAction::Upsert);
+        assert_eq!(third.items.len(), 1);
+        assert!(matches!(
+            engine.next_work().unwrap(),
+            BatchNextWork::Waiting
+        ));
+        engine
+            .complete_work(BatchWorkCompletion {
+                chunk_id: second.chunk_id,
+                started: true,
+                succeeded: true,
+                affected_rows: Some(1),
+                result_count: None,
+                error: None,
+            })
+            .unwrap();
+
+        assert!(matches!(
+            engine.next_work().unwrap(),
+            BatchNextWork::Waiting
+        ));
+        engine
+            .complete_work(BatchWorkCompletion {
+                chunk_id: third.chunk_id,
+                started: true,
+                succeeded: true,
+                affected_rows: Some(1),
+                result_count: None,
+                error: None,
+            })
+            .unwrap();
+
+        assert!(matches!(
+            engine.next_work().unwrap(),
+            BatchNextWork::Complete
+        ));
+        let report = engine.report();
+        assert_eq!(report.metrics.total_read, 3);
+        assert_eq!(report.metrics.api_dispatched_count, 1);
+        assert_eq!(report.metrics.upserted_count, 2);
+        assert_eq!(report.status, BatchExecutionStatus::Completed);
+    }
+
+    #[test]
+    fn rejects_schema_invalid_and_explicitly_rejected_records_without_dispatch_failure() {
+        let (_directory, mut engine) =
+            open_engine("id,name,operation\n1,,\n2,Bob,\n", config_json());
+
+        assert!(matches!(
+            engine.next_work().unwrap(),
+            BatchNextWork::Complete
+        ));
+        let report = engine.report();
+        assert_eq!(report.metrics.rejected_count, 2);
+        assert_eq!(report.metrics.failed_count, 0);
+        assert!(
+            report
+                .items
+                .iter()
+                .all(|item| { matches!(item.status, BatchItemOutcomeStatus::Rejected) })
+        );
+        assert_eq!(report.status, BatchExecutionStatus::PartialSuccess);
+    }
+
+    #[test]
+    fn records_chunk_failure_as_unknown_and_stops_admitting_work_in_fail_fast() {
+        let config = config_json().replace("CONTINUE_ON_ERROR", "FAIL_FAST");
+        let (_directory, mut engine) = open_engine(
+            "id,name,operation\n1,Alice,UPSERT\n2,Bob,UPSERT\n3,Cara,UPSERT\n4,Dan,UPSERT\n",
+            &config,
+        );
+        let BatchNextWork::Work { work: first } = engine.next_work().unwrap() else {
+            panic!("expected initial chunk");
+        };
+        let BatchNextWork::Work { work: second } = engine.next_work().unwrap() else {
+            panic!("expected concurrent chunk");
+        };
+        engine
+            .complete_work(BatchWorkCompletion {
+                chunk_id: first.chunk_id,
+                started: true,
+                succeeded: false,
+                affected_rows: None,
+                result_count: None,
+                error: Some(BatchCompletionError {
+                    code: "DB_ERROR".to_owned(),
+                    message: "rejected".to_owned(),
+                }),
+            })
+            .unwrap();
+
+        assert!(matches!(
+            engine.next_work().unwrap(),
+            BatchNextWork::Waiting
+        ));
+        engine
+            .complete_work(BatchWorkCompletion {
+                chunk_id: second.chunk_id,
+                started: true,
+                succeeded: true,
+                affected_rows: Some(2),
+                result_count: None,
+                error: None,
+            })
+            .unwrap();
+
+        assert!(matches!(
+            engine.next_work().unwrap(),
+            BatchNextWork::Complete
+        ));
+        let report = engine.report();
+        assert_eq!(report.metrics.unknown_count, 2);
+        assert_eq!(report.metrics.upserted_count, 2);
+        assert_eq!(report.metrics.undispatched_count, 0);
+        assert_eq!(report.metrics.chunks_failed, 1);
+    }
+}

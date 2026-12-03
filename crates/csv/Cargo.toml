@@ -1,0 +1,16 @@
+[package]
+name = "ferron-csv"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+csv = "1.4.0"
+encoding_rs = "0.8.44"
+encoding_rs_io = "0.1.8"
+serde = { version = "1.0.229", features = ["derive"] }
+thiserror = "2.0.21"
+
+[dev-dependencies]
+proptest = "1.12.0"
+tempfile = "3.27.0"
