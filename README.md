@@ -1,18 +1,18 @@
 # Ferron
 
-Ferron procesa archivos CSV por bloques. El motor Rust valida las filas, aplica reglas en orden y entrega bloques a ejecutores TypeScript que proporciona la aplicación. Esta primera versión expone una API ESM para Node.js 24 o posterior.
+Ferron processes CSV files in batches. The Rust engine validates rows, evaluates rules in order, and passes batches to application-provided TypeScript dispatchers. This first release exposes an ESM API for Node.js 24 and later.
 
-## Estructura
+## Project structure
 
-| Ruta | Responsabilidad |
+| Path | Responsibility |
 | --- | --- |
-| `crates/csv` | Lectura, decodificación y validación estructural del CSV |
-| `crates/engine` | Esquemas, reglas, planificación, cancelación y reportes |
-| `src` | Binding NAPI y medición de asignaciones del addon |
-| `typescript` | API pública y coordinación de ejecutores TypeScript |
-| `tests` | Pruebas de integración del binding con la API TypeScript |
+| `crates/csv` | CSV reading, decoding, and structural validation |
+| `crates/engine` | Schemas, rules, scheduling, cancellation, and reporting |
+| `src` | Node-API bindings and native allocation tracking |
+| `typescript` | Public API and TypeScript dispatcher coordination |
+| `tests` | Integration tests for the native binding and TypeScript API |
 
-Los crates de lectura y motor se pueden compilar y probar con Rust. Para compilar el paquete Node.js también necesitas pnpm 10.0.0 y las herramientas nativas de compilación de tu plataforma.
+You can build and test the reader and engine crates with Rust. Building the Node.js package also requires pnpm 10.0.0 and the native build tools for your platform.
 
 ```sh
 pnpm install --frozen-lockfile
@@ -23,9 +23,9 @@ pnpm test
 pnpm pack
 ```
 
-## Uso
+## Usage
 
-El ejemplo espera un archivo `customers.csv` con el encabezado `id` y al menos una fila con un entero. El ejecutor inyectado recibe cada bloque de registros y devuelve su número de filas afectadas.
+The example expects a `customers.csv` file with an `id` header and at least one row containing an integer. The supplied dispatcher receives each batch of records and returns its affected row count.
 
 ```ts
 import { executeBatch, type BatchEntitySchema } from '@ferron-engine/batch';
@@ -64,12 +64,12 @@ const report = await executeBatch({
 console.log(report.metrics);
 ```
 
-El ejecutor de ejemplo escribe en consola. Una aplicación puede inyectar un repositorio, una transacción o un cliente HTTP. Las reglas admiten igualdad, pertenencia, presencia, vacío, prefijo, sufijo y subcadena. La primera coincidencia elige la acción. Los patrones distinguen mayúsculas de minúsculas.
+The example dispatcher logs records to the console. Applications can supply a repository, a transaction, or an HTTP client. Rules support equality, membership, field presence, empty values, prefixes, suffixes, and substrings. The first matching rule determines the action. Patterns are case-sensitive.
 
-El modo `full` conserva los resultados individuales. El modo `metrics` conserva todos los contadores y hasta 100 incidencias por colección. `FAIL_FAST` detiene nuevas admisiones ante un fallo de despacho. `AbortSignal` detiene la admisión de forma cooperativa y permite que terminen las operaciones ya iniciadas.
+The `full` mode retains individual outcomes. The `metrics` mode keeps all counters and up to 100 diagnostic entries per collection. `FAIL_FAST` stops scheduling new work when a dispatcher fails. `AbortSignal` cooperatively stops scheduling and lets in-flight operations finish.
 
-## Distribución y migración
+## Distribution and migration
 
-Instala el tarball generado con `npm install /ruta/al/ferron-engine-batch-0.1.0.tgz`. Compila y empaqueta en la plataforma del consumidor para incluir su binario nativo. El paquete npm se llama `@ferron-engine/batch`. El procedimiento para preparar un tarball multiplataforma y publicar la primera versión está en [la guía de publicación](docs/release.md).
+Install a locally built tarball with `npm install /path/to/ferron-engine-batch-0.1.0.tgz`. Build and pack on the target platform to include its native binary. The npm package is `@ferron-engine/batch`. The [release guide](docs/release.md) explains how to prepare a cross-platform tarball and publish it.
 
-Ferron deriva del módulo Batch y del lector CSV de TyORM. El consumidor TyORM puede seguir usando sus metadatos, transacciones y `Repository.saveMany` mediante un ejecutor inyectado. La migración del ejemplo PostgreSQL al paquete Ferron se realiza en TyORM.
+Ferron grew out of the Batch module and CSV reader in TyORM. TyORM applications can keep using entity metadata, transactions, and `Repository.saveMany` through a supplied dispatcher. The TyORM repository contains the PostgreSQL import example that uses Ferron.

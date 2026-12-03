@@ -1,51 +1,51 @@
 {
-    "name":  "@ferron-engine/batch",
-    "version":  "0.1.0",
-    "description":  "Rust-powered CSV batch validation, classification and dispatch for Node.js",
-    "license":  "MIT",
-    "publishConfig":  {
-                          "access":  "public"
-                      },
-    "engines":  {
-                    "node":  "\u003e=24"
-                },
-    "main":  "./dist/index.js",
-    "module":  "./dist/index.js",
-    "types":  "./dist/index.d.ts",
-    "exports":  {
-                    ".":  {
-                              "types":  "./dist/index.d.ts",
-                              "import":  "./dist/index.js"
-                          }
-                },
-    "files":  [
-                  "dist",
-                  "index.js",
-                  "index.d.ts",
-                  "*.node",
-                  "README.md",
-                  "LICENSE"
-              ],
-    "sideEffects":  false,
-    "scripts":  {
-                    "build":  "pnpm run build:native \u0026\u0026 pnpm run build:ts",
-                    "build:native":  "napi build --platform --release",
-                    "build:ts":  "tsc -p tsconfig.json \u0026\u0026 node scripts/package-esm.mjs",
-                    "typecheck":  "tsc --noEmit -p tsconfig.json",
-                    "test":  "pnpm run test:rust \u0026\u0026 pnpm run test:typescript",
-                    "test:rust":  "cargo test --workspace",
-                    "test:typescript":  "vitest run",
-                    "clean":  "node -e \"require(\u0027node:fs\u0027).rmSync(\u0027dist\u0027, { recursive: true, force: true })\""
-                },
-    "devDependencies":  {
-                            "@napi-rs/cli":  "^3.11.1",
-                            "@types/node":  "24",
-                            "typescript":  "^5.8.0",
-                            "vitest":  "^4.1.12"
-                        },
-    "packageManager":  "pnpm@10.0.0",
-    "repository":  {
-                       "type":  "git",
-                       "url":  "git+https://github.com/WuichoCruzp17/ferron.git"
-                   }
+    "name": "@ferron-engine/batch",
+    "version": "0.1.1",
+    "description": "Rust-powered CSV batch validation, classification and dispatch for Node.js",
+    "license": "MIT",
+    "publishConfig": {
+        "access": "public"
+    },
+    "engines": {
+        "node": ">=24"
+    },
+    "main": "./dist/index.js",
+    "module": "./dist/index.js",
+    "types": "./dist/index.d.ts",
+    "exports": {
+        ".": {
+            "types": "./dist/index.d.ts",
+            "import": "./dist/index.js"
+        }
+    },
+    "files": [
+        "dist",
+        "index.js",
+        "index.d.ts",
+        "*.node",
+        "README.md",
+        "LICENSE"
+    ],
+    "sideEffects": false,
+    "scripts": {
+        "build": "pnpm run build:native && pnpm run build:ts",
+        "build:native": "napi build --platform --release",
+        "build:ts": "tsc -p tsconfig.json && node scripts/package-esm.mjs",
+        "typecheck": "tsc --noEmit -p tsconfig.json",
+        "test": "pnpm run test:rust && pnpm run test:typescript",
+        "test:rust": "cargo test --workspace",
+        "test:typescript": "vitest run",
+        "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\""
+    },
+    "devDependencies": {
+        "@napi-rs/cli": "^3.11.1",
+        "@types/node": "24",
+        "typescript": "^5.8.0",
+        "vitest": "^4.1.12"
+    },
+    "packageManager": "pnpm@10.0.0",
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/WuichoCruzp17/ferron.git"
+    }
 }
