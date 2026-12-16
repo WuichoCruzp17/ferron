@@ -299,3 +299,12 @@ alcanzó una mediana de 212 157 filas/s con lotes de 500 y salida Dummy.
 Rust envía los valores en el orden del esquema y omite los metadatos
 que el paso descarta. La opción `-Typed` pertenece al script de pruebas.
 El plugin de Spoon conserva JSON y la configuración actual.
+
+### Fase 12 de validación paralela
+
+La [comparación con uno, dos y cuatro hilos](PERFORMANCE.md#phase-12--parallel-validation)
+mantuvo la lectura anticipada y el transporte binario experimental.
+Con lotes de 500 clientes y salida Dummy, un hilo obtuvo la mejor mediana
+(235 349 filas/s). El motor conserva un hilo de validación por defecto.
+La opción `-ValidationThreads` pertenece al script de pruebas. No requiere
+cambios en Spoon, en el JSON ni en los archivos KTR.

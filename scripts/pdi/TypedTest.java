@@ -7,7 +7,8 @@ import java.nio.file.*;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
 public final class TypedTest {
-    private static JsonArray run(Path worker, boolean typed, boolean fail) throws Exception {
+    private static JsonArray run(Path worker, String suffix, boolean fail) throws Exception {
+        boolean typed = suffix != null;
         Path root = Paths.get("tests/contract");
         JsonObject config = JsonParser.parseString(new String(
                 Files.readAllBytes(root.resolve("config.json")), UTF_8)).getAsJsonObject();
@@ -20,7 +21,7 @@ public final class TypedTest {
             return chunk.items().size();
         };
         JsonObject report = Ferron.run(worker, root.resolve("input.csv"), config,
-                typed ? "--typed-v1-prefetch" : "--positional-v1-prefetch", dispatch,
+                typed ? "--typed-v1-prefetch" + suffix : "--positional-v1-prefetch", dispatch,
                 typed ? new TypedClient(3) : PdiJson::open, p -> {}, true, false);
         if (result.size() != 3 || result.get(2).getAsJsonArray().size() != 2)
             throw new AssertionError(result);
@@ -40,9 +41,11 @@ public final class TypedTest {
 
     public static void main(String[] args) throws Exception {
         for (boolean fail : new boolean[]{false, true}) {
-            JsonArray expected = run(Paths.get(args[0]), false, fail);
-            JsonArray actual = run(Paths.get(args[1]), true, fail);
-            if (!expected.equals(actual)) throw new AssertionError(expected + " != " + actual);
+            JsonArray expected = run(Paths.get(args[0]), null, fail);
+            for (String suffix : new String[]{"", "-2", "-4"}) {
+                JsonArray actual = run(Paths.get(args[1]), suffix, fail);
+                if (!expected.equals(actual)) throw new AssertionError(expected + " != " + actual);
+            }
         }
         ByteBuffer frame = ByteBuffer.allocate(64);
         frame.putInt(0x46544231).putInt(0).put((byte)1).putInt(2).put("{}".getBytes(UTF_8));

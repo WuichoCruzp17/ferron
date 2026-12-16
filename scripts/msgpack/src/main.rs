@@ -29,9 +29,13 @@ struct Binary<W> {
     out: W,
     frame: Frame,
     typed: bool,
+    threads: usize,
 }
 
 impl<W: Write> Sender for Binary<W> {
+    fn validation_threads(&self) -> usize {
+        self.threads
+    }
     fn send_rows(
         &mut self,
         work: &ferron_engine::engine::ClassifiedBatchChunk<session::Ordered>,
@@ -75,10 +79,12 @@ impl<W: Write> Binary<W> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
     let path = args.next().ok_or("Missing CSV path")?;
-    let (prefetch, typed) = match args.next().as_deref().and_then(|arg| arg.to_str()) {
-        Some("--msgpack-v1") => (false, false),
-        Some("--msgpack-v1-prefetch") => (true, false),
-        Some("--typed-v1-prefetch") => (true, true),
+    let (prefetch, typed, threads) = match args.next().as_deref().and_then(|arg| arg.to_str()) {
+        Some("--msgpack-v1") => (false, false, 1),
+        Some("--msgpack-v1-prefetch") => (true, false, 1),
+        Some("--typed-v1-prefetch") => (true, true, 1),
+        Some("--typed-v1-prefetch-2") => (true, true, 2),
+        Some("--typed-v1-prefetch-4") => (true, true, 4),
         _ => return Err("Unknown benchmark transport".into()),
     };
     if args.next().is_some() {
@@ -88,6 +94,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         out: io::stdout().lock(),
         frame: Frame::default(),
         typed,
+        threads,
     };
     sender
         .out

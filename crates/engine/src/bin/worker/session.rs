@@ -9,6 +9,9 @@ use std::io::{self, BufRead};
 use std::time::{Duration, Instant};
 
 pub trait Sender {
+    fn validation_threads(&self) -> usize {
+        1
+    }
     fn io_stats(&self) -> Option<(Duration, u64)> {
         None
     }
@@ -32,13 +35,16 @@ pub fn run(
     let config = lines.next().ok_or("Missing configuration")??;
     let enabled = out.io_stats().is_some();
     if use_rows {
-        let engine = Engine::<Ordered>::open_with_profiling(
+        let mut engine = Engine::<Ordered>::open_with_profiling(
             path,
             &config,
             Default::default(),
             prefetch,
             enabled,
         )?;
+        if out.validation_threads() > 1 {
+            engine.set_validation_threads(out.validation_threads())?;
+        }
         let columns = serde_json::from_str::<BatchConfig>(&config)?.schema.columns;
         let fields: Vec<_> = columns
             .iter()

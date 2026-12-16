@@ -641,3 +641,55 @@ prefetch automatically and builds an isolated benchmark plugin.
 ```powershell
 .\scripts\pdi\transport.ps1 -Csv docs/customers.csv -Config target/customers-500.json -Typed -Rounds 3
 ```
+
+## Phase 12 ? Parallel validation
+
+This experiment changes only the number of validation threads in the
+phase 11 FTB1 prototype. PDI 8.3 and Java 8 processed 2,000,000 customer
+records per run with prefetch, 500 rows per block, no business rules and
+a Dummy destination. Each mode ran in a fresh JVM, once in each position
+across three rounds. The baseline is the single-threaded validator measured
+in these rounds. The CSV reader runs separately in all modes.
+
+| Validation threads | Round 1 (s) | Round 2 (s) | Round 3 (s) | Median (s) | Rows/s | Throughput change |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 8.470 | 8.498 | 8.536 | 8.498 | 235,349 | baseline |
+| 2 | 9.780 | 9.075 | 7.818 | 9.075 | 220,386 | -6.36% |
+| 4 | 8.589 | 8.524 | 9.268 | 8.589 | 232,856 | -1.06% |
+
+Rows/s = 2,000,000 / median seconds. Throughput change = 100 times
+(8.498 / median seconds - 1). Two threads produced the fastest individual
+run (255,820 rows/s) and the widest range. No median reached 250,000 rows/s.
+Keep one validator for this workload. Three rounds cannot establish a
+small performance difference reliably. Retest with the intended schema,
+rules and batch size before choosing more threads.
+
+### Implementation and checks
+
+The calling thread validates the first contiguous range. Up to three
+persistent helpers validate the remaining ranges. Only one CSV block is
+split at a time. Each helper has one job slot and one result slot.
+The engine merges ranges in source order before applying its existing
+action grouping and report sampling. This preserves order within each
+action group. Dispatch concurrency and the single-block CSV prefetch
+remain independent. Each helper holds a copy of the validation configuration.
+Peak memory and database throughput were not measured.
+
+Separate verification runs hashed the twelve typed customer fields in
+order. All three modes matched SHA-256 (Base64)
+`AAJl1ReRlW073kKTQdBgnSvqQxBkSqajLQCjkUsSQHE=`.
+Rust tests compare mixed actions, validation errors, explicit rejections,
+reordered headers and a short final block across one through four threads.
+Java tests compare normal and failed dispatch against the JSON reader.
+
+### Reproduce on Windows
+
+Prepare `target/customers-500.json` as in phase 10. From the repository root run
+
+```powershell
+.\scripts\pdi\transport.ps1 -Csv docs/customers.csv -Config target/customers-500.json -ValidationThreads -Rounds 3
+```
+
+The switch selects FTB1 with prefetch and rotates one, two and four
+validation threads. Detailed Rust profiling currently requires one
+validator. The benchmark builds an isolated plugin and leaves Spoon unchanged.

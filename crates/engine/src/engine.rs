@@ -1,5 +1,6 @@
 mod profile;
 mod source;
+mod validation;
 use profile::{InputFile, Profile};
 use source::Source;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -201,6 +202,7 @@ impl RecordPayload for BTreeMap<String, Value> {
 pub type BatchEngine = Engine<BTreeMap<String, Value>>;
 
 pub struct Engine<P> {
+    validators: Vec<validation::Worker<P>>,
     profile: Option<Profile>,
     config: BatchConfig,
     source: Option<Source>,
@@ -296,6 +298,7 @@ impl<P: RecordPayload> Engine<P> {
             .map(|rule| positions.get(rule.condition.field()).copied())
             .collect();
         Ok(Self {
+            validators: Vec::new(),
             profile,
             rule_indices,
             config,
@@ -395,7 +398,7 @@ impl<P: RecordPayload> Engine<P> {
                 p.source += start.elapsed();
             }
             match next {
-                Ok(Some(chunk)) => self.process_csv_chunk(chunk),
+                Ok(Some(chunk)) => self.process_csv_chunk(chunk)?,
                 Ok(None) => {
                     self.source = None;
                     return Ok(self.end_of_source());
@@ -566,42 +569,40 @@ impl<P: RecordPayload> Engine<P> {
         self.profile.as_ref().map(Profile::snapshot)
     }
 
-    fn process_csv_chunk(&mut self, csv_chunk: CsvChunk) {
+    fn process_csv_chunk(&mut self, csv_chunk: CsvChunk) -> Result<(), BatchEngineError> {
         let start = self.profile.as_ref().map(|_| Instant::now());
-        let mut groups: Vec<(BatchAction, Vec<ClassifiedBatchItem<P>>)> = Vec::new();
-        for record in csv_chunk.records {
-            self.metrics.total_read += 1;
+        let mut groups = Vec::new();
+        let mut records = csv_chunk.records;
+        let count = records.len();
+        let lanes = (self.validators.len() + 1).min(count.max(1));
+        // Give helpers contiguous suffixes. The caller validates the first range.
+        for i in (1..lanes).rev() {
+            self.validators[i - 1].submit(records.split_off(count * i / lanes))?;
+        }
+        self.metrics.total_read += count as u64;
+        for record in records {
             let classify = self.profile.as_ref().map(|_| Instant::now());
-            let (item, validation_errors) = self.classify_record(record);
+            let result = Self::classify_record(
+                &self.config,
+                &self.column_indices,
+                &self.rule_indices,
+                &mut self.profile,
+                &mut self.metrics.valid_count,
+                record,
+            );
             if let (Some(p), Some(t)) = (&mut self.profile, classify) {
                 p.classify += t.elapsed();
             }
-            if let Some(item) = item {
-                if item.action == BatchAction::Reject {
-                    self.metrics.rejected_count += 1;
-                    if self.sample_capacity(self.items.len()) > 0 {
-                        self.items.push(BatchItemOutcome {
-                            record_index: item.record_index,
-                            source_line: item.source_line,
-                            source_position: item.source_position,
-                            record_identifier: item.record_identifier,
-                            action: Some(BatchAction::Reject),
-                            status: BatchItemOutcomeStatus::Rejected,
-                            errors: validation_errors,
-                        });
-                    }
-                    continue;
-                }
-                if let Some((_, items)) =
-                    groups.iter_mut().find(|(action, _)| *action == item.action)
-                {
-                    items.push(item);
-                } else {
-                    groups.push((item.action, vec![item]));
-                }
+            self.collect_record(&mut groups, result);
+        }
+        // Merge by input range, never by completion time.
+        for i in 1..lanes {
+            let (valid, results) = self.validators[i - 1].receive()?;
+            self.metrics.valid_count += valid;
+            for result in results {
+                self.collect_record(&mut groups, result);
             }
         }
-
         for (action, items) in groups {
             // csv_reader_options caps the source block at chunk_size. Grouping by
             // action can only shrink it, so transfer ownership of the entire vector.
@@ -620,10 +621,44 @@ impl<P: RecordPayload> Engine<P> {
         if let (Some(p), Some(t)) = (&mut self.profile, start) {
             p.process += t.elapsed();
         }
+        Ok(())
+    }
+
+    fn collect_record(
+        &mut self,
+        groups: &mut Vec<(BatchAction, Vec<ClassifiedBatchItem<P>>)>,
+        (item, validation_errors): validation::Outcome<P>,
+    ) {
+        if let Some(item) = item {
+            if item.action == BatchAction::Reject {
+                self.metrics.rejected_count += 1;
+                if self.sample_capacity(self.items.len()) > 0 {
+                    self.items.push(BatchItemOutcome {
+                        record_index: item.record_index,
+                        source_line: item.source_line,
+                        source_position: item.source_position,
+                        record_identifier: item.record_identifier,
+                        action: Some(BatchAction::Reject),
+                        status: BatchItemOutcomeStatus::Rejected,
+                        errors: validation_errors,
+                    });
+                }
+                return;
+            }
+            if let Some((_, items)) = groups.iter_mut().find(|(action, _)| *action == item.action) {
+                items.push(item);
+            } else {
+                groups.push((item.action, vec![item]));
+            }
+        }
     }
 
     fn classify_record(
-        &mut self,
+        config: &BatchConfig,
+        column_indices: &[Option<usize>],
+        rule_indices: &[Option<usize>],
+        profile: &mut Option<Profile>,
+        valid: &mut u64,
         mut record: RawBatchRecord,
     ) -> (Option<ClassifiedBatchItem<P>>, Vec<BatchStructuredError>) {
         let record_index = record.position.record_number;
@@ -665,31 +700,24 @@ impl<P: RecordPayload> Engine<P> {
         }
 
         // Rules compare original CSV text before conversion moves strings into the payload.
-        let rules = (self.profile.is_some() && !self.config.rules.is_empty()).then(Instant::now);
-        let matching_rule = self
-            .config
+        let rules = (profile.is_some() && !config.rules.is_empty()).then(Instant::now);
+        let matching_rule = config
             .rules
             .iter()
-            .zip(&self.rule_indices)
+            .zip(rule_indices)
             .find(|(rule, index)| {
                 rule.condition
                     .matches_value(index.and_then(|i| record.values.get(i)))
             })
             .map(|(rule, _)| rule);
-        if let (Some(p), Some(t)) = (&mut self.profile, rules) {
+        if let (Some(p), Some(t)) = (profile.as_mut(), rules) {
             p.rules += t.elapsed();
         }
-        let fields = self.profile.as_ref().map(|_| Instant::now());
-        let mut payload = P::with_width(self.column_indices.len());
+        let fields = profile.as_ref().map(|_| Instant::now());
+        let mut payload = P::with_width(column_indices.len());
         let mut identifier = BTreeMap::new();
         let mut issues = Vec::new();
-        for (slot, (column, index)) in self
-            .config
-            .schema
-            .columns
-            .iter()
-            .zip(&self.column_indices)
-            .enumerate()
+        for (slot, (column, index)) in config.schema.columns.iter().zip(column_indices).enumerate()
         {
             let Some(raw_value) = index.and_then(|i| record.values.get_mut(i)) else {
                 if !column.nullable && !column.is_generated {
@@ -725,11 +753,11 @@ impl<P: RecordPayload> Engine<P> {
             }
         }
 
-        if let (Some(p), Some(t)) = (&mut self.profile, fields) {
+        if let (Some(p), Some(t)) = (profile.as_mut(), fields) {
             p.fields += t.elapsed();
         }
         let record_identifier =
-            (identifier.len() == self.config.schema.primary_keys.len()).then_some(identifier);
+            (identifier.len() == config.schema.primary_keys.len()).then_some(identifier);
         if !issues.is_empty() {
             return (
                 Some(ClassifiedBatchItem {
@@ -744,11 +772,11 @@ impl<P: RecordPayload> Engine<P> {
                 issues,
             );
         }
-        self.metrics.valid_count += 1;
+        *valid += 1;
 
         let (action, rule_id) = match matching_rule {
             Some(rule) => (rule.action, Some(rule.id.clone())),
-            None => (self.config.default_action, None),
+            None => (config.default_action, None),
         };
 
         if action == BatchAction::Reject {
@@ -1044,46 +1072,102 @@ mod tests {
     }
 
     #[test]
+    fn parallel_validation_preserves_groups_errors_and_partial_blocks() {
+        fn run(threads: usize) -> (Vec<Value>, Value) {
+            let mut cfg: Value = serde_json::from_str(config_json()).unwrap();
+            cfg["chunkSize"] = 7.into();
+            cfg["reportMode"] = "full".into();
+            let (_dir, mut engine) = open_engine(
+                "name,operation,id\nA,API,1\nB,UPSERT,2\nC,,3\nD,API,bad\nE,API,5\nF,UPSERT,6\n,API,7\nH,API,8\nI,,9\n",
+                &cfg.to_string(),
+            );
+            engine.set_validation_threads(threads).unwrap();
+            let mut batches = Vec::new();
+            while let BatchNextWork::Work { work } = engine.next_work().unwrap() {
+                batches.push(serde_json::to_value(&work).unwrap());
+                let api = work.action == BatchAction::Api;
+                let count = work.items.len() as u64;
+                engine
+                    .complete_work(BatchWorkCompletion {
+                        chunk_id: work.chunk_id,
+                        started: true,
+                        succeeded: true,
+                        affected_rows: (!api).then_some(count),
+                        result_count: api.then_some(count),
+                        error: None,
+                    })
+                    .unwrap();
+            }
+            let report = engine.report();
+            assert_eq!(report.metrics.total_read, 9);
+            assert_eq!(report.metrics.valid_count, 7);
+            assert_eq!(report.metrics.rejected_count, 4);
+            assert_eq!(batches.len(), 3);
+            let mut report = serde_json::to_value(report).unwrap();
+            report.as_object_mut().unwrap().remove("durationMs");
+            (batches, report)
+        }
+        let expected = run(1);
+        for n in 2..=4 {
+            assert_eq!(run(n), expected);
+        }
+    }
+
+    #[test]
+    fn validation_threads_are_bounded_and_can_be_disabled() {
+        let (_dir, mut engine) = open_engine("id,name,operation\n1,A,API\n", config_json());
+        assert!(engine.set_validation_threads(0).is_err());
+        assert!(engine.set_validation_threads(5).is_err());
+        engine.set_validation_threads(4).unwrap();
+        assert_eq!(engine.validators.len(), 3);
+        engine.set_validation_threads(1).unwrap();
+        assert!(engine.validators.is_empty());
+    }
+
+    #[test]
     fn cancelling_prefetch_does_not_admit_unconfirmed_rows() {
-        fn assert_send_sync<T: Send + Sync>() {}
-        assert_send_sync::<BatchEngine>();
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("cancel.csv");
-        fs::write(
-            &path,
-            "id,name,operation\n1,A,API\n2,B,API\n3,C,API\n4,D,API\n",
-        )
-        .unwrap();
-        let mut engine =
-            BatchEngine::open_with_prefetch(&path, config_json(), Default::default(), true)
-                .unwrap();
-        let BatchNextWork::Work { work } = engine.next_work().unwrap() else {
-            panic!()
-        };
-        engine.cancel();
-        assert!(matches!(
-            engine.next_work().unwrap(),
-            BatchNextWork::Waiting
-        ));
-        engine
-            .complete_work(BatchWorkCompletion {
-                chunk_id: work.chunk_id,
-                started: true,
-                succeeded: true,
-                affected_rows: None,
-                result_count: Some(2),
-                error: None,
-            })
+        for threads in [1, 4] {
+            fn assert_send_sync<T: Send + Sync>() {}
+            assert_send_sync::<BatchEngine>();
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("cancel.csv");
+            fs::write(
+                &path,
+                "id,name,operation\n1,A,API\n2,B,API\n3,C,API\n4,D,API\n",
+            )
             .unwrap();
-        assert!(matches!(
-            engine.next_work().unwrap(),
-            BatchNextWork::Complete
-        ));
-        let report = engine.report();
-        assert!(matches!(report.status, BatchExecutionStatus::Cancelled));
-        assert_eq!(report.metrics.total_read, 2);
-        assert_eq!(report.metrics.chunks_processed, 1);
-        fs::remove_file(path).unwrap();
+            let mut engine =
+                BatchEngine::open_with_prefetch(&path, config_json(), Default::default(), true)
+                    .unwrap();
+            engine.set_validation_threads(threads).unwrap();
+            let BatchNextWork::Work { work } = engine.next_work().unwrap() else {
+                panic!()
+            };
+            engine.cancel();
+            assert!(matches!(
+                engine.next_work().unwrap(),
+                BatchNextWork::Waiting
+            ));
+            engine
+                .complete_work(BatchWorkCompletion {
+                    chunk_id: work.chunk_id,
+                    started: true,
+                    succeeded: true,
+                    affected_rows: None,
+                    result_count: Some(2),
+                    error: None,
+                })
+                .unwrap();
+            assert!(matches!(
+                engine.next_work().unwrap(),
+                BatchNextWork::Complete
+            ));
+            let report = engine.report();
+            assert!(matches!(report.status, BatchExecutionStatus::Cancelled));
+            assert_eq!(report.metrics.total_read, 2);
+            assert_eq!(report.metrics.chunks_processed, 1);
+            fs::remove_file(path).unwrap();
+        }
     }
 
     #[test]

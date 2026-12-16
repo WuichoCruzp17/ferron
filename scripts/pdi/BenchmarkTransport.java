@@ -13,10 +13,12 @@ final class BenchmarkTransport {
         System.out.println("Ferron benchmark transport=" + mode + " prefetch=" + prefetch);
         switch (mode) {
             case "typed":
+            case "typed-2":
+            case "typed-4":
                 if (!prefetch) throw new IllegalArgumentException("Typed mode requires prefetch");
                 int width = config.getAsJsonObject("schema").getAsJsonArray("columns").size();
                 return Ferron.run(worker.resolveSibling("ferron-msgpack.exe"), csv, config,
-                        "--typed-v1-prefetch", dispatcher, new TypedClient(width), started, true, false);
+                        "--typed-v1-prefetch" + mode.substring("typed".length()), dispatcher, new TypedClient(width), started, true, false);
             case "json":
                 return Ferron.executeTrackedRows(worker, csv, config, dispatcher, started, decoder, prefetch, profile);
             case "msgpack":

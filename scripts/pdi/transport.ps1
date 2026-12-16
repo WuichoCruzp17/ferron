@@ -8,7 +8,8 @@ param(
     [string]$JdkHome = $env:JAVA_HOME,
     [string]$Gson = "$HOME\.m2\repository\com\google\code\gson\gson\2.13.2\gson-2.13.2.jar",
     [string]$Msgpack = "$HOME\.m2\repository\org\msgpack\msgpack-core\0.9.9\msgpack-core-0.9.9.jar",
-    [switch]$Typed
+    [switch]$Typed,
+    [switch]$ValidationThreads
 )
 $ErrorActionPreference = 'Stop'
 $Csv = (Resolve-Path -LiteralPath $Csv).Path
@@ -40,9 +41,10 @@ try {
     if ($LASTEXITCODE) {throw 'Plugin packaging failed'}
     & "$jdk\javac.exe" -encoding UTF-8 -cp $libs -d $dir "$PSScriptRoot\TransportBench.java"
     if ($LASTEXITCODE) {throw 'Harness compilation failed'}
-    if ($Typed) {
+    if ($Typed -or $ValidationThreads) {
         $Prefetch = $true
         $modes = @('json','msgpack-pdi','typed')
+        if ($ValidationThreads) { $modes = @('typed','typed-2','typed-4') }
         & "$jdk\javac.exe" -encoding UTF-8 -cp "$dir\classes;$Gson" -d $dir "$PSScriptRoot\TypedTest.java"
         if ($LASTEXITCODE) {throw 'Typed test compilation failed'}
         & "$jdk\java.exe" -cp "$dir;$dir\classes;$Gson" ferron.TypedTest "$plugin\ferron-worker.exe" "$plugin\ferron-msgpack.exe"
