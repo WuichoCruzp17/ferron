@@ -109,8 +109,9 @@ opening errors throw `IOException`. Java has no cooperative cancellation yet.
 ## Roadmap
 
 Ferron aims to support new languages and tools through independent adapters.
-The first steps are to document the batch protocol, publish shared test cases and measure
-the current JSON Lines implementation. We will then evaluate positional JSON rows and,
+The [worker protocol](docs/protocol.md), [shared test cases](tests/contract/expected.json) and
+[JSON Lines baseline](docs/baseline.md) describe the current implementation.
+Next we will evaluate positional JSON rows and,
 if serialization remains a bottleneck, MessagePack. A third client will test whether the
 protocol is sufficient to build an integration independently. Native adapters remain optional
 and depend on benchmark results.

@@ -1,0 +1,49 @@
+{
+  "action": "INSERT",
+  "payloads": [
+    {
+      "id": 1,
+      "name": "José",
+      "note": ""
+    },
+    {
+      "id": 2,
+      "name": "Lin, Ana",
+      "note": "東京"
+    }
+  ],
+  "cases": [
+    {
+      "name": "validation",
+      "status": "PARTIAL_SUCCESS",
+      "metrics": {
+        "totalRead": 3,
+        "validCount": 2,
+        "insertedCount": 2,
+        "rejectedCount": 1,
+        "unknownCount": 0,
+        "chunksSucceeded": 1
+      },
+      "itemStatus": "REJECTED",
+      "itemCount": 1
+    },
+    {
+      "name": "dispatcher",
+      "status": "PARTIAL_SUCCESS",
+      "metrics": {
+        "totalRead": 2,
+        "validCount": 2,
+        "insertedCount": 0,
+        "rejectedCount": 0,
+        "unknownCount": 2,
+        "chunksFailed": 1
+      },
+      "itemStatus": "UNKNOWN",
+      "itemCount": 2
+    },
+    {
+      "name": "missing",
+      "error": "source"
+    }
+  ]
+}

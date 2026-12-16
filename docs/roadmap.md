@@ -1,6 +1,6 @@
 # Ferron en distintos lenguajes
 
-Esta hoja de ruta propone cómo integrar Ferron en otros proyectos sin exigir un lenguaje, framework o herramienta de destino. Las fases describen trabajo futuro. Cada optimización depende de las mediciones de la fase anterior.
+Esta hoja de ruta propone cómo integrar Ferron en otros proyectos sin exigir un lenguaje, framework o herramienta de destino. La primera fase establece la referencia para evaluar las propuestas posteriores. Cada optimización depende de las mediciones de la fase anterior.
 
 ## Punto de partida
 
@@ -11,7 +11,7 @@ El motor Rust lee CSV, valida filas, aplica reglas y coordina lotes. Cada aplica
 | TypeScript en Node.js 24+ | Node-API dentro del proceso | Solicitudes tipadas para los despachadores de base de datos y API |
 | Java 8+ | Proceso local `ferron-worker` con JSON Lines en UTF-8 | Un `Ferron.Chunk` por vez, con la acción y los elementos clasificados |
 
-El protocolo del proceso local es hoy un detalle de implementación. Java trabaja con concurrencia 1 y aún carece de cancelación cooperativa. TypeScript mantiene su propia coordinación de concurrencia y cancelación.
+El [contrato del proceso local](protocol.md) documenta el intercambio actual. Java trabaja con concurrencia 1 y aún carece de cancelación cooperativa. TypeScript mantiene su propia coordinación de concurrencia y cancelación.
 
 ## Compromiso de compatibilidad con TypeScript
 
@@ -26,6 +26,8 @@ Para verificar cada cambio de implementación que pueda afectar al motor o al pa
 Si un cambio altera el contrato observable de TypeScript, corregirlo antes de integrar la fase.
 
 ## Fase 1. Documentar el contrato común y medir el rendimiento actual
+
+Ya están disponibles el [contrato con ejemplos](protocol.md), los [casos compartidos](../tests/contract/expected.json) y las [doce mediciones de referencia](baseline.md). Los resultados corresponden a Windows x64. La validación en Linux y macOS queda pendiente.
 
 Describir el ciclo de una ejecución con ejemplos reproducibles. El cliente indica el origen y la configuración, recibe un lote identificado, confirma el resultado o comunica un error y finalmente obtiene el reporte. Especificar tipos, nulos, precisión numérica, campos opcionales, versiones admitidas y qué ocurre si se interrumpe la comunicación después de ejecutar una acción.
 
