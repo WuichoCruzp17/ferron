@@ -56,6 +56,13 @@ public class PdiJsonTest {
                 // Both attempts must reject the impossible date.
             }
         }
+        // Fill the cache beyond capacity, revisit evicted dates and verify every value.
+        java.time.LocalDate base = java.time.LocalDate.of(2000, 1, 1);
+        for (int i = 0; i < 10000; i++) {
+            java.time.LocalDate day = base.plusDays(i < 5000 ? i : 9999 - i);
+            long millis = day.atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli();
+            if (dates.parseText(day.toString()).getTime() != millis) throw new AssertionError(day);
+        }
         System.out.println("PDI positional JSON and date cache passed");
     }
 }

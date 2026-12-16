@@ -1,6 +1,8 @@
 import java.io.*;
 import java.nio.file.*;
 import java.security.*;
+import java.lang.management.GarbageCollectorMXBean;
+import java.lang.management.ManagementFactory;
 import java.util.*;
 import org.pentaho.di.core.KettleEnvironment;
 import org.pentaho.di.core.row.RowMetaInterface;
@@ -9,6 +11,45 @@ import org.pentaho.di.trans.step.RowAdapter;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
 public class TransportBench {
+    // Optional diagnostics. Count bytes allocated by the producer between
+    // its first and last emitted rows, excluding startup and downstream work.
+    static final class Memory extends RowAdapter {
+        final com.sun.management.ThreadMXBean threads =
+                (com.sun.management.ThreadMXBean) ManagementFactory.getThreadMXBean();
+        final List<GarbageCollectorMXBean> collectors = ManagementFactory.getGarbageCollectorMXBeans();
+        long remaining, producer, first, allocated = -1, collections, gcMillis;
+
+        Memory(long rows) {
+            remaining = rows;
+            if (!threads.isThreadAllocatedMemorySupported()) throw new IllegalStateException("Allocation counters unavailable");
+            if (!threads.isThreadAllocatedMemoryEnabled()) threads.setThreadAllocatedMemoryEnabled(true);
+            for (GarbageCollectorMXBean bean : collectors) {
+                collections -= bean.getCollectionCount();
+                gcMillis -= bean.getCollectionTime();
+            }
+        }
+
+        public void rowWrittenEvent(RowMetaInterface fields, Object[] row) {
+            if (producer == 0) {
+                producer = Thread.currentThread().getId();
+                first = threads.getThreadAllocatedBytes(producer);
+            }
+            if (--remaining == 0) {
+                if (Thread.currentThread().getId() != producer || first < 0) throw new AssertionError("Invalid producer");
+                allocated = threads.getThreadAllocatedBytes(producer) - first;
+            }
+        }
+
+        void report() {
+            if (remaining != 0 || allocated < 0) throw new AssertionError("Allocation sample missing");
+            for (GarbageCollectorMXBean bean : collectors) {
+                collections += bean.getCollectionCount();
+                gcMillis += bean.getCollectionTime();
+            }
+            System.out.println("MEMORY " + allocated + " " + collections + " " + gcMillis);
+        }
+    }
+
     static String escape(String s) {
         return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
     }
@@ -62,8 +103,10 @@ public class TransportBench {
                     public void write(byte[] b, int off, int len) {}
                 }, digest)));
         boolean verify = args[4].equals("verify");
+        Memory memory = Boolean.getBoolean("bench.memory") && !verify ? new Memory(Long.parseLong(args[3])) : null;
         long start = System.nanoTime();
         trans.prepareExecution(null);
+        if (memory != null) trans.findRunThread(meta.getStep(0).getName()).addRowListener(memory);
         if (verify) trans.findRunThread("Valid rows").addRowListener(new RowAdapter() {
             public void rowReadEvent(RowMetaInterface fields, Object[] row) {
                 try {
@@ -79,6 +122,7 @@ public class TransportBench {
         trans.startThreads();
         trans.waitUntilFinished();
         long millis = (System.nanoTime() - start) / 1000000;
+        if (memory != null) memory.report();
         out.close();
         long rows = trans.findRunThread("Valid rows").getLinesRead();
         if (trans.getErrors() != 0 || rows != Long.parseLong(args[3])) throw new AssertionError("Rows " + rows);

@@ -22,12 +22,18 @@ final class TypedClient implements Ferron.Decoder {
         DataInputStream in = new DataInputStream(new BufferedInputStream(stream));
         return new Ferron.Responses() {
             byte[] data;
+            boolean headerRead;
             public JsonObject next() throws IOException {
                 // The worker waits for configuration before writing the header.
-                if (data == null && in.readInt() != 0x46544231) throw new IOException("Expected FTB1");
+                if (!headerRead) {
+                    if (in.readInt() != 0x46544231) throw new IOException("Expected FTB1");
+                    headerRead = true;
+                }
                 int length = in.readInt();
                 if (length < 2 || length > 64 * 1024 * 1024) throw new IOException("Invalid frame length");
-                if (data == null || data.length < length) data = new byte[length];
+                // Reuse ordinary buffers, but release an oversized frame once smaller batches resume.
+                if (data == null || data.length < length || (data.length > 1024 * 1024 && length < data.length / 4))
+                    data = new byte[length];
                 in.readFully(data, 0, length);
                 try {
                     ByteBuffer b = ByteBuffer.wrap(data, 0, length);

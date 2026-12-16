@@ -283,6 +283,20 @@ de [tamaño de lote](PERFORMANCE.md#phase-6--batch-size-and-rust-ownership)
 y [lectura anticipada](PERFORMANCE.md#phase-7--bounded-csv-prefetch) usaron
 Dummy como destino.
 
+### Memoria y recolección de basura
+
+La [fase 15](PERFORMANCE.md#phase-15--memory-and-garbage-collection)
+reduce las conversiones repetidas de fechas en ambos modos. FTB1 libera
+las referencias a las filas entregadas y ajusta el búfer después de lotes
+grandes. Estas mejoras se aplican al actualizar el plugin.
+
+Para el archivo de clientes, empieza con 500 filas y lectura anticipada.
+El script de pruebas acepta `-Memory` para medir asignaciones y recolecciones,
+`-HeapMiB` para limitar la memoria del montículo de la JVM de prueba y
+`-Binary` para medir FTB1 por separado. Los límites de 256 y 512 MiB
+se probaron con salida Dummy. Conserva la configuración de Spoon y
+dimensiona cada carga según sus pasos y datos.
+
 ### Diagnóstico detallado de Rust y Java
 
 Instala el JAR y el ejecutable del mismo ZIP. En **Ferron CSV Input →

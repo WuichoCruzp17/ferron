@@ -7,7 +7,8 @@ transformations need no changes. Use the JAR and worker from the same build.
 The public Java client API is unchanged.
 
 See [phase 14](#phase-14--packaged-plugin-and-native-csv-input) for the
-packaged modes and native CSV File Input. Earlier sections describe the
+packaged modes and native CSV File Input and [phase 15](#phase-15--memory-and-garbage-collection)
+for Java allocation and GC measurements. Earlier sections describe the
 implementations available when each experiment ran.
 
 ## Reproduce the measurements
@@ -798,4 +799,83 @@ two-step flow and exports results under `target/chunks-<id>/results.csv`.
 ```powershell
 .\pentaho\build.ps1 -Test -TestDialog
 .\scripts\pdi\chunks.ps1 -Csv docs\customers.csv -Config docs\customers-date.json -Sizes 500 -CompareInputs -Rounds 3 -VerifySize 500
+```
+
+## Phase 15 — Memory and garbage collection
+
+The phase 14 and 15 builds used the same Rust executable. Each date column
+still caches at most 2,048 successful conversions. The new lookup checks
+up to eight adjacent slots before replacing an entry, reducing repeated
+strict parsing when dates collide. Each row still receives a distinct Date.
+FTB1 releases each array reference as the batch drains. A buffer over 1 MiB
+is replaced when a later frame needs less than one quarter of its capacity.
+The 64 MiB frame limit is unchanged.
+
+### Before and after at 256 MiB
+
+Each row summarizes two timed runs with 2,000,000 customers, Java 8,
+PDI 8.3 and Dummy. Ferron used 500 rows per batch, prefetch and one
+validator. The phase 14 plugin was measured again with the same harness
+and heap limit. The original phase 14 timings used a different heap limit.
+Columns after the two times are arithmetic means across the two runs.
+
+| Input | Run 1 (s) | Run 2 (s) | Allocated (MiB) | Java peak (MiB) | Rust peak (MiB) | Collections | GC (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| JSON, phase 14 | 9.977 | 11.256 | 3,633.65 | 165.50 | 5.45 | 94.5 | 96 |
+| JSON, phase 15 | 10.456 | 9.956 | 3,428.50 | 152.30 | 5.45 | 83.5 | 88 |
+| FTB1, phase 14 | 8.855 | 8.921 | 3,206.95 | 165.05 | 5.40 | 73.5 | 88.5 |
+| FTB1, phase 15 | 8.178 | 7.519 | 2,988.20 | 150.35 | 5.50 | 72 | 83 |
+| CSV File Input, phase 15 session | 7.909 | 8.285 | 4,441.45 | 154.35 | n/a | 90 | 85.5 |
+
+FTB1 reduced cumulative producer allocation by 6.82% and mean Java peak
+working set by 8.91%. The corresponding JSON reductions were 5.65% and
+7.98%. FTB1 averaged 7.8485 s (254,826 rows/s using the mean time).
+Native CSV File Input won one of the two rounds. The small sample and
+instrumentation limit conclusions about relative speed. Database writes
+and the Spoon UI are outside this measurement.
+
+### Heap and batch size sensitivity
+
+Each row below is one additional timed run of the updated plugin or native
+input. The heap limit applies to the isolated benchmark JVM only.
+
+| Input | Heap limit (MiB) | Batch rows | Seconds | Allocated (MiB) | Java peak (MiB) | Rust peak (MiB) | Collections | GC (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| JSON | 512 | 500 | 10.772 | 3,428.1 | 186.0 | 5.7 | 56 | 71 |
+| FTB1 | 512 | 500 | 7.769 | 2,988.3 | 221.9 | 5.5 | 33 | 50 |
+| CSV File Input | 512 | n/a | 8.420 | 4,450.4 | 231.1 | n/a | 44 | 76 |
+| FTB1 | 256 | 250 | 8.381 | 3,009.2 | 152.9 | 4.9 | 74 | 78 |
+| FTB1 | 256 | 2,000 | 9.910 | 2,977.6 | 154.7 | 10.2 | 70 | 88 |
+
+Use 500 rows as a starting point for this fixture. At 512 MiB FTB1
+performed fewer collections but used more resident memory. A transformation
+with database steps, multiple inputs or wider records needs its own sizing.
+
+### Reading the counters
+
+- Allocated is the cumulative Java allocation on the input thread between
+  the first and last row callbacks, measured by ThreadMXBean. It excludes
+  initial batch preparation, other threads and Rust. Reclaimed memory can
+  be reused, so the total can exceed the heap limit many times over.
+- Java and Rust peaks are Windows process peak working sets polled every
+  200 ms. They include runtime memory and can occur at different times.
+- Collections and GC time are JVM-wide changes in the sums of the collector
+  MXBean counters during the transformation. GC time is approximate and
+  cannot be interpreted as an exact application pause duration.
+- Verification runs disable the allocation listener. Both Ferron modes and
+  native CSV File Input matched the phase 14 SHA-256 over all twelve typed
+  fields in order. FTB1 also matched at 2,000 rows per batch.
+
+### Reproduce on Windows
+
+Use a Java 8 JDK with thread allocation counters. Add `-PluginDir` pointing
+to an extracted phase 14 ferron-input folder to repeat the baseline.
+The script saves results in `target/chunks-<id>/results.csv`.
+
+```powershell
+.\pentaho\build.ps1 -Test -TestDialog
+$fixture = @{Csv='docs/customers.csv'; Config='docs/customers-date.json'; Memory=$true}
+.\scripts\pdi\chunks.ps1 @fixture -Sizes 500 -CompareInputs -HeapMiB 256 -Rounds 2 -VerifySize 500
+.\scripts\pdi\chunks.ps1 @fixture -Sizes 500 -CompareInputs -HeapMiB 512
+.\scripts\pdi\chunks.ps1 @fixture -Sizes 250,2000 -Binary -Prefetch -HeapMiB 256 -VerifySize 2000
 ```

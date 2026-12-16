@@ -23,7 +23,30 @@ public final class DirectRowsTest implements DirectRows.Sink {
         b.putInt(data.length).put(data);
     }
 
+    // A large control frame followed by a small one exercises buffer shrinkage
+    // without allocating a large fixture on disk or repeating the stream header.
+    private static void mixedFrameSizes() throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        DataOutputStream stream = new DataOutputStream(bytes);
+        stream.writeInt(0x46544231);
+        byte[] header = "{\"positionalV1\":[]}".getBytes(UTF_8);
+        byte[] report = "{\"report\":{}}".getBytes(UTF_8);
+        byte[] padding = new byte[1024 * 1024];
+        Arrays.fill(padding, (byte)' ');
+        stream.writeInt(1 + header.length + padding.length);
+        stream.writeByte(0);
+        stream.write(header);
+        stream.write(padding);
+        stream.writeInt(1 + report.length);
+        stream.writeByte(0);
+        stream.write(report);
+        Ferron.Responses frames = new TypedClient(0).open(new ByteArrayInputStream(bytes.toByteArray()));
+        if (!frames.next().has("positionalV1") || !frames.next().has("report"))
+            throw new AssertionError("Lost frame after buffer resize");
+    }
+
     public static void main(String[] args) throws Exception {
+        mixedFrameSizes();
         DirectRowsTest sink = new DirectRowsTest();
         String[] types = {"integer", "float", "boolean", "date", "string", "json", "vector", "string"};
         DateColumn[] dates = new DateColumn[types.length];

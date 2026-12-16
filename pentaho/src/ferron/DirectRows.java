@@ -81,7 +81,10 @@ final class DirectRows {
         int width = types.length;
         Long sequence = chunk.sequence();
         long accepted = 0;
-        records: for (Object[] row : rows) {
+        records: for (int index = 0; index < rows.length; index++) {
+            Object[] row = rows[index];
+            // PDI may retain the row. Release only our reference as the batch drains.
+            rows[index] = null;
             if (sink.stopped()) throw new InterruptedException("Transformation stopped");
             for (int i = 0; i < width; i++) {
                 if (dates[i] == null) continue;

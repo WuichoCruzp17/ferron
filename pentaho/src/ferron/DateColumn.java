@@ -14,7 +14,9 @@ final class DateColumn {
             "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd'T'HH:mm:ss");
 
     // One bounded cache per step column. Never share a mutable Date between rows.
-    private static final int SLOTS = 2048;
+    private static final int SLOT_BITS = 11;
+    private static final int SLOTS = 1 << SLOT_BITS;
+    private static final int PROBES = 8;
     private String[] keys;
     private long[] millis;
     private final DateTimeFormatter parser;
@@ -57,14 +59,22 @@ final class DateColumn {
             keys = new String[SLOTS];
             millis = new long[SLOTS];
         }
-        int hash = text.hashCode();
-        int slot = (hash ^ (hash >>> 16)) & (SLOTS - 1);
-        if (!text.equals(keys[slot])) {
-            // Update the key only after strict parsing succeeds.
-            millis[slot] = parseMillis(text);
-            keys[slot] = text;
+        // Mix the high bits too. Similar dates often differ in just one digit.
+        int home = (text.hashCode() * 0x9e3779b9) >>> (32 - SLOT_BITS);
+        int target = home;
+        for (int offset = 0; offset < PROBES; offset++) {
+            int slot = (home + offset) & (SLOTS - 1);
+            if (keys[slot] == null) {
+                target = slot;
+                break;
+            }
+            if (text.equals(keys[slot])) return new Date(millis[slot]);
         }
-        return new Date(millis[slot]);
+        // Evict only after strict parsing succeeds. A full window replaces its home slot.
+        long value = parseMillis(text);
+        millis[target] = value;
+        keys[target] = text;
+        return new Date(value);
     }
 
     private long parseMillis(String text) {

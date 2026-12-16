@@ -12,7 +12,10 @@ param(
     [switch]$CompareProfile,
     [string]$PdiHome = 'C:\data-integration',
     [string]$JdkHome = $env:JAVA_HOME,
-    [switch]$CompareInputs
+    [switch]$CompareInputs,
+    [switch]$Binary,
+    [switch]$Memory,
+    [ValidateRange(64,16384)] [int]$HeapMiB = 2048
 )
 $ErrorActionPreference = 'Stop'
 $Csv = (Resolve-Path -LiteralPath $Csv).Path
@@ -67,6 +70,7 @@ try {
         }
     }
     if ($CompareInputs) {
+        if ($Binary) {throw 'CompareInputs already includes FTB1'}
         if ($Profile -or $CompareProfile -or $ComparePrefetch -or $Sizes.Count -ne 1) {
             throw 'CompareInputs requires one size and fixed settings'
         }
@@ -80,14 +84,14 @@ try {
     }
     $digest = $null
     foreach ($run in $runs) {
-        $mode = if ($CompareInputs) { $run.mode } else { 'json' }
+        $mode = if ($CompareInputs) { $run.mode } elseif ($Binary) { 'ftb1' } else { 'json' }
         $size = $run.size
         $options | Add-Member chunkSize $size -Force
         $options.csvOptions | Add-Member chunkSize $size -Force
         $file = "$dir\$size.json"
         [IO.File]::WriteAllText($file, ($options | ConvertTo-Json -Depth 100 -Compress))
         $log = "$dir\$($run.round)-$mode-$size-$($run.ahead)-$($run.profile).log"
-        $arguments = @('-Xmx2g', "-Dbench.transport=$mode", "-DFERRON_PREFETCH=$($run.ahead)", "-DFERRON_PROFILE=$($run.profile)", "-DKETTLE_HOME=$dir",
+        $arguments = @("-Xmx${HeapMiB}m", "-Dbench.memory=$($Memory.IsPresent)", "-Dbench.transport=$mode", "-DFERRON_PREFETCH=$($run.ahead)", "-DFERRON_PROFILE=$($run.profile)", "-DKETTLE_HOME=$dir",
             "-DKETTLE_PLUGIN_BASE_FOLDERS=$plugins", '-cp', "$dir;$libs", 'TransportBench',
             $dir, $Csv, $file, $Rows, $run.task) | ForEach-Object { '"' + $_ + '"' }
         $java = Start-Process -FilePath "$JdkHome\bin\java.exe" -WindowStyle Hidden -PassThru -ArgumentList $arguments -RedirectStandardOutput $log -RedirectStandardError "$log.err"
@@ -129,13 +133,13 @@ try {
             throw "Unexpected profiling output in $log"
         }
         if ($run.task -eq 'verify') {
-            if ($digest -and $digest -cne $value) { throw 'Prefetch digest mismatch' }
+            if ($digest -and $digest -cne $value) { throw 'Output digest mismatch' }
             $digest = $value
         }
         $metrics = $null
         if ($mode -ne 'csv') {
             $transport = if ($mode -eq 'ftb1') {'FTB1'} else {'JSON'}
-            if ($CompareInputs -and !$output.Contains("Ferron transport=$transport prefetch=true")) {throw "Wrong transport in $log"}
+            if (($CompareInputs -or $Binary) -and !$output.Contains("Ferron transport=$transport prefetch=$($run.ahead.ToString().ToLowerInvariant())")) {throw "Wrong transport in $log"}
             if ($output -notmatch 'Ferron COMPLETED (\{[^\r\n]+\})') { throw "Missing metrics in $log" }
             $metrics = $Matches[1] | ConvertFrom-Json
             if ($metrics.totalRead -ne $Rows -or $metrics.rejectedCount -ne 0 -or
@@ -144,6 +148,19 @@ try {
         if ((!$wPeak -and $mode -ne 'csv') -or !$jPeak) { Write-Warning "Peak unavailable for a short-lived process in $log" }
         $record = [pscustomobject]@{mode=$mode;round=$run.round;prefetch=$run.ahead;profile=$run.profile;size=$size;chunks=$metrics.chunksProcessed;
             task=$run.task;result=$value;javaMiB=[math]::Round($jPeak/1MB,1);rustMiB=[math]::Round($wPeak/1MB,1)}
+        $record | Add-Member heapMiB $HeapMiB
+        if ($Memory) {
+            if ($run.task -eq 'time') {
+                if ($output -notmatch 'MEMORY (\d+) (\d+) (\d+)') {throw "Missing memory counters in $log"}
+                $record | Add-Member producerMiB ([math]::Round([long]$Matches[1]/1MB,1))
+                $record | Add-Member collections ([long]$Matches[2])
+                $record | Add-Member gcMs ([long]$Matches[3])
+            } else {
+                $record | Add-Member -NotePropertyName producerMiB -NotePropertyValue $null
+                $record | Add-Member -NotePropertyName collections -NotePropertyValue $null
+                $record | Add-Member -NotePropertyName gcMs -NotePropertyValue $null
+            }
+        }
         $record | Export-Csv "$dir\results.csv" -NoTypeInformation -Append
         $record | ConvertTo-Json -Compress
         $java.Dispose()
