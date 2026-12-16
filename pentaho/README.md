@@ -291,3 +291,11 @@ el prototipo que lee solo los campos necesarios para Pentaho alcanzó
 202 102 filas/s de mediana con lotes de 500 y salida Dummy. El plugin
 distribuido sigue usando JSON. La casilla de lectura anticipada conserva
 su función y las transformaciones existentes no requieren cambios.
+
+### Fase 11 de rendimiento
+
+El [prototipo binario tipado](PERFORMANCE.md#phase-11--typed-binary-transport)
+alcanzó una mediana de 212 157 filas/s con lotes de 500 y salida Dummy.
+Rust envía los valores en el orden del esquema y omite los metadatos
+que el paso descarta. La opción `-Typed` pertenece al script de pruebas.
+El plugin de Spoon conserva JSON y la configuración actual.

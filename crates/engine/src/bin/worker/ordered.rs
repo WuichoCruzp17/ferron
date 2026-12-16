@@ -5,7 +5,7 @@ use serde_json::Value;
 
 // None is an absent property. Some(Value::Null) is an explicit JSON null.
 #[derive(Default)]
-pub(crate) struct Ordered(Vec<Option<Value>>);
+pub(crate) struct Ordered(pub(crate) Vec<Option<Value>>);
 
 impl RecordPayload for Ordered {
     fn with_width(width: usize) -> Self {

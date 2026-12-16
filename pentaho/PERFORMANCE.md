@@ -589,3 +589,55 @@ which lacks this prefetch option. Without the switch the original JSON,
 MessagePack and JNI comparison remains available. The packaged plugin
 continues to use JSON. MessagePack is a benchmark candidate for comparison
 with a typed binary transport.
+
+## Phase 11 ? Typed binary transport
+
+PDI 8.3 and Java 8 processed 2,000,000 customer records per run with
+prefetch enabled, 500 rows per batch and Dummy as the destination. As in
+phase 10, each transport ran once in each position, in a fresh JVM.
+Throughput equals 2,000,000 divided by the median time in seconds.
+
+| Transport | Round 1 (s) | Round 2 (s) | Round 3 (s) | Median (s) | Rows/s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Positional JSON | 11.115 | 11.973 | 13.195 | 11.973 | 167,043 |
+| MessagePack (PDI fields) | 9.825 | 11.171 | 10.600 | 10.600 | 188,679 |
+| Typed binary (FTB1) | 9.427 | 10.705 | 8.934 | 9.427 | 212,157 |
+
+FTB1 increased median throughput by 27.01% over JSON and 12.44% over
+selective MessagePack in this run set. Median elapsed time fell by 21.26%
+and 11.07%, respectively. Only the fastest FTB1 run reached the target
+of 220,000 rows/s (223,864 rows/s). Three runs provide a preliminary
+estimate. These measurements exclude database writes.
+
+### What changed
+
+The benchmark worker writes the FTB1 signature followed by length-prefixed
+frames capped at 64 MiB. Control frames carry JSON. Work frames contain
+JSON chunk metadata, the column and row counts, then each source line,
+optional rule ID and cells in schema order. Tags distinguish null, false,
+true, signed 64-bit integers, doubles, UTF-8 strings and a JSON fallback
+for nested values or large unsigned integers. Numbers and lengths use
+big-endian byte order. The Java reader still builds Gson positional rows
+for the existing PDI conversion and date handling code.
+
+FTB1 omits four unused row fields before transmission. The other two
+readers skip those fields in Java. The measured gain therefore includes
+both encoding and field selection. Missing cells and explicit nulls both
+map to PDI null. This projection is specific to the PDI benchmark.
+
+### Verification and reproduction
+
+Separate passes over all twelve typed customer fields in order produced
+the same SHA-256 for all three transports
+(`AAJl1ReRlW073kKTQdBgnSvqQxBkSqajLQCjkUsSQHE=`).
+The harness also compares the small contract fixture with JSON for normal
+and failed dispatch and checks truncated frames, width mismatches, unknown
+tags and oversized frames.
+
+Create `target/customers-500.json` with the phase 10 commands above. Run
+the following from the repository root. The `-Typed` switch enables
+prefetch automatically and builds an isolated benchmark plugin.
+
+```powershell
+.\scripts\pdi\transport.ps1 -Csv docs/customers.csv -Config target/customers-500.json -Typed -Rounds 3
+```

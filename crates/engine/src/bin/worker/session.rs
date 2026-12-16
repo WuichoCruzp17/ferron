@@ -2,8 +2,8 @@ mod ordered;
 mod positional;
 use ferron_engine::engine::{ClassifiedBatchChunk, Engine, RecordPayload};
 use ferron_engine::{BatchConfig, BatchEngine, BatchNextWork};
-use ordered::Ordered;
-use positional::positional;
+pub(crate) use ordered::Ordered;
+pub(crate) use positional::positional;
 use serde::Serialize;
 use std::io::{self, BufRead};
 use std::time::{Duration, Instant};
@@ -11,6 +11,13 @@ use std::time::{Duration, Instant};
 pub trait Sender {
     fn io_stats(&self) -> Option<(Duration, u64)> {
         None
+    }
+    fn send_rows(
+        &mut self,
+        work: &ClassifiedBatchChunk<Ordered>,
+        columns: &[ferron_engine::config::BatchEntityColumn],
+    ) -> io::Result<()> {
+        self.send("work", positional(work, columns))
     }
     fn send(&mut self, key: &str, value: impl Serialize) -> io::Result<()>;
 }
@@ -39,7 +46,7 @@ pub fn run(
             .collect();
         out.send("positionalV1", fields)?;
         drive(engine, lines, out, |out, work| {
-            out.send("work", positional(work, &columns))
+            out.send_rows(work, &columns)
         })
     } else {
         let engine =

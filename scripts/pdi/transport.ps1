@@ -7,7 +7,8 @@ param(
     [string]$PdiHome = 'C:\data-integration',
     [string]$JdkHome = $env:JAVA_HOME,
     [string]$Gson = "$HOME\.m2\repository\com\google\code\gson\gson\2.13.2\gson-2.13.2.jar",
-    [string]$Msgpack = "$HOME\.m2\repository\org\msgpack\msgpack-core\0.9.9\msgpack-core-0.9.9.jar"
+    [string]$Msgpack = "$HOME\.m2\repository\org\msgpack\msgpack-core\0.9.9\msgpack-core-0.9.9.jar",
+    [switch]$Typed
 )
 $ErrorActionPreference = 'Stop'
 $Csv = (Resolve-Path -LiteralPath $Csv).Path
@@ -33,14 +34,24 @@ try {
     if ([regex]::Matches($step,'Ferron\.executeTrackedRows\(').Count -ne 1) { throw 'Input hook changed' }
     [IO.File]::WriteAllText("$dir\FerronInput.java",$step.Replace('Ferron.executeTrackedRows(', 'BenchmarkTransport.executeTrackedRows('))
     $sources = (Get-ChildItem pentaho/src/ferron/*.java -Exclude FerronInput.java).FullName
-    & "$jdk\javac.exe" -encoding UTF-8 -cp "$libs;$Gson;$Msgpack" -d "$dir\classes" $sources "$dir\FerronInput.java" java/src/main/java/ferron/Ferron.java scripts/native/java/NativeBatch.java scripts/msgpack/MessagePackClient.java "$PSScriptRoot\BenchmarkTransport.java"
+    & "$jdk\javac.exe" -encoding UTF-8 -cp "$libs;$Gson;$Msgpack" -d "$dir\classes" $sources "$dir\FerronInput.java" java/src/main/java/ferron/Ferron.java scripts/native/java/NativeBatch.java scripts/msgpack/MessagePackClient.java scripts/pdi/TypedClient.java "$PSScriptRoot\BenchmarkTransport.java"
     if ($LASTEXITCODE) {throw 'Plugin compilation failed'}
     & "$jdk\jar.exe" cf "$plugin\ferron-input.jar" -C "$dir\classes" . -C pentaho ferron.svg
     if ($LASTEXITCODE) {throw 'Plugin packaging failed'}
     & "$jdk\javac.exe" -encoding UTF-8 -cp $libs -d $dir "$PSScriptRoot\TransportBench.java"
     if ($LASTEXITCODE) {throw 'Harness compilation failed'}
-    $modes = @('json','msgpack')
-    if ($Prefetch) { $modes += 'msgpack-pdi' } else { $modes += 'jni' }
+    if ($Typed) {
+        $Prefetch = $true
+        $modes = @('json','msgpack-pdi','typed')
+        & "$jdk\javac.exe" -encoding UTF-8 -cp "$dir\classes;$Gson" -d $dir "$PSScriptRoot\TypedTest.java"
+        if ($LASTEXITCODE) {throw 'Typed test compilation failed'}
+        & "$jdk\java.exe" -cp "$dir;$dir\classes;$Gson" ferron.TypedTest "$plugin\ferron-worker.exe" "$plugin\ferron-msgpack.exe"
+        if ($LASTEXITCODE) {throw 'Typed tests failed'}
+    } elseif ($Prefetch) {
+        $modes = @('json','msgpack','msgpack-pdi')
+    } else {
+        $modes = @('json','msgpack','jni')
+    }
     $enabled = $Prefetch.IsPresent.ToString().ToLowerInvariant()
     $expected = $null
     $times = @{}

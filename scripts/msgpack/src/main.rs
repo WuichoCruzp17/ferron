@@ -1,6 +1,7 @@
 #[path = "../../../crates/engine/src/bin/worker/session.rs"]
 mod session;
 
+mod typed;
 use serde::Serialize;
 use session::Sender;
 use std::io::{self, Write};
@@ -27,16 +28,43 @@ impl Write for Frame {
 struct Binary<W> {
     out: W,
     frame: Frame,
+    typed: bool,
 }
 
 impl<W: Write> Sender for Binary<W> {
+    fn send_rows(
+        &mut self,
+        work: &ferron_engine::engine::ClassifiedBatchChunk<session::Ordered>,
+        columns: &[ferron_engine::config::BatchEntityColumn],
+    ) -> io::Result<()> {
+        if !self.typed {
+            return self.send("work", session::positional(work, columns));
+        }
+        self.frame.0.clear();
+        typed::encode(&mut self.frame, work, columns.len())?;
+        self.flush_frame()
+    }
     fn send(&mut self, key: &str, value: impl Serialize) -> io::Result<()> {
         self.frame.0.clear();
+        if self.typed {
+            self.frame.write_all(&[0])?;
+            serde_json::to_writer(
+                &mut self.frame,
+                &std::collections::BTreeMap::from([(key, value)]),
+            )?;
+            return self.flush_frame();
+        }
         rmp_serde::encode::write_named(
             &mut self.frame,
             &std::collections::BTreeMap::from([(key, value)]),
         )
         .map_err(io::Error::other)?;
+        self.flush_frame()
+    }
+}
+
+impl<W: Write> Binary<W> {
+    fn flush_frame(&mut self) -> io::Result<()> {
         self.out
             .write_all(&(self.frame.0.len() as u32).to_be_bytes())?;
         self.out.write_all(&self.frame.0)?;
@@ -47,10 +75,11 @@ impl<W: Write> Sender for Binary<W> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
     let path = args.next().ok_or("Missing CSV path")?;
-    let prefetch = match args.next().as_deref().and_then(|arg| arg.to_str()) {
-        Some("--msgpack-v1") => false,
-        Some("--msgpack-v1-prefetch") => true,
-        _ => return Err("Expected --msgpack-v1 or --msgpack-v1-prefetch".into()),
+    let (prefetch, typed) = match args.next().as_deref().and_then(|arg| arg.to_str()) {
+        Some("--msgpack-v1") => (false, false),
+        Some("--msgpack-v1-prefetch") => (true, false),
+        Some("--typed-v1-prefetch") => (true, true),
+        _ => return Err("Unknown benchmark transport".into()),
     };
     if args.next().is_some() {
         return Err("Unexpected argument".into());
@@ -58,8 +87,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut sender = Binary {
         out: io::stdout().lock(),
         frame: Frame::default(),
+        typed,
     };
-    sender.out.write_all(b"FMP1")?;
+    sender
+        .out
+        .write_all(if typed { b"FTB1" } else { b"FMP1" })?;
     sender.out.flush()?;
     if let Err(error) = session::run(path, true, prefetch, &mut sender) {
         sender.send("error", error.to_string())?;
