@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 850 343" role="img" aria-labelledby="title description">
+<title id="title">Median time per CSV job</title>
+<desc id="description">Worker and native times for Java and Python. The left panel uses milliseconds for one thousand rows. The right panel uses seconds for one million rows. Shorter bars indicate faster execution.</desc>
+<rect width="850" height="343" rx="14" fill="#f5f8fc"/>
+<g font-family="Arial, sans-serif" fill="#162c47" font-size="15">
+<text x="24" y="35" font-weight="bold" font-size="22">Median time per CSV job</text>
+<rect x="610" y="21" width="16" height="16" rx="3" fill="#315da5"/><text x="635" y="35">Worker</text>
+<rect x="724" y="21" width="16" height="16" rx="3" fill="#087c70"/><text x="749" y="35">Native</text>
+<g transform="translate(15,56)">
+<rect width="405" height="245" rx="9" fill="white"/>
+<text x="16" y="28" font-size="17" font-weight="bold">1,000 rows · milliseconds</text>
+<path d="M85 44v166" stroke="#dce4ed"/><text x="85" y="230" text-anchor="middle" fill="#49617c" font-size="13">0</text>
+<path d="M133 44v166" stroke="#dce4ed"/><text x="133" y="230" text-anchor="middle" fill="#49617c" font-size="13">10</text>
+<path d="M181 44v166" stroke="#dce4ed"/><text x="181" y="230" text-anchor="middle" fill="#49617c" font-size="13">20</text>
+<path d="M229 44v166" stroke="#dce4ed"/><text x="229" y="230" text-anchor="middle" fill="#49617c" font-size="13">30</text>
+<path d="M277 44v166" stroke="#dce4ed"/><text x="277" y="230" text-anchor="middle" fill="#49617c" font-size="13">40</text>
+<path d="M325 44v166" stroke="#dce4ed"/><text x="325" y="230" text-anchor="middle" fill="#49617c" font-size="13">50</text>
+<text x="15" y="88">Java</text><text x="15" y="178">Python</text>
+<rect x="85" y="53" width="205.79" height="24" rx="3" fill="#315da5"/><text x="297.79" y="70">42.873</text>
+<rect x="85" y="87" width="76.10" height="24" rx="3" fill="#087c70"/><text x="168.10" y="104">15.854</text>
+<rect x="85" y="143" width="104.64" height="24" rx="3" fill="#315da5"/><text x="196.64" y="160">21.800</text>
+<rect x="85" y="177" width="46.53" height="24" rx="3" fill="#087c70"/><text x="138.53" y="194">9.694</text>
+</g>
+<g transform="translate(430,56)">
+<rect width="405" height="245" rx="9" fill="white"/>
+<text x="16" y="28" font-size="17" font-weight="bold">1,000,000 rows · seconds</text>
+<path d="M85 44v166" stroke="#dce4ed"/><text x="85" y="230" text-anchor="middle" fill="#49617c" font-size="13">0</text>
+<path d="M133 44v166" stroke="#dce4ed"/><text x="133" y="230" text-anchor="middle" fill="#49617c" font-size="13">2</text>
+<path d="M181 44v166" stroke="#dce4ed"/><text x="181" y="230" text-anchor="middle" fill="#49617c" font-size="13">4</text>
+<path d="M229 44v166" stroke="#dce4ed"/><text x="229" y="230" text-anchor="middle" fill="#49617c" font-size="13">6</text>
+<path d="M277 44v166" stroke="#dce4ed"/><text x="277" y="230" text-anchor="middle" fill="#49617c" font-size="13">8</text>
+<path d="M325 44v166" stroke="#dce4ed"/><text x="325" y="230" text-anchor="middle" fill="#49617c" font-size="13">10</text>
+<text x="15" y="88">Java</text><text x="15" y="178">Python</text>
+<rect x="85" y="53" width="201.63" height="24" rx="3" fill="#315da5"/><text x="293.63" y="70">8.401</text>
+<rect x="85" y="87" width="190.20" height="24" rx="3" fill="#087c70"/><text x="282.20" y="104">7.925</text>
+<rect x="85" y="143" width="211.97" height="24" rx="3" fill="#315da5"/><text x="303.97" y="160">8.832</text>
+<rect x="85" y="177" width="194.40" height="24" rx="3" fill="#087c70"/><text x="286.40" y="194">8.100</text>
+</g>
+<text x="25" y="328" fill="#49617c">Shorter bars are faster. Each panel has its own scale. Three timed runs per route.</text>
+</g>
+</svg>

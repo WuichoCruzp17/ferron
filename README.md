@@ -211,6 +211,8 @@ interpreter. These experimental builds are separate from the public clients.
 Medians cover three timed runs per route on Windows x64 with 1,000 rows per batch and a
 counting dispatcher. Both routes still use JSON for batch contents. The worker remains the
 default for Java and Python. See [raw timings](docs/native.csv) for individual runs.
+See [how to read the results](docs/native.md#reading-the-results) and
+[when to use each approach](docs/native.md#choosing-between-worker-and-native).
 
 ## Roadmap
 
