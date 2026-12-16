@@ -36,3 +36,20 @@ El workflow prepara artefactos y ejecuta pruebas. La publicación se realiza de
 forma manual sobre el tarball validado. Un `404` en `npm view` indica que el
 registro no devolvió el paquete en la consulta, y el primer intento de
 publicación sigue sujeto a las reglas de nombres y permisos de npm.
+
+## Cliente Java local
+
+El flujo de npm solo genera el paquete de Node.js. Para Java usa un JDK 8 o posterior y Maven.
+Desde la raíz, compila el ejecutable en cada plataforma de destino y verifica el cliente con el mismo binario que vas a distribuir.
+
+```sh
+cargo build --locked --release -p ferron-engine --bin ferron-worker
+mvn -f java/pom.xml clean install dependency:copy-dependencies
+javac -cp "java/target/*:java/target/dependency/*" -d java/target java/Smoke.java
+java -ea -cp "java/target:java/target/*:java/target/dependency/*" Smoke target/release/ferron-worker
+```
+
+En Windows sustituye los separadores de classpath `:` por `;` y añade `.exe` al ejecutable.
+La prueba comprueba dos lotes, un fallo del despachador y un CSV ausente.
+Distribuye el JAR de `java/target` con su dependencia Gson y el ejecutable de la misma revisión.
+Las coordenadas Maven son locales. Este procedimiento no publica en Maven Central.

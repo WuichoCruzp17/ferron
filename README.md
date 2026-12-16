@@ -1,6 +1,6 @@
 # Ferron
 
-Ferron processes CSV files in batches. The Rust engine validates rows, evaluates rules in order, and passes batches to application-provided TypeScript dispatchers. This first release exposes an ESM API for Node.js 24 and later.
+Ferron processes CSV files in batches. The Rust engine validates rows, evaluates rules in order, and passes batches to application-provided dispatchers in TypeScript (Node.js 24+ ESM) or Java 8+.
 
 ## Project structure
 
@@ -67,6 +67,59 @@ console.log(report.metrics);
 The example dispatcher logs records to the console. Applications can supply a repository, a transaction, or an HTTP client. Rules support equality, membership, field presence, empty values, prefixes, suffixes, and substrings. The first matching rule determines the action. Patterns are case-sensitive.
 
 The `full` mode retains individual outcomes. The `metrics` mode keeps all counters and up to 100 diagnostic entries per collection. `FAIL_FAST` stops scheduling new work when a dispatcher fails. `AbortSignal` cooperatively stops scheduling and lets in-flight operations finish.
+
+## Java 8+
+
+Build the local worker with `cargo build --locked -p ferron-engine --bin ferron-worker`.
+Run `mvn -f java/pom.xml install` and add `io.ferron:ferron-batch:0.1.0` to your Maven project.
+Pass the executable path (on Windows, `target/debug/ferron-worker.exe`) separately from the CSV.
+Each call starts one Rust process and exchanges UTF-8 JSON lines over standard streams.
+Rust reads the CSV directly. For each batch, Java decodes the worker's JSON into a Ferron.Chunk.
+Use chunk.action() to select the operation and read each item's payload for the column values.
+Java sends the count or error back before Rust delivers the next batch or final report.
+Java needs no Node.js installation.
+
+```java
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import ferron.Ferron;
+import java.nio.file.Paths;
+
+// Inside a method that throws IOException and InterruptedException
+JsonObject options = JsonParser.parseString(
+        "{\"schema\":{\"entityName\":\"Customer\",\"primaryKeys\":[\"id\"],\"columns\":[" +
+        "{\"propertyName\":\"id\",\"dataType\":\"integer\",\"nullable\":false," +
+        "\"isPrimaryKey\":true,\"isGenerated\":false,\"updatable\":false}]}," +
+        "\"defaultAction\":\"INSERT\",\"chunkSize\":100,\"reportMode\":\"metrics\"}").getAsJsonObject();
+JsonObject report = Ferron.executeBatch(Paths.get(args[0]), Paths.get("customers.csv"), options, chunk -> {
+    for (JsonElement item : chunk.items()) System.out.println(item.getAsJsonObject().get("payload"));
+    return chunk.items().size();
+});
+System.out.println(report.get("metrics"));
+```
+
+Java accepts the engine configuration as a Gson object. It sets version 1 and defaults to
+empty rules, concurrency 1 (the only supported value) and `FAIL_FAST`.
+The synchronous dispatcher receives classified items and returns affected rows for database
+actions or the number of results for `API`. Keep any API response bodies in your application.
+Inspect the report's `status` and `errors` for dispatcher failures. Configuration and source
+opening errors throw `IOException`. Java has no cooperative cancellation yet.
+
+## Roadmap
+
+Ferron aims to support new languages and tools through independent adapters.
+The first steps are to document the batch protocol, publish shared test cases and measure
+the current JSON Lines implementation. We will then evaluate positional JSON rows and,
+if serialization remains a bottleneck, MessagePack. A third client will test whether the
+protocol is sufficient to build an integration independently. Native adapters remain optional
+and depend on benchmark results.
+
+**TypeScript applications will keep the existing `@ferron-engine/batch` API and direct Node-API
+integration.** No migration, Java runtime or worker executable will be required for Node.js.
+Tool-specific integrations, such as a future Pentaho plugin, belong in separate packages.
+
+See the [roadmap and compatibility checks](docs/roadmap.md) for proposed phases and acceptance criteria.
 
 ## Distribution and migration
 
