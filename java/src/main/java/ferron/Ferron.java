@@ -49,6 +49,23 @@ public final class Ferron {
     public static JsonObject executeBatch(Path worker, Path csv, JsonObject options, Format format,
                                           Dispatcher dispatcher) throws IOException, InterruptedException {
         java.util.Objects.requireNonNull(format);
+        String flag = format == Format.POSITIONAL_V1 ? "--positional-v1" : null;
+        return run(worker, csv, options, flag, dispatcher, stream -> {
+            BufferedReader reader = new BufferedReader(new InputStreamReader(stream, UTF_8));
+            return () -> readMessage(reader);
+        });
+    }
+
+    interface Responses {
+        JsonObject next() throws IOException;
+    }
+
+    interface Decoder {
+        Responses open(java.io.InputStream stream) throws IOException;
+    }
+
+    static JsonObject run(Path worker, Path csv, JsonObject options, String positionalFlag,
+                          Dispatcher dispatcher, Decoder decoder) throws IOException, InterruptedException {
         java.util.Objects.requireNonNull(dispatcher);
         JsonObject config = options.deepCopy();
         config.addProperty("version", 1);
@@ -60,20 +77,21 @@ public final class Ferron {
         if (!config.has("rules")) config.add("rules", new JsonArray());
 
         ProcessBuilder builder = new ProcessBuilder(worker.toAbsolutePath().toString(), csv.toString());
-        if (format == Format.POSITIONAL_V1) builder.command().add("--positional-v1");
+        if (positionalFlag != null) builder.command().add(positionalFlag);
         Process process = builder.redirectError(ProcessBuilder.Redirect.INHERIT).start();
-        try (BufferedReader input = new BufferedReader(new InputStreamReader(process.getInputStream(), UTF_8));
+        try (java.io.InputStream stream = process.getInputStream();
              BufferedWriter output = new BufferedWriter(new OutputStreamWriter(process.getOutputStream(), UTF_8))) {
+            Responses input = decoder.open(stream);
             String[] columns = null;
             JsonObject request = config;
             while (true) {
                 output.write(request.toString());
                 output.write('\n');
                 output.flush();
-                JsonObject response = readMessage(input);
-                if (format == Format.POSITIONAL_V1 && columns == null) {
+                JsonObject response = input.next();
+                if (positionalFlag != null && columns == null) {
                     columns = readColumns(response, config);
-                    response = readMessage(input);
+                    response = input.next();
                 }
                 if (response.has("report")) {
                     if (process.waitFor() != 0) throw new IOException("Ferron exited unsuccessfully");

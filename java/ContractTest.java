@@ -19,13 +19,18 @@ public class ContractTest {
     public static void main(String[] args) throws Exception {
         Path worker = Paths.get(args[0]);
         for (Ferron.Format format : Ferron.Format.values()) {
-            verifyCases(worker, format);
+            verifyCases((csv, config, dispatcher) -> Ferron.executeBatch(worker, csv, config, format, dispatcher));
         }
-        verifyEquivalence(worker);
+        verifyEquivalence(worker, (csv, config, dispatcher) ->
+            Ferron.executeBatch(worker, csv, config, Ferron.Format.POSITIONAL_V1, dispatcher));
         System.out.println("Shared Java contract passed in both formats");
     }
 
-    private static void verifyCases(Path worker, Ferron.Format format) throws Exception {
+    interface Client {
+        JsonObject execute(Path csv, JsonObject config, Ferron.Dispatcher dispatcher) throws Exception;
+    }
+
+    static void verifyCases(Client client) throws Exception {
         JsonObject config = read("config.json");
         JsonObject expected = read("expected.json");
         for (String mode : new String[]{"metrics", "full"}) {
@@ -38,7 +43,7 @@ public class ContractTest {
                 JsonArray payloads = new JsonArray();
                 JsonObject report;
                 try {
-                    report = Ferron.executeBatch(worker, csv, config, format, chunk -> {
+                    report = client.execute(csv, config, chunk -> {
                         check(expected.get("action").getAsString().equals(chunk.action()), chunk.action());
                         check(chunk.sequence() == 1, chunk.sequence());
                         for (JsonElement item : chunk.items()) {
@@ -65,7 +70,7 @@ public class ContractTest {
         }
     }
 
-    private static void verifyEquivalence(Path worker) throws Exception {
+    static void verifyEquivalence(Path worker, Client client) throws Exception {
         JsonObject config = read("config.json");
         config.addProperty("chunkSize", 1);
         config.addProperty("reportMode", "full");
@@ -87,7 +92,7 @@ public class ContractTest {
                 original.addAll(chunk.items());
                 return chunk.items().size();
             });
-            JsonObject b = Ferron.executeBatch(worker, csv, config, Ferron.Format.POSITIONAL_V1, chunk -> {
+            JsonObject b = client.execute(csv, config, chunk -> {
                 decoded.addAll(chunk.items());
                 return chunk.items().size();
             });

@@ -47,7 +47,7 @@ El orden sigue el esquema. Los índices de ausencia distinguen propiedades omiti
 
 ## Fase 3. Comparar MessagePack con JSON Lines
 
-Si la serialización sigue limitando el rendimiento, probar MessagePack sobre el mismo proceso local. Especificar cómo se delimitan los mensajes binarios, el tamaño máximo y cómo se selecciona una versión compatible antes de despachar el primer lote. Mantener JSON Lines para los clientes existentes.
+Se compararon los tres formatos en Windows x64. El [experimento de MessagePack](msgpack.md) reduce los bytes transferidos, con resultados de tiempo variables. Se conserva como prototipo aislado. La distribución actual mantiene ambos modos JSON y TypeScript sigue usando Node-API.
 
 **Criterio de cierre.** Publicar resultados comparables con la misma máquina, datos y configuración. Adoptar el formato opcional solo si la mejora justifica las dependencias y el mantenimiento adicional.
 

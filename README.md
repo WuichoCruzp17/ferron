@@ -147,12 +147,29 @@ which can occur at different times.
 See the [benchmark methodology](docs/positional.md) and the raw results for
 [JSON objects](docs/baseline.csv) and [positional JSON](docs/positional.csv).
 
+### MessagePack experiment
+
+The [phase 3 experiment](docs/msgpack.md) compared MessagePack with both JSON modes.
+The experimental worker encodes positional rows as binary messages and keeps JSON Lines
+for configuration and acknowledgements. Both public clients retain their existing defaults.
+
+| Workload with 1,000 rows per batch | JSON objects | Positional JSON | MessagePack |
+| --- | ---: | ---: | ---: |
+| Data sent for 100,000 short rows | 26.58 MB | 14.98 MB | 10.90 MB |
+| Data sent for 100,000 long rows | 38.65 MB | 27.05 MB | 23.07 MB |
+| Elapsed time for 10 million short rows | 69.91 s | 71.60 s | 75.24 s |
+| Elapsed time for 10 million long rows | 86.94 s | 83.69 s | 75.24 s |
+
+MessagePack reduced transfer size by 27.25% for short rows and 14.72% for long rows
+relative to positional JSON. Elapsed time varied across the single-run measurements.
+The codec remains an experiment under `scripts/msgpack`.
+
 ## Roadmap
 
 Ferron aims to support new languages and tools through independent adapters.
 The [worker protocol](docs/protocol.md), [shared test cases](tests/contract/expected.json) and
 [JSON Lines baseline](docs/baseline.md) describe the current implementation.
-MessagePack is a candidate if profiling identifies serialization as a bottleneck. A third client will test whether the
+A third client will test whether the
 protocol is sufficient to build an integration independently. Native adapters remain optional
 and depend on benchmark results.
 
