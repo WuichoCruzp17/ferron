@@ -87,7 +87,8 @@ public final class Ferron {
     static JsonObject executeTrackedRows(Path worker, Path csv, JsonObject options, Dispatcher dispatcher,
                                      java.util.function.Consumer<Process> started, Decoder decoder)
             throws IOException, InterruptedException {
-        return run(worker, csv, options, "--positional-v1", dispatcher, decoder, started, true);
+        String flag = Boolean.getBoolean("FERRON_PREFETCH") ? "--positional-v1-prefetch" : "--positional-v1";
+        return run(worker, csv, options, flag, dispatcher, decoder, started, true);
     }
 
     static JsonObject run(Path worker, Path csv, JsonObject options, String positionalFlag,

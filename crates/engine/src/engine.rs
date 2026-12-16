@@ -1,3 +1,5 @@
+mod source;
+use source::Source;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::Arc;
@@ -181,7 +183,7 @@ struct InFlightChunk {
 
 pub struct BatchEngine {
     config: BatchConfig,
-    source: Option<CsvSession<std::fs::File>>,
+    source: Option<Source>,
     column_indices: Vec<Option<usize>>,
     rule_indices: Vec<Option<usize>>,
     pending: VecDeque<PendingChunk>,
@@ -203,6 +205,16 @@ impl BatchEngine {
         path: impl AsRef<Path>,
         config_json: &str,
         cancellation: Arc<AtomicBool>,
+    ) -> Result<Self, BatchEngineError> {
+        Self::open_with_prefetch(path, config_json, cancellation, false)
+    }
+
+    /// Optionally read one CSV block ahead. Only consumed blocks affect the report.
+    pub fn open_with_prefetch(
+        path: impl AsRef<Path>,
+        config_json: &str,
+        cancellation: Arc<AtomicBool>,
+        prefetch: bool,
     ) -> Result<Self, BatchEngineError> {
         let config: BatchConfig = serde_json::from_str(config_json)
             .map_err(|error| BatchEngineError::InvalidConfiguration(error.to_string()))?;
@@ -246,7 +258,10 @@ impl BatchEngine {
         Ok(Self {
             rule_indices,
             config,
-            source: Some(source),
+            source: Some(
+                Source::open(source, prefetch)
+                    .map_err(|e| BatchEngineError::Source(e.to_string()))?,
+            ),
             column_indices,
             pending: VecDeque::new(),
             in_flight: HashMap::new(),
@@ -339,30 +354,23 @@ impl BatchEngine {
                     self.source = None;
                     return Ok(self.end_of_source());
                 }
-                Err(error) => {
+                Err((source_read, error)) => {
                     if self.cancellation.load(Ordering::Acquire) {
                         self.observe_cancellation();
                         return Ok(self.end_of_source());
                     }
-                    let source_read = self
-                        .source
-                        .as_ref()
-                        .map(|session| session.statistics().records_read)
-                        .unwrap_or_default();
                     self.metrics.undelivered_source_count =
                         source_read.saturating_sub(self.metrics.total_read);
                     self.metrics.total_read = self.metrics.total_read.max(source_read);
                     self.add_job_error(
                         BatchFailureStage::SourceIngestion,
                         "SOURCE_INGESTION_FAILED",
-                        error.to_string(),
+                        error,
                     );
                     self.stop_scheduling = true;
                     self.fatal = true;
                     self.mark_pending_undispatched();
-                    if let Some(mut source) = self.source.take() {
-                        source.close();
-                    }
+                    self.source = None;
                     return Ok(self.end_of_source());
                 }
             }
@@ -446,9 +454,7 @@ impl BatchEngine {
             if self.config.error_policy == crate::config::BatchExecutionPolicy::FailFast {
                 self.stop_scheduling = true;
                 self.mark_pending_undispatched();
-                if let Some(mut source) = self.source.take() {
-                    source.close();
-                }
+                self.source = None;
             }
         }
         Ok(())
@@ -464,15 +470,11 @@ impl BatchEngine {
         self.fatal = true;
         self.stop_scheduling = true;
         self.mark_pending_undispatched();
-        if let Some(mut source) = self.source.take() {
-            source.close();
-        }
+        self.source = None;
     }
 
     pub fn close(&mut self) {
-        if let Some(mut source) = self.source.take() {
-            source.close();
-        }
+        self.source = None;
     }
 
     pub fn report(&self) -> BatchExecutionReport {
@@ -759,10 +761,7 @@ impl BatchEngine {
             self.cancelled = true;
             self.stop_scheduling = true;
             self.mark_pending_undispatched();
-            if let Some(mut source) = self.source.take() {
-                source.cancel();
-                source.close();
-            }
+            self.source = None;
         }
     }
 
@@ -980,6 +979,49 @@ mod tests {
             81
         );
         assert_eq!(report.items[80].source_line, 2);
+    }
+
+    #[test]
+    fn cancelling_prefetch_does_not_admit_unconfirmed_rows() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<BatchEngine>();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cancel.csv");
+        fs::write(
+            &path,
+            "id,name,operation\n1,A,API\n2,B,API\n3,C,API\n4,D,API\n",
+        )
+        .unwrap();
+        let mut engine =
+            BatchEngine::open_with_prefetch(&path, config_json(), Default::default(), true)
+                .unwrap();
+        let BatchNextWork::Work { work } = engine.next_work().unwrap() else {
+            panic!()
+        };
+        engine.cancel();
+        assert!(matches!(
+            engine.next_work().unwrap(),
+            BatchNextWork::Waiting
+        ));
+        engine
+            .complete_work(BatchWorkCompletion {
+                chunk_id: work.chunk_id,
+                started: true,
+                succeeded: true,
+                affected_rows: None,
+                result_count: Some(2),
+                error: None,
+            })
+            .unwrap();
+        assert!(matches!(
+            engine.next_work().unwrap(),
+            BatchNextWork::Complete
+        ));
+        let report = engine.report();
+        assert!(matches!(report.status, BatchExecutionStatus::Cancelled));
+        assert_eq!(report.metrics.total_read, 2);
+        assert_eq!(report.metrics.chunks_processed, 1);
+        fs::remove_file(path).unwrap();
     }
 
     #[test]

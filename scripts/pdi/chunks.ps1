@@ -6,6 +6,8 @@ param(
     [string]$PluginDir = 'target\pentaho\plugins\ferron-input',
     [int]$Rows = 2000000,
     [int]$VerifySize = 0,
+    [switch]$Prefetch,
+    [switch]$ComparePrefetch,
     [string]$PdiHome = 'C:\data-integration',
     [string]$JdkHome = $env:JAVA_HOME
 )
@@ -28,21 +30,36 @@ try {
     & "$JdkHome\bin\javac.exe" -encoding UTF-8 -cp $libs -d $dir "$PSScriptRoot\TransportBench.java"
     if ($LASTEXITCODE) {throw 'Benchmark compilation failed'}
     Write-Output "Logs: $dir"
+    if ($ComparePrefetch -and $Prefetch) {throw 'Choose either Prefetch or ComparePrefetch'}
     $runs = @()
     for ($r=1; $r -le $Rounds; $r++) {
         $order = $Sizes.Clone()
         if ($r % 2 -eq 0) { [array]::Reverse($order) }
-        foreach ($size in $order) { $runs += [pscustomobject]@{size=$size; round=$r; task='time'} }
+        $modes = @($Prefetch.IsPresent)
+        if ($ComparePrefetch) {
+            $modes = @($false,$true)
+            if ($r % 2 -eq 0) { [array]::Reverse($modes) }
+        }
+        foreach ($size in $order) {
+            foreach ($mode in $modes) {
+                $runs += [pscustomobject]@{size=$size; round=$r; task='time'; ahead=$mode}
+            }
+        }
     }
-    if ($VerifySize) { $runs += [pscustomobject]@{size=$VerifySize; round=0; task='verify'} }
+    if ($VerifySize) {
+        foreach ($mode in $modes) {
+            $runs += [pscustomobject]@{size=$VerifySize; round=0; task='verify'; ahead=$mode}
+        }
+    }
+    $digest = $null
     foreach ($run in $runs) {
         $size = $run.size
         $options | Add-Member chunkSize $size -Force
         $options.csvOptions | Add-Member chunkSize $size -Force
         $file = "$dir\$size.json"
         [IO.File]::WriteAllText($file, ($options | ConvertTo-Json -Depth 100 -Compress))
-        $log = "$dir\$($run.round)-$size.log"
-        $arguments = @('-Xmx2g', '-Dbench.transport=json', "-DKETTLE_HOME=$dir",
+        $log = "$dir\$($run.round)-$size-$($run.ahead).log"
+        $arguments = @('-Xmx2g', '-Dbench.transport=json', "-DFERRON_PREFETCH=$($run.ahead)", "-DKETTLE_HOME=$dir",
             "-DKETTLE_PLUGIN_BASE_FOLDERS=$plugins", '-cp', "$dir;$libs", 'TransportBench',
             $dir, $Csv, $file, $Rows, $run.task) | ForEach-Object { '"' + $_ + '"' }
         $java = Start-Process -FilePath "$JdkHome\bin\java.exe" -WindowStyle Hidden -PassThru -ArgumentList $arguments -RedirectStandardOutput $log -RedirectStandardError "$log.err"
@@ -68,12 +85,16 @@ try {
             throw "Failed run $log"
         }
         $value = $Matches[1]
+        if ($run.task -eq 'verify') {
+            if ($digest -and $digest -ne $value) { throw 'Prefetch digest mismatch' }
+            $digest = $value
+        }
         if ($output -notmatch 'Ferron COMPLETED (\{[^\r\n]+\})') { throw "Missing metrics in $log" }
         $metrics = $Matches[1] | ConvertFrom-Json
         if ($metrics.totalRead -ne $Rows -or $metrics.rejectedCount -ne 0 -or
             $metrics.chunksSucceeded -ne $metrics.chunksProcessed) {throw "Check counts in $log"}
         if (!$wPeak -or !$jPeak) { Write-Warning "Peak unavailable for a short-lived process in $log" }
-        $record = [pscustomobject]@{round=$run.round;size=$size;chunks=$metrics.chunksProcessed;
+        $record = [pscustomobject]@{round=$run.round;prefetch=$run.ahead;size=$size;chunks=$metrics.chunksProcessed;
             task=$run.task;result=$value;javaMiB=[math]::Round($jPeak/1MB,1);rustMiB=[math]::Round($wPeak/1MB,1)}
         $record | Export-Csv "$dir\results.csv" -NoTypeInformation -Append
         $record | ConvertTo-Json -Compress

@@ -270,3 +270,56 @@ counts. The CSV byte limit, action groups and validation failures can produce
 smaller batches. A different batch size also changes chunk IDs, sequence
 boundaries and acknowledgement frequency. Measure again with the real
 downstream steps before changing a production load.
+
+## Phase 7 — Bounded CSV prefetch
+
+An optional Rust reader thread can parse the next CSV block while the
+engine classifies the current block and waits for PDI to accept it. A
+zero-capacity channel makes the reader hand over each block before starting
+the next one. This bounds read-ahead to one block per reader. Validation,
+grouping by action and dispatch still run in the original order, with one
+outstanding acknowledgement. Only consumed blocks count toward the report.
+The reader can advance the underlying file even when its last block is
+discarded on cancellation or failure.
+
+The default is sequential. With `-DFERRON_PREFETCH=true` the Java PDI
+adapter requests `--positional-v1-prefetch` from the bundled worker.
+Ordinary Java, Python and TypeScript calls keep their existing behavior.
+The Rust entry point is `BatchEngine::open_with_prefetch`. Callers using
+`BatchEngine::open` keep sequential reads.
+
+### Measurements
+
+PDI 8.3, Java 8u202, 2 GiB maximum heap, two million customer rows, 12 typed
+fields, one formatted date, 500 rows per batch, positional JSON and Dummy.
+Each run started a fresh JVM with the same plugin build. The order was
+sequential/prefetch, prefetch/sequential, sequential/prefetch.
+Timing covers transformation execution. Startup, hashing and PostgreSQL
+writes are excluded.
+
+| Mode | Run 1 (s) | Run 2 (s) | Run 3 (s) | Median (s) | Rows/s | JVM peak range (MiB) | Rust peak range (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Sequential | 21.544 | 21.161 | 20.211 | 21.161 | 94,513 | 189.4–190.7 | 5.9–6.1 |
+| Prefetch | 15.306 | 17.373 | 16.050 | 16.050 | 124,611 | 190.1–190.6 | 6.5 |
+
+Median elapsed time fell by 24.15% and throughput increased by 31.84%.
+Throughput is 2,000,000 divided by median elapsed seconds. Both modes
+completed 4,000 batches with zero rejects on every run. Separate passes
+produced identical SHA-256 digests for the 12 typed fields in row order,
+matching phase 6. Memory values use the Windows process peak working set
+method from phase 6. Results apply to this machine and file. Larger CSV
+blocks may increase the memory cost of prefetching.
+
+### Reproduce on Windows
+
+Build the plugin first. Use the customer CSV and formatted-date schema from
+phase 6. The script launches isolated JVMs, checks the reported counts and
+compares the two customer digests after the timed runs.
+
+```powershell
+.\pentaho\build.ps1 -Test
+.\scripts\pdi\chunks.ps1 -Csv docs\customers.csv -Config docs\customers-date.json -Sizes 500 -Rounds 3 -ComparePrefetch -VerifySize 500
+```
+
+Use `-Prefetch` alone for a prefetch-only sweep. Omit both switches to
+run sequentially. The two switches are mutually exclusive.

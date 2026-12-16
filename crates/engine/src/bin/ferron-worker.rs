@@ -20,12 +20,17 @@ impl<W: Write> Sender for JsonLines<W> {
 fn run(out: &mut impl Sender) -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
     let path = args.next().ok_or("Missing CSV path")?;
-    let use_rows = match (args.next(), args.next()) {
-        (None, None) => false,
-        (Some(flag), None) if flag == "--positional-v1" => true,
-        _ => return Err("Expected CSV path and optional --positional-v1".into()),
+    let (use_rows, prefetch) = match (args.next(), args.next()) {
+        (None, None) => (false, false),
+        (Some(flag), None) if flag == "--positional-v1" => (true, false),
+        (Some(flag), None) if flag == "--positional-v1-prefetch" => (true, true),
+        _ => {
+            return Err(
+                "Expected CSV path and optional --positional-v1 or --positional-v1-prefetch".into(),
+            );
+        }
     };
-    session::run(path, use_rows, out)
+    session::run(path, use_rows, prefetch, out)
 }
 
 fn main() {

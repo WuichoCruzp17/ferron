@@ -105,3 +105,34 @@ fn unknown_format_does_not_dispatch() {
     assert_eq!(messages.len(), 1);
     assert!(messages[0]["error"].is_string());
 }
+
+#[test]
+fn prefetch_preserves_order_reports_and_fail_fast_boundaries() {
+    let mut request = config();
+    request["chunkSize"] = json!(1);
+    request["reportMode"] = json!("full");
+    let first = json!({"chunkId":"chunk-1","started":true,"succeeded":true,"affectedRows":1});
+    let second = json!({"chunkId":"chunk-2","started":true,"succeeded":true,"affectedRows":1});
+    let failed = json!({"chunkId":"chunk-1","started":true,"succeeded":false});
+    for replies in [
+        vec![request.clone(), first, second],
+        vec![request.clone(), failed],
+    ] {
+        let run = |flag| {
+            let mut messages = exchange_with_args(&replies, true, &[flag]);
+            let report = messages.last_mut().unwrap()["report"]
+                .as_object_mut()
+                .unwrap();
+            report.remove("durationMs");
+            messages
+        };
+        let normal = run("--positional-v1");
+        let ahead = run("--positional-v1-prefetch");
+        assert_eq!(ahead, normal);
+        if replies.len() == 2 {
+            assert_eq!(ahead.last().unwrap()["report"]["metrics"]["totalRead"], 1);
+        }
+    }
+    let lost = exchange_with_args(&[request], false, &["--positional-v1-prefetch"]);
+    assert!(lost.last().unwrap()["error"].is_string());
+}

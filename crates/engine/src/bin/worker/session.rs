@@ -11,11 +11,12 @@ pub trait Sender {
 pub fn run(
     path: std::ffi::OsString,
     use_rows: bool,
+    prefetch: bool,
     out: &mut impl Sender,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut lines = io::stdin().lock().lines();
     let config = lines.next().ok_or("Missing configuration")??;
-    let mut engine = BatchEngine::open(path, &config, Default::default())?;
+    let mut engine = BatchEngine::open_with_prefetch(path, &config, Default::default(), prefetch)?;
     let columns = if use_rows {
         let columns = serde_json::from_str::<BatchConfig>(&config)?.schema.columns;
         let fields: Vec<_> = columns

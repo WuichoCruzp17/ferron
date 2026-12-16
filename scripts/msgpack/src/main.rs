@@ -57,7 +57,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     sender.out.write_all(b"FMP1")?;
     sender.out.flush()?;
-    if let Err(error) = session::run(path, true, &mut sender) {
+    if let Err(error) = session::run(path, true, false, &mut sender) {
         sender.send("error", error.to_string())?;
         std::process::exit(1);
     }

@@ -237,3 +237,25 @@ y `_ferron_sequence`. No modifica el tamaño de commit de Table output.
 La [comparación de la fase 6](PERFORMANCE.md#phase-6--batch-size-and-rust-ownership)
 usó Dummy como destino. Mide tu flujo completo antes de cambiar una carga
 a PostgreSQL.
+
+### Lectura anticipada opcional
+
+El plugin de la fase 7 puede leer el siguiente bloque CSV mientras procesa
+el actual. Usa un hilo adicional por lector y conserva como máximo un bloque
+de lectura por adelantado. La validación y la entrega mantienen el orden
+habitual de Ferron, incluida la agrupación por acción. El paso sigue usando
+una sola copia y confirma los lotes de uno en uno.
+
+Instala juntos el JAR y el ejecutable del mismo ZIP. Para activar esta opción,
+añade `-DFERRON_PREFETCH=true` a las opciones de la JVM que inicia Spoon,
+Pan o Kitchen. En Spoon 8.3 para Windows puedes agregarla a
+`PENTAHO_DI_JAVA_OPTIONS` y reiniciar Spoon. Conserva las opciones de memoria
+que ya utilizas. Si la variable estaba vacía, toma primero los valores
+predeterminados de tu `Spoon.bat`, ya que definir la variable los sustituye.
+
+La propiedad afecta a todos los pasos Ferron CSV Input de esa JVM. Para
+volver a la lectura secuencial, quita la propiedad o usa
+`-DFERRON_PREFETCH=false` y reinicia. No es necesario editar el JSON ni
+rehacer las transformaciones. Para reproducir la comparación se usó
+`"chunkSize": 500` y Dummy como destino. El tamaño predeterminado sigue
+siendo 1,000. Consulta los [resultados de la fase 7](PERFORMANCE.md#phase-7--bounded-csv-prefetch).
