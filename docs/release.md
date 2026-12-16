@@ -53,3 +53,20 @@ En Windows sustituye los separadores de classpath `:` por `;` y añade `.exe` al
 La prueba comprueba dos lotes, un fallo del despachador y un CSV ausente.
 Distribuye el JAR de `java/target` con su dependencia Gson y el ejecutable de la misma revisión.
 Las coordenadas Maven son locales. Este procedimiento no publica en Maven Central.
+
+## Cliente Python local
+
+Desde la raíz, compila el ejecutable y construye los paquetes en un entorno virtual.
+La [guía del cliente](../python/README.md) detalla la instalación y el ciclo de ejecución.
+
+```powershell
+cargo build --release --locked -p ferron-engine --bin ferron-worker
+python -m pip install build
+python -m build python
+python -m pip install --no-deps --force-reinstall python/dist/ferron_engine_batch-0.1.0-py3-none-any.whl
+$env:FERRON_WORKER = (Resolve-Path target/release/ferron-worker.exe).Path
+python -m unittest discover -s python/tests -v
+python -m pip check
+```
+
+El wheel y el archivo fuente se generan en `python/dist`. Distribuye el ejecutable de la misma revisión para la plataforma de destino. El nombre de distribución local es `ferron-engine-batch` y el módulo se importa como `ferron`. No se ha publicado en PyPI.

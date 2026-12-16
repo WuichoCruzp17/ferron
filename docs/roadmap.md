@@ -10,8 +10,9 @@ El motor Rust lee CSV, valida filas, aplica reglas y coordina lotes. Cada aplica
 | --- | --- | --- |
 | TypeScript en Node.js 24+ | Node-API dentro del proceso | Solicitudes tipadas para los despachadores de base de datos y API |
 | Java 8+ | Proceso local `ferron-worker` con JSON Lines en UTF-8 | Un `Ferron.Chunk` por vez, con la acción y los elementos clasificados |
+| Python 3.10+ | Proceso local `ferron-worker` con JSON de objetos o posicional | Un `Chunk` con registros y metadatos de origen |
 
-El [contrato del proceso local](protocol.md) documenta el intercambio actual. Java trabaja con concurrencia 1 y aún carece de cancelación cooperativa. TypeScript mantiene su propia coordinación de concurrencia y cancelación.
+El [contrato del proceso local](protocol.md) documenta el intercambio actual. Java y Python trabajan con concurrencia 1 y aún carecen de cancelación cooperativa. TypeScript mantiene su propia coordinación de concurrencia y cancelación.
 
 ## Compromiso de compatibilidad con TypeScript
 
@@ -53,7 +54,7 @@ Se compararon los tres formatos en Windows x64. El [experimento de MessagePack](
 
 ## Fase 4. Validar la integración desde otro entorno
 
-Implementar un cliente mínimo en un tercer lenguaje usando la especificación y los casos compartidos. Documentar cómo iniciar y cerrar una sesión, procesar lotes y gestionar fallos sin depender de los clientes existentes.
+El [cliente Python](../python/README.md) implementa ambos formatos JSON usando únicamente la biblioteca estándar y el ejecutable Rust. Se verificaron los casos compartidos en Python 3.12, Java 8 y 21 y TypeScript. La [comparación de clientes](clients.md) documenta las pruebas de arranque y procesamiento en Windows x64.
 
 Un futuro plugin de Pentaho Data Integration podría convertir las filas al formato de sus pasos dentro del propio plugin. Las conversiones de tipos, conexiones y transacciones específicas de cada herramienta pertenecen al adaptador. Cada integración tendrá su propio paquete y ciclo de publicación.
 
@@ -61,6 +62,6 @@ Un futuro plugin de Pentaho Data Integration podría convertir las filas al form
 
 ## Fase 5. Evaluar acceso nativo cuando las mediciones lo justifiquen
 
-Si el costo de copiar datos entre procesos sigue siendo relevante, comparar el proceso local con una interfaz nativa opcional. Para Java se podría evaluar JNI con buffers directos. Definir quién administra la memoria, cuánto tiempo es válido cada lote y cómo se liberan los recursos ante errores.
+Si el costo de copiar datos entre procesos sigue siendo relevante, comparar el proceso local con una interfaz nativa opcional. Para Java se podría evaluar JNI con buffers directos y para Python, PyO3. Definir quién administra la memoria, cuánto tiempo es válido cada lote y cómo se liberan los recursos ante errores.
 
 **Criterio de cierre.** Verificar rendimiento, estabilidad y liberación de memoria en ejecuciones prolongadas. Conservar la opción portable para proyectos que prefieran aislar el motor en otro proceso.

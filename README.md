@@ -1,6 +1,6 @@
 # Ferron
 
-Ferron processes CSV files in batches. The Rust engine validates rows, evaluates rules in order, and passes batches to application-provided dispatchers in TypeScript (Node.js 24+ ESM) or Java 8+.
+Ferron processes CSV files in batches. The Rust engine validates rows, evaluates rules in order, and passes batches to application-provided dispatchers in TypeScript (Node.js 24+ ESM), Java 8+ or Python 3.10+.
 
 ## Project structure
 
@@ -10,7 +10,9 @@ Ferron processes CSV files in batches. The Rust engine validates rows, evaluates
 | `crates/engine` | Schemas, rules, scheduling, cancellation, and reporting |
 | `src` | Node-API bindings and native allocation tracking |
 | `typescript` | Public API and TypeScript dispatcher coordination |
-| `tests` | Integration tests for the native binding and TypeScript API |
+| `java` | Java client for the local worker |
+| `python` | Python client, packaging and integration tests |
+| `tests` | Node integration tests and shared cross-language fixtures |
 
 You can build and test the reader and engine crates with Rust. Building the Node.js package also requires pnpm 10.0.0 and the native build tools for your platform.
 
@@ -151,7 +153,7 @@ See the [benchmark methodology](docs/positional.md) and the raw results for
 
 The [phase 3 experiment](docs/msgpack.md) compared MessagePack with both JSON modes.
 The experimental worker encodes positional rows as binary messages and keeps JSON Lines
-for configuration and acknowledgements. Both public clients retain their existing defaults.
+for configuration and acknowledgements. The public clients retain their existing defaults.
 
 | Workload with 1,000 rows per batch | JSON objects | Positional JSON | MessagePack |
 | --- | ---: | ---: | ---: |
@@ -164,13 +166,42 @@ MessagePack reduced transfer size by 27.25% for short rows and 14.72% for long r
 relative to positional JSON. Elapsed time varied across the single-run measurements.
 The codec remains an experiment under `scripts/msgpack`.
 
+## Python 3.10+
+
+Build the local worker with `cargo build --release --locked -p ferron-engine --bin ferron-worker`.
+Install the client with `python -m pip install ./python`. Set `FERRON_WORKER` to the absolute
+path of `target/release/ferron-worker` (`ferron-worker.exe` on Windows) or pass `worker=`.
+The client uses the Python standard library and runs independently of Java and Node.js.
+
+```python
+from ferron import Column, Ferron, Schema
+
+report = Ferron.execute_batch(
+    source="customers.csv",
+    schema=Schema("Customer", [Column("id", "integer", primary_key=True)]),
+    default_action="INSERT",
+    dispatcher=lambda chunk: len(chunk.records),
+)
+print(report.status, report.metrics)
+```
+
+The example counts records. Supply a synchronous dispatcher to write to a destination.
+The client processes one batch at a time and defaults to JSON objects. Import `Format`
+and pass `format=Format.POSITIONAL_V1` for positional rows. See the
+[Python guide](python/README.md) for error handling, lifecycle and wheel installation.
+
+### Client startup and processing
+
+Median elapsed time for 100,000 rows over three cold launches in Windows x64 was 1.714 s
+for TypeScript, 1.588 s for Java and 1.851 s for Python. These measurements include startup
+and vary across rounds. See the [comparison and raw data](docs/clients.md).
+
 ## Roadmap
 
 Ferron aims to support new languages and tools through independent adapters.
 The [worker protocol](docs/protocol.md), [shared test cases](tests/contract/expected.json) and
 [JSON Lines baseline](docs/baseline.md) describe the current implementation.
-A third client will test whether the
-protocol is sufficient to build an integration independently. Native adapters remain optional
+The Python client implements the worker protocol independently. Native adapters remain optional
 and depend on benchmark results.
 
 **TypeScript applications will keep the existing `@ferron-engine/batch` API and direct Node-API
