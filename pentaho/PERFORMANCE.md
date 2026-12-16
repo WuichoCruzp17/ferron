@@ -1,11 +1,14 @@
 # Pentaho input performance
 
-The PDI step reads positional-v1 JSON arrays in schema order. The worker sends a
-header once. Java verifies the names and types before accepting data. The step
-reads values directly by index, maps missing and null values to PDI null, and
-keeps the five diagnostic fields. Existing transformations need no changes.
-Use the JAR and worker from the same build. Public Java clients still receive
-object payloads with either transport.
+The PDI step defaults to positional JSON. The optional FTB1 mode decodes
+binary batches directly into Java rows. Both verify the schema, map missing
+and null values to PDI null and keep five diagnostic fields. Existing
+transformations need no changes. Use the JAR and worker from the same build.
+The public Java client API is unchanged.
+
+See [phase 14](#phase-14--packaged-plugin-and-native-csv-input) for the
+packaged modes and native CSV File Input. Earlier sections describe the
+implementations available when each experiment ran.
 
 ## Reproduce the measurements
 
@@ -737,4 +740,62 @@ The following command builds an isolated plugin and enables prefetch.
 
 ```powershell
 .\scripts\pdi\transport.ps1 -Csv docs/customers.csv -Config target/customers-500.json -DirectRows -Rounds 4
+```
+
+## Phase 14 — Packaged plugin and native CSV input
+
+The same Java 8 and PDI 8.3 installation ran three two-step transformations
+on Windows x64. Each read the same 2,000,000 customers and ended at Dummy.
+The comparison used the packaged plugin with its standard worker, one
+validation thread, 500-row batches, prefetch on and profiling off. Each
+Ferron run confirmed 4,000 batches without rejections. Native CsvInput
+used UTF-8, a header, a 50,000-byte buffer, quoted fields, possible embedded
+newlines, eager conversion, an integer index and a yyyy-MM-dd date. It
+does not apply Ferron business rules or emit the five diagnostic fields.
+
+Each run started a fresh JVM with a 2 GiB heap limit. The modes rotated
+through all three positions, running one at a time. Timing starts before
+transformation preparation and ends when the steps finish. It excludes
+JVM startup, Kettle initialization and the separate verification runs.
+
+| Input | Round 1 (s) | Round 2 (s) | Round 3 (s) | Median (s) | Rows/s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Ferron JSON | 12.577 | 10.200 | 11.098 | 11.098 | 180,213 |
+| Ferron FTB1 | 8.472 | 8.199 | 8.250 | 8.250 | 242,424 |
+| Pentaho CSV File Input | 7.932 | 7.749 | 7.674 | 7.749 | 258,098 |
+
+Rows/s = 2,000,000 / median seconds. FTB1 saved 2.848 seconds per run
+at the median (25.66% less time, 34.52% higher throughput than JSON).
+Its throughput was 6.07% below native CSV File Input. This comparison
+covers input and delivery to Dummy. Database writes were excluded.
+
+### Peak working set
+
+| Input | Java peaks by round (MiB) | Java median (MiB) | Worker peaks by round (MiB) | Worker median (MiB) |
+| --- | --- | ---: | --- | ---: |
+| Ferron JSON | 280.0, 367.1, 198.8 | 280.0 | 5.6, 5.2, 5.4 | 5.4 |
+| Ferron FTB1 | 737.7, 288.6, 300.0 | 300.0 | 5.4, 5.4, 5.4 | 5.4 |
+| Pentaho CSV File Input | 463.8, 459.6, 462.3 | 462.3 | n/a | n/a |
+
+The harness polls the Windows peak working set of each process every
+200 ms. These values include runtime memory and differ from live heap
+usage. The Java and worker peaks may occur at different times. The FTB1
+peak of 737.7 MiB in round one is included. These three runs do not
+establish a memory saving for FTB1.
+
+### Verification and reproduction
+
+All three verification passes produced SHA-256 (Base64)
+`AAJl1ReRlW073kKTQdBgnSvqQxBkSqajLQCjkUsSQHE=` over the twelve typed
+customer fields in row order. The plugin tests separately cover metadata,
+invalid dates, strict mode, cancellation, worker errors, legacy XML and
+dialog settings saved to a repository.
+
+Use the customer fixture and date schema from the previous phases. The
+script sets both chunk sizes in a temporary copy, builds an isolated
+two-step flow and exports results under `target/chunks-<id>/results.csv`.
+
+```powershell
+.\pentaho\build.ps1 -Test -TestDialog
+.\scripts\pdi\chunks.ps1 -Csv docs\customers.csv -Config docs\customers-date.json -Sizes 500 -CompareInputs -Rounds 3 -VerifySize 500
 ```

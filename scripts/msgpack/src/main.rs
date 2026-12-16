@@ -1,29 +1,13 @@
 #[path = "../../../crates/engine/src/bin/worker/session.rs"]
 mod session;
 
+#[path = "../../../crates/engine/src/bin/worker/typed.rs"]
 mod typed;
 use serde::Serialize;
 use session::Sender;
 use std::io::{self, Write};
 
-const LIMIT: usize = 64 * 1024 * 1024;
-
-#[derive(Default)]
-struct Frame(Vec<u8>);
-
-impl Write for Frame {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        if bytes.len() > LIMIT - self.0.len() {
-            return Err(io::Error::other("Frame exceeds 64 MiB"));
-        }
-        self.0.extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
+use typed::Frame;
 
 struct Binary<W> {
     out: W,

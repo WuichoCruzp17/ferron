@@ -13,6 +13,24 @@ public class TransportBench {
         return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
     }
 
+    // Build only the customer input step. Never load the database transformation.
+    private static String nativeInput(String csv) {
+        String[] fields = {"Index", "Customer Id", "First Name", "Last Name", "Company", "City",
+                "Country", "Phone 1", "Phone 2", "Email", "Subscription Date", "Website"};
+        StringBuilder xml = new StringBuilder("<type>CsvInput</type><copies>1</copies><filename>")
+                .append(escape(csv)).append("</filename><separator>,</separator><enclosure>\"</enclosure>")
+                .append("<header>Y</header><buffer_size>50000</buffer_size><lazy_conversion>N</lazy_conversion>")
+                .append("<parallel>N</parallel><newline_possible>Y</newline_possible><format>mixed</format>")
+                .append("<encoding>UTF-8</encoding><fields>");
+        for (int i = 0; i < fields.length; i++) {
+            xml.append("<field><name>").append(fields[i]).append("</name><type>")
+                    .append(i == 0 ? "Integer" : i == 10 ? "Date" : "String").append("</type>")
+                    .append(i == 10 ? "<format>yyyy-MM-dd</format>" : "")
+                    .append("<length>-1</length><precision>-1</precision><trim_type>none</trim_type></field>");
+        }
+        return xml.append("</fields>").toString();
+    }
+
     static void run(String[] args) throws Exception {
         Path dir = Paths.get(args[0]);
         String template = new String(Files.readAllBytes(Paths.get("pentaho/example/FerronDemo.ktr")), UTF_8);
@@ -21,11 +39,20 @@ public class TransportBench {
                 + escape(Paths.get(args[1]).toAbsolutePath().toString())
                 + "</csv_path><config_json>" + escape(config)
                 + template.substring(template.indexOf("</config_json>"));
+        String mode = System.getProperty("bench.transport");
+        boolean nativeCsv = "csv".equals(mode);
+        if (nativeCsv) {
+            xml = xml.substring(0, xml.indexOf("<type>FerronInput</type>"))
+                    + nativeInput(Paths.get(args[1]).toAbsolutePath().toString())
+                    + xml.substring(xml.indexOf("</step>"));
+        } else if ("ftb1".equals(mode)) {
+            xml = xml.replace("<csv_path>", "<binary>Y</binary><csv_path>");
+        }
         Path file = Files.write(dir.resolve("input.ktr"), xml.getBytes(UTF_8));
         KettleEnvironment.init();
         TransMeta meta = new TransMeta(file.toString());
         if (meta.nrDatabases() != 0 || meta.nrSteps() != 2
-                || !"FerronInput".equals(meta.getStep(0).getStepID())
+                || !(nativeCsv ? "CsvInput" : "FerronInput").equals(meta.getStep(0).getStepID())
                 || !"Dummy".equals(meta.getStep(1).getStepID())) throw new AssertionError("Unsafe flow");
         Trans trans = new Trans(meta);
         MessageDigest digest = MessageDigest.getInstance("SHA-256");

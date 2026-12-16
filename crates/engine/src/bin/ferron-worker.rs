@@ -1,5 +1,7 @@
 #[path = "worker/session.rs"]
 mod session;
+#[path = "worker/typed.rs"]
+mod typed;
 
 use serde::Serialize;
 use session::Sender;
@@ -51,6 +53,46 @@ impl<W: Write> Sender for JsonLines<W> {
     }
 }
 
+struct Binary<'a, W: Write> {
+    out: &'a mut Output<W>,
+    frame: typed::Frame,
+}
+
+impl<W: Write> Binary<'_, W> {
+    fn flush_frame(&mut self) -> io::Result<()> {
+        self.out
+            .write_all(&(self.frame.0.len() as u32).to_be_bytes())?;
+        self.out.write_all(&self.frame.0)?;
+        self.out.flush()
+    }
+}
+
+impl<W: Write> Sender for Binary<'_, W> {
+    fn io_stats(&self) -> Option<(Duration, u64)> {
+        self.out.stats
+    }
+
+    fn send_rows(
+        &mut self,
+        work: &ferron_engine::engine::ClassifiedBatchChunk<session::Ordered>,
+        columns: &[ferron_engine::config::BatchEntityColumn],
+    ) -> io::Result<()> {
+        self.frame.0.clear();
+        typed::encode(&mut self.frame, work, columns.len())?;
+        self.flush_frame()
+    }
+
+    fn send(&mut self, key: &str, value: impl Serialize) -> io::Result<()> {
+        self.frame.0.clear();
+        self.frame.write_all(&[0])?;
+        serde_json::to_writer(
+            &mut self.frame,
+            &std::collections::BTreeMap::from([(key, value)]),
+        )?;
+        self.flush_frame()
+    }
+}
+
 fn run(out: &mut JsonLines<impl Write>) -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
     let path = args.next().ok_or("Missing CSV path")?;
@@ -62,6 +104,19 @@ fn run(out: &mut JsonLines<impl Write>) -> Result<(), Box<dyn std::error::Error>
         out.0.get_mut().stats = Some(Default::default());
     }
     let (use_rows, prefetch) = match format {
+        Some(flag) if flag == "--typed-v1" || flag == "--typed-v1-prefetch" => {
+            let mut binary = Binary {
+                out: out.0.get_mut(),
+                frame: typed::Frame::default(),
+            };
+            binary.out.write_all(b"FTB1")?;
+            if let Err(error) = session::run(path, true, flag == "--typed-v1-prefetch", &mut binary)
+            {
+                let _ = binary.send("error", error.to_string());
+                std::process::exit(1);
+            }
+            return Ok(());
+        }
         None => (false, false),
         Some(flag) if flag == "--positional-v1" => (true, false),
         Some(flag) if flag == "--positional-v1-prefetch" => (true, true),

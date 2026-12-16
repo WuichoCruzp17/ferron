@@ -41,6 +41,7 @@ public class DialogSmoke {
             Shell shell = parent.getShells()[0];
             Text config = (Text) find(shell, "config");
             Text size = (Text) find(shell, "size");
+            Combo mode = (Combo) find(shell, "transport");
             Button ahead = (Button) find(shell, "prefetch");
             Button profile = (Button) find(shell, "profile");
             Button ok = shell.getDefaultButton();
@@ -59,12 +60,16 @@ public class DialogSmoke {
                         !config.getText().contains("\"chunkSize\": 5000"))
                     throw new AssertionError("CSV read limit");
                 size.setText("500");
+                if (mode.getSelectionIndex() != 0) throw new AssertionError("Legacy JSON");
+                mode.select(1);
                 ahead.setSelection(true);
                 profile.setSelection(true);
             } else {
                 boolean enabled = pass != 3;
                 if (!"500".equals(size.getText()) || ahead.getSelection() != enabled ||
                         profile.getSelection() != enabled) throw new AssertionError("Reopen pass " + pass);
+                if (mode.getSelectionIndex() != (enabled ? 1 : 0)) throw new AssertionError("Mode");
+                mode.select(0);
                 ahead.setSelection(false);
                 profile.setSelection(false);
                 if (pass == 1) {

@@ -34,23 +34,10 @@ try {
     # Redirect just the benchmark copy of the input step. Never modify the installed plugin.
     $step = Get-Content pentaho/src/ferron/FerronInput.java -Raw -Encoding UTF8
     if ([regex]::Matches($step,'Ferron\.executeTrackedRows\(').Count -ne 1) { throw 'Input hook changed' }
-    $hook = @"
-BenchmarkTransport.executeTrackedRows(types, dates, new DirectRows.Sink() {
-                public boolean stopped() { return isStopped(); }
-                public void put(Object[] row) throws Exception {
-                    putRow(layout, row);
-                    incrementLinesInput();
-                    delivered++;
-                }
-                public void rejected(long line, int i) {
-                    if (++dateRejections <= 100) logBasic("Rejected CSV line " + line +
-                            " INVALID_DATE field=" + layout.getValueMeta(i).getName() + " format=" + dates[i].pattern);
-                }
-            },
-"@
+    $hook = 'BenchmarkTransport.executeTrackedRows(types, dates, sink, '
     [IO.File]::WriteAllText("$dir\FerronInput.java",$step.Replace('Ferron.executeTrackedRows(', $hook))
     $sources = (Get-ChildItem pentaho/src/ferron/*.java -Exclude FerronInput.java).FullName
-    & "$jdk\javac.exe" -encoding UTF-8 -cp "$libs;$Gson;$Msgpack" -d "$dir\classes" $sources "$dir\FerronInput.java" java/src/main/java/ferron/Ferron.java scripts/native/java/NativeBatch.java scripts/msgpack/MessagePackClient.java scripts/pdi/TypedClient.java scripts/pdi/DirectRows.java "$PSScriptRoot\BenchmarkTransport.java"
+    & "$jdk\javac.exe" -encoding UTF-8 -cp "$libs;$Gson;$Msgpack" -d "$dir\classes" $sources "$dir\FerronInput.java" java/src/main/java/ferron/Ferron.java scripts/native/java/NativeBatch.java scripts/msgpack/MessagePackClient.java "$PSScriptRoot\BenchmarkTransport.java"
     if ($LASTEXITCODE) {throw 'Plugin compilation failed'}
     & "$jdk\jar.exe" cf "$plugin\ferron-input.jar" -C "$dir\classes" . -C pentaho ferron.svg
     if ($LASTEXITCODE) {throw 'Plugin packaging failed'}

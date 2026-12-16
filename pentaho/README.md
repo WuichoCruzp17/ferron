@@ -25,7 +25,7 @@ flowchart TD
         T --> OUT["Otros pasos"]
         LOG["Contadores y registro de ejecución"]
     end
-    L -->|"Lotes JSON"| F
+    L -->|"Lotes JSON o FTB1"| F
     F -.->|"Confirmación del lote"| L
     E -->|"Reporte final"| LOG
 ```
@@ -223,6 +223,33 @@ Extrae `target/pentaho/ferron-input.zip` dentro de `plugins` de PDI conservando 
 
 Consulta las [mediciones y los pasos para activar el perfil de tiempos](PERFORMANCE.md) del plugin y del motor Rust.
 
+### Modo de transferencia
+
+En **Ferron CSV Input → Rendimiento → Modo de transferencia** elige
+una de las dos opciones. Pulsa **Aceptar** y guarda la transformación.
+
+| Modo | Uso |
+| --- | --- |
+| Compatible (JSON) | Predeterminado para pasos nuevos y transformaciones anteriores. Recibe lotes JSON en el orden del esquema. |
+| Alto rendimiento (FTB1) | Recibe lotes binarios y crea directamente las filas de Java. Conserva las fechas, reglas, rechazos y cinco campos de metadatos. |
+
+El modo se guarda por paso en el KTR o repositorio. Si falta la etiqueta
+`binary`, el paso usa JSON. Para volver a JSON selecciona **Compatible (JSON)**.
+No es necesario editar el esquema ni volver a crear los enlaces. El JSON de
+configuración y las confirmaciones de lote se usan en ambos modos.
+
+Para probar con clientes, selecciona **Alto rendimiento (FTB1)**, usa 500 filas
+por lote y activa **Lectura anticipada**. El registro muestra
+`Ferron transport=FTB1 prefetch=true`. Para comprobar los datos antes de
+escribir en la base de datos, conecta el paso a **Dummy** en una copia de la
+transformación. La [comparación de la fase 14](PERFORMANCE.md#phase-14--packaged-plugin-and-native-csv-input)
+incluye tiempos y memoria con los dos modos y CSV File Input.
+
+FTB1 admite mensajes de hasta 64 MiB. Si aparece `Frame exceeds 64 MiB`,
+reduce el lote. Si una sola fila supera el límite, usa JSON. Un error de
+transporte detiene el paso sin reintentar en otro modo. Antes de repetir
+una carga, revisa las filas que el destino ya haya confirmado.
+
 ### Rendimiento por paso
 
 Instala juntos el JAR y el ejecutable del mismo ZIP. Reinicia Spoon después
@@ -265,7 +292,8 @@ las dos líneas al finalizar el paso.
 
 - `Ferron profile` desglosa el tiempo de Java. `pipeReadMs` incluye la
   espera de los mensajes. `decodeMs` mide el resto de la recepción,
-  incluida la decodificación del JSON.
+  incluida la decodificación de JSON o FTB1. Con FTB1 también incluye
+  la construcción de las filas de Java.
 - `Ferron Rust profile` muestra los tiempos del lector CSV y del motor.
   `nextWorkMs` incluye la obtención y preparación del lote.
   `releaseMs` mide cuánto tarda Rust en liberar el lote confirmado.
@@ -289,7 +317,7 @@ incluye los tiempos y la memoria de Rust y Java con salida Dummy.
 En la [prueba de MessagePack con lectura anticipada](PERFORMANCE.md#phase-10--messagepack-with-prefetch),
 el prototipo que lee solo los campos necesarios para Pentaho alcanzó
 202 102 filas/s de mediana con lotes de 500 y salida Dummy. El plugin
-distribuido sigue usando JSON. La casilla de lectura anticipada conserva
+distribuido no usa MessagePack. La casilla de lectura anticipada conserva
 su función y las transformaciones existentes no requieren cambios.
 
 ### Fase 11 de rendimiento
@@ -298,7 +326,7 @@ El [prototipo binario tipado](PERFORMANCE.md#phase-11--typed-binary-transport)
 alcanzó una mediana de 212 157 filas/s con lotes de 500 y salida Dummy.
 Rust envía los valores en el orden del esquema y omite los metadatos
 que el paso descarta. La opción `-Typed` pertenece al script de pruebas.
-El plugin de Spoon conserva JSON y la configuración actual.
+Desde la fase 14 puedes seleccionar FTB1 en el paso de Spoon.
 
 ### Fase 12 de validación paralela
 
@@ -315,5 +343,4 @@ El [prototipo de filas directas](PERFORMANCE.md#phase-13--direct-java-rows)
 convierte los valores simples del transporte binario a `Object[]` sin crear
 objetos Gson para cada celda. En cuatro rondas con salida Dummy, la mediana
 fue de 249 703 filas/s frente a 244 379 con Gson. La opción `-DirectRows`
-solo se aplica al banco de pruebas. El plugin de Spoon conserva JSON y
-las transformaciones actuales no requieren cambios.
+solo se aplica al banco de pruebas. En Spoon usa el selector del paso.

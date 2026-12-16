@@ -224,6 +224,12 @@ See [how the plugin works](pentaho/README.md#cómo-funciona-ferron-csv-input), t
 Use the optional [date format setting](pentaho/README.md#fechas-para-table-output) to emit typed
 Pentaho dates. Existing date columns without a format continue to emit strings.
 
+The [transfer mode selector](pentaho/README.md#modo-de-transferencia) defaults to
+**Compatible (JSON)** for new and existing steps. **Alto rendimiento (FTB1)**
+decodes binary batches into Java rows. Both modes use the same schema, rules
+and output fields. Deploy the JAR and worker from the same plugin ZIP.
+See the [packaged plugin comparison](pentaho/PERFORMANCE.md#phase-14--packaged-plugin-and-native-csv-input).
+
 Tested on PDI 8.3.0.0-371 with Java 8 on Windows x64.
 
 ## Roadmap

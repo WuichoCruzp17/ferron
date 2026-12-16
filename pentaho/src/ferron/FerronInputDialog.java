@@ -96,6 +96,12 @@ public class FerronInputDialog extends BaseStepDialog implements StepDialogInter
         size.setData("id", "size");
         size.setLayoutData(new GridData(110, SWT.DEFAULT));
         size.setToolTipText("Actualiza chunkSize en el JSON y eleva el límite de lectura si es necesario.");
+        new Label(performance, SWT.NONE).setText("Modo de transferencia");
+        Combo mode = new Combo(performance, SWT.READ_ONLY);
+        mode.setData("id", "transport");
+        mode.setItems(new String[]{"Compatible (JSON)", "Alto rendimiento (FTB1)"});
+        mode.select(meta.binary ? 1 : 0);
+        mode.setToolTipText("FTB1 requiere el ejecutable de esta versión y admite hasta 64 MiB por mensaje.");
         Button prefetch = new Button(performance, SWT.CHECK);
         prefetch.setData("id", "prefetch");
         prefetch.setText("Activar lectura anticipada (Prefetch)");
@@ -170,6 +176,7 @@ public class FerronInputDialog extends BaseStepDialog implements StepDialogInter
                 meta.csv = csv.getText().trim();
                 meta.config = edited.config;
                 meta.strict = strict.getSelection();
+                meta.binary = mode.getSelectionIndex() == 1;
                 meta.prefetch = prefetch.getSelection();
                 meta.profile = profile.getSelection();
                 meta.setChanged();

@@ -11,7 +11,8 @@ param(
     [switch]$Profile,
     [switch]$CompareProfile,
     [string]$PdiHome = 'C:\data-integration',
-    [string]$JdkHome = $env:JAVA_HOME
+    [string]$JdkHome = $env:JAVA_HOME,
+    [switch]$CompareInputs
 )
 $ErrorActionPreference = 'Stop'
 $Csv = (Resolve-Path -LiteralPath $Csv).Path
@@ -65,15 +66,28 @@ try {
             }
         }
     }
+    if ($CompareInputs) {
+        if ($Profile -or $CompareProfile -or $ComparePrefetch -or $Sizes.Count -ne 1) {
+            throw 'CompareInputs requires one size and fixed settings'
+        }
+        $modes = @('json','ftb1','csv')
+        $runs = foreach ($run in $runs) {
+            for ($i=0; $i -lt $modes.Count; $i++) {
+                $mode = $modes[($i+$run.round-1+$modes.Count)%$modes.Count]
+                [pscustomobject]@{size=$run.size; round=$run.round; task=$run.task; ahead=($mode -ne 'csv'); profile=$false; mode=$mode}
+            }
+        }
+    }
     $digest = $null
     foreach ($run in $runs) {
+        $mode = if ($CompareInputs) { $run.mode } else { 'json' }
         $size = $run.size
         $options | Add-Member chunkSize $size -Force
         $options.csvOptions | Add-Member chunkSize $size -Force
         $file = "$dir\$size.json"
         [IO.File]::WriteAllText($file, ($options | ConvertTo-Json -Depth 100 -Compress))
-        $log = "$dir\$($run.round)-$size-$($run.ahead)-$($run.profile).log"
-        $arguments = @('-Xmx2g', '-Dbench.transport=json', "-DFERRON_PREFETCH=$($run.ahead)", "-DFERRON_PROFILE=$($run.profile)", "-DKETTLE_HOME=$dir",
+        $log = "$dir\$($run.round)-$mode-$size-$($run.ahead)-$($run.profile).log"
+        $arguments = @('-Xmx2g', "-Dbench.transport=$mode", "-DFERRON_PREFETCH=$($run.ahead)", "-DFERRON_PROFILE=$($run.profile)", "-DKETTLE_HOME=$dir",
             "-DKETTLE_PLUGIN_BASE_FOLDERS=$plugins", '-cp', "$dir;$libs", 'TransportBench',
             $dir, $Csv, $file, $Rows, $run.task) | ForEach-Object { '"' + $_ + '"' }
         $java = Start-Process -FilePath "$JdkHome\bin\java.exe" -WindowStyle Hidden -PassThru -ArgumentList $arguments -RedirectStandardOutput $log -RedirectStandardError "$log.err"
@@ -83,7 +97,7 @@ try {
         while (!$java.WaitForExit(200)) {
             $java.Refresh()
             if (!$java.HasExited) { $jPeak = [Math]::Max($jPeak, $java.PeakWorkingSet64) }
-            if (!$rust) {
+            if (!$rust -and $mode -ne 'csv') {
                 $rust = Get-Process -Name ferron-worker -ErrorAction SilentlyContinue |
                     Where-Object { $_.Path -eq $worker } | Select-Object -First 1
             }
@@ -94,7 +108,7 @@ try {
         }
         $java.WaitForExit()
         $output = Get-Content $log -Raw
-        if (($null -ne $java.ExitCode -and $java.ExitCode -ne 0) -or $output -notmatch 'RESULT json (?:time|verify) (\S+)') {
+        if (($null -ne $java.ExitCode -and $java.ExitCode -ne 0) -or $output -notmatch "RESULT $mode (?:time|verify) (\S+)") {
             Get-Content "$log.err" -Tail 10
             throw "Failed run $log"
         }
@@ -115,15 +129,20 @@ try {
             throw "Unexpected profiling output in $log"
         }
         if ($run.task -eq 'verify') {
-            if ($digest -and $digest -ne $value) { throw 'Prefetch digest mismatch' }
+            if ($digest -and $digest -cne $value) { throw 'Prefetch digest mismatch' }
             $digest = $value
         }
-        if ($output -notmatch 'Ferron COMPLETED (\{[^\r\n]+\})') { throw "Missing metrics in $log" }
-        $metrics = $Matches[1] | ConvertFrom-Json
-        if ($metrics.totalRead -ne $Rows -or $metrics.rejectedCount -ne 0 -or
-            $metrics.chunksSucceeded -ne $metrics.chunksProcessed) {throw "Check counts in $log"}
-        if (!$wPeak -or !$jPeak) { Write-Warning "Peak unavailable for a short-lived process in $log" }
-        $record = [pscustomobject]@{round=$run.round;prefetch=$run.ahead;profile=$run.profile;size=$size;chunks=$metrics.chunksProcessed;
+        $metrics = $null
+        if ($mode -ne 'csv') {
+            $transport = if ($mode -eq 'ftb1') {'FTB1'} else {'JSON'}
+            if ($CompareInputs -and !$output.Contains("Ferron transport=$transport prefetch=true")) {throw "Wrong transport in $log"}
+            if ($output -notmatch 'Ferron COMPLETED (\{[^\r\n]+\})') { throw "Missing metrics in $log" }
+            $metrics = $Matches[1] | ConvertFrom-Json
+            if ($metrics.totalRead -ne $Rows -or $metrics.rejectedCount -ne 0 -or
+                $metrics.chunksSucceeded -ne $metrics.chunksProcessed) {throw "Check counts in $log"}
+        }
+        if ((!$wPeak -and $mode -ne 'csv') -or !$jPeak) { Write-Warning "Peak unavailable for a short-lived process in $log" }
+        $record = [pscustomobject]@{mode=$mode;round=$run.round;prefetch=$run.ahead;profile=$run.profile;size=$size;chunks=$metrics.chunksProcessed;
             task=$run.task;result=$value;javaMiB=[math]::Round($jPeak/1MB,1);rustMiB=[math]::Round($wPeak/1MB,1)}
         $record | Export-Csv "$dir\results.csv" -NoTypeInformation -Append
         $record | ConvertTo-Json -Compress

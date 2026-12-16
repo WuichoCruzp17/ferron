@@ -5,7 +5,7 @@ import java.io.*;
 import java.nio.*;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
-// Benchmark only. Preserve the positional slots consumed by FerronInput.
+// FTB1 decoder. The benchmark can also request positional Gson rows.
 final class TypedClient implements Ferron.Decoder {
     private final int width;
 

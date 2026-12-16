@@ -22,6 +22,7 @@ public class FerronInputMeta extends BaseStepMeta implements StepMetaInterface {
     String csv;
     String config;
     boolean strict;
+    boolean binary;
     // Missing values preserve the global defaults used by legacy steps.
     Boolean prefetch;
     Boolean profile;
@@ -50,6 +51,7 @@ public class FerronInputMeta extends BaseStepMeta implements StepMetaInterface {
             + "    \"columns\": [{\"propertyName\":\"id\", \"dataType\":\"integer\", \"nullable\":false,\n"
             + "      \"isPrimaryKey\":true, \"isGenerated\":false, \"updatable\":false}]\n"
             + "  },\n  \"rules\": [], \"defaultAction\": \"API\", \"chunkSize\": 1000\n}";
+        binary = false;
         strict = false;
         prefetch = profile = null;
     }
@@ -67,6 +69,7 @@ public class FerronInputMeta extends BaseStepMeta implements StepMetaInterface {
     @Override public String getXML() {
         return XMLHandler.addTagValue("csv_path", csv) + XMLHandler.addTagValue("config_json", config)
             + XMLHandler.addTagValue("fail_on_reject", strict)
+            + XMLHandler.addTagValue("binary", binary)
             + (prefetch == null ? "" : XMLHandler.addTagValue("prefetch", prefetch.booleanValue()))
             + (profile == null ? "" : XMLHandler.addTagValue("profile", profile.booleanValue()));
     }
@@ -75,6 +78,7 @@ public class FerronInputMeta extends BaseStepMeta implements StepMetaInterface {
         csv = XMLHandler.getTagValue(node, "csv_path");
         config = XMLHandler.getTagValue(node, "config_json");
         strict = "Y".equalsIgnoreCase(XMLHandler.getTagValue(node, "fail_on_reject"));
+        binary = Boolean.TRUE.equals(setting(XMLHandler.getTagValue(node, "binary")));
         prefetch = setting(XMLHandler.getTagValue(node, "prefetch"));
         profile = setting(XMLHandler.getTagValue(node, "profile"));
     }
@@ -83,6 +87,7 @@ public class FerronInputMeta extends BaseStepMeta implements StepMetaInterface {
         rep.saveStepAttribute(trans, step, "csv_path", csv);
         rep.saveStepAttribute(trans, step, "config_json", config);
         rep.saveStepAttribute(trans, step, "fail_on_reject", strict);
+        rep.saveStepAttribute(trans, step, "binary", binary ? "Y" : "N");
         if (prefetch != null) rep.saveStepAttribute(trans, step, "prefetch", prefetch ? "Y" : "N");
         if (profile != null) rep.saveStepAttribute(trans, step, "profile", profile ? "Y" : "N");
     }
@@ -91,6 +96,7 @@ public class FerronInputMeta extends BaseStepMeta implements StepMetaInterface {
         csv = rep.getStepAttributeString(step, "csv_path");
         config = rep.getStepAttributeString(step, "config_json");
         strict = rep.getStepAttributeBoolean(step, "fail_on_reject");
+        binary = Boolean.TRUE.equals(setting(rep.getStepAttributeString(step, "binary")));
         prefetch = setting(rep.getStepAttributeString(step, "prefetch"));
         profile = setting(rep.getStepAttributeString(step, "profile"));
     }

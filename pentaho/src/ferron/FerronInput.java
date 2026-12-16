@@ -15,8 +15,8 @@ public final class FerronInput extends BaseStep implements StepInterface {
 
     private long pipeNanos, responseBytes;
 
-    private Ferron.Responses timedReader(java.io.InputStream stream) {
-        Ferron.Responses reader = PdiJson.open(new java.io.FilterInputStream(stream) {
+    private Ferron.Responses timedReader(java.io.InputStream stream, Ferron.Decoder decoder) throws java.io.IOException {
+        Ferron.Responses reader = decoder.open(new java.io.FilterInputStream(stream) {
             @Override public int read(byte[] buffer, int offset, int length) throws java.io.IOException {
                 long start = System.nanoTime();
                 int count = super.read(buffer, offset, length);
@@ -75,54 +75,73 @@ public final class FerronInput extends BaseStep implements StepInterface {
             boolean profile = input.profileEnabled(this);
             boolean prefetch = input.prefetchEnabled();
             long start = System.nanoTime();
-            JsonObject report = Ferron.executeTrackedRows(executable(), path, config, chunk -> {
-                long entered = System.nanoTime();
-                Long sequence = chunk.sequence();
-                long accepted = 0;
-                records: for (JsonElement element : chunk.items()) {
-                    if (isStopped()) throw new InterruptedException("Transformation stopped");
-                    // positional-v1 represents both absent fields and explicit nulls as PDI null.
-                    JsonArray item = element.getAsJsonArray();
-                    if (item.size() != 7 || item.get(5).getAsJsonArray().size() != types.length)
-                        throw new KettleException("Invalid positional row width");
-                    JsonArray payload = item.get(5).getAsJsonArray();
-                    Object[] row = new Object[layout.size()];
-                    int i = 0;
-                    for (; i < types.length; i++) {
-                        JsonElement value = payload.get(i);
-                        if (dates[i] == null) {
-                            row[i] = convert(value, types[i]);
-                            continue;
-                        }
-                        try {
-                            row[i] = dates[i].parse(value);
-                        } catch (java.time.DateTimeException invalid) {
-                            dateRejections++;
-                            if (dateRejections <= 100) {
-                                logBasic("Rejected CSV line " + item.get(1) +
-                                        " INVALID_DATE field=" + layout.getValueMeta(i).getName() + " format=" + dates[i].pattern);
-                            }
-                            continue records;
-                        }
-                    }
-                    row[i++] = chunk.chunkId();
-                    row[i++] = sequence;
-                    row[i++] = chunk.action();
-                    row[i++] = item.get(1).getAsLong();
-                    row[i] = convert(item.get(4), "string");
+            DirectRows.Sink sink = new DirectRows.Sink() {
+                public boolean stopped() { return isStopped(); }
+                public void put(Object[] row) throws Exception {
                     long beforePut = profile ? System.nanoTime() : 0;
                     putRow(layout, row);
                     if (profile) putNanos += System.nanoTime() - beforePut;
                     incrementLinesInput();
-                    accepted++;
                     delivered++;
                 }
-                dispatchNanos += System.nanoTime() - entered;
-                return accepted;
-            }, process -> {
+                public void rejected(long line, int i) {
+                    if (++dateRejections <= 100) logBasic("Rejected CSV line " + line +
+                            " INVALID_DATE field=" + layout.getValueMeta(i).getName() + " format=" + dates[i].pattern);
+                }
+            };
+            DirectRows direct = input.binary ? new DirectRows(types, dates, sink) : null;
+            Ferron.Decoder decoder = input.binary ? new TypedClient(types.length, direct) : PdiJson::open;
+            Ferron.Decoder reader = profile ? stream -> timedReader(stream, decoder) : decoder;
+            Ferron.Dispatcher dispatch = chunk -> {
+                long entered = profile ? System.nanoTime() : 0;
+                try {
+                    if (direct != null) return direct.dispatch(chunk);
+                    Long sequence = chunk.sequence();
+                    long accepted = 0;
+                    records: for (JsonElement element : chunk.items()) {
+                        if (isStopped()) throw new InterruptedException("Transformation stopped");
+                        // positional-v1 represents both absent fields and explicit nulls as PDI null.
+                        JsonArray item = element.getAsJsonArray();
+                        if (item.size() != 7 || item.get(5).getAsJsonArray().size() != types.length)
+                            throw new KettleException("Invalid positional row width");
+                        JsonArray payload = item.get(5).getAsJsonArray();
+                        Object[] row = new Object[layout.size()];
+                        int i = 0;
+                        for (; i < types.length; i++) {
+                            JsonElement value = payload.get(i);
+                            if (dates[i] == null) {
+                                row[i] = convert(value, types[i]);
+                                continue;
+                            }
+                            try {
+                                row[i] = dates[i].parse(value);
+                            } catch (java.time.DateTimeException invalid) {
+                                sink.rejected(item.get(1).getAsLong(), i);
+                                continue records;
+                            }
+                        }
+                        row[i++] = chunk.chunkId();
+                        row[i++] = sequence;
+                        row[i++] = chunk.action();
+                        row[i++] = item.get(1).getAsLong();
+                        row[i] = convert(item.get(4), "string");
+                        sink.put(row);
+                        accepted++;
+                    }
+                    return accepted;
+                } finally {
+                    if (profile) dispatchNanos += System.nanoTime() - entered;
+                }
+            };
+            java.util.function.Consumer<Process> started = process -> {
                 worker = process;
                 if (isStopped()) process.destroyForcibly();
-            }, profile ? this::timedReader : PdiJson::open, prefetch, profile);
+            };
+            logBasic("Ferron transport=" + (input.binary ? "FTB1" : "JSON") + " prefetch=" + prefetch);
+            JsonObject report = input.binary
+                    ? Ferron.run(executable(), path, config, prefetch ? "--typed-v1-prefetch" : "--typed-v1",
+                            dispatch, reader, started, true, profile)
+                    : Ferron.executeTrackedRows(executable(), path, config, dispatch, started, reader, prefetch, profile);
             if (profile) {
                 long total = System.nanoTime() - start;
                 logBasic("Ferron profile rows=" + delivered + " prefetch=" + prefetch

@@ -1,7 +1,26 @@
-use super::{Frame, session::Ordered};
+use super::session::Ordered;
 use ferron_engine::engine::ClassifiedBatchChunk;
 use serde_json::Value;
 use std::io::{self, Write};
+
+const LIMIT: usize = 64 * 1024 * 1024;
+
+#[derive(Default)]
+pub(super) struct Frame(pub(super) Vec<u8>);
+
+impl Write for Frame {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.len() > LIMIT - self.0.len() {
+            return Err(io::Error::other("Frame exceeds 64 MiB"));
+        }
+        self.0.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
 
 // FTB1 uses big-endian lengths and fixed-width numbers. Only PDI-visible fields
 // cross the pipe. Missing and null cells both become PDI null.

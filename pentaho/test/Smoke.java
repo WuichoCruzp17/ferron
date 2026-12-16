@@ -11,17 +11,21 @@ import org.pentaho.di.trans.steps.dummytrans.DummyTransMeta;
 import org.pentaho.metastore.api.IMetaStore;
 
 public class Smoke {
+    static String mode;
     public static void main(String[] args) {
         try {
             KettleEnvironment.init();
             Path dir = Paths.get(args[0]);
-            run(dir, false, false);
-            run(dir, true, false);
-            run(dir, false, true);
-            dates(dir, false);
-            dates(dir, true);
-            example(false);
-            example(true);
+            for (String option : new String[]{"", "<binary>Y</binary>"}) {
+                mode = option;
+                run(dir, false, false);
+                run(dir, true, false);
+                run(dir, false, true);
+                dates(dir, false);
+                dates(dir, true);
+                example(false);
+                example(true);
+            }
             System.out.println("Ferron PDI integration passed");
             System.exit(0);
         } catch (Throwable e) {
@@ -50,7 +54,7 @@ public class Smoke {
                 "6,2024-02-29abc,,,,,bad", "7" + valid.substring(1)), UTF_8);
         String template = new String(Files.readAllBytes(Paths.get("pentaho/example/FerronDemo.ktr")), UTF_8);
         Path file = dir.resolve("dates.ktr");
-        Files.write(file, template.replace("customers.csv", "dates.csv")
+        Files.write(file, template.replace("<csv_path>", mode + "<csv_path>").replace("customers.csv", "dates.csv")
                 .replaceFirst("(?s)<config_json>.*?</config_json>", XMLHandler.addTagValue("config_json", config.toString()))
                 .replace("<fail_on_reject>N", strict ? "<fail_on_reject>Y" : "<fail_on_reject>N").getBytes(UTF_8));
         TransMeta meta = new TransMeta(file.toString());
@@ -86,6 +90,9 @@ public class Smoke {
 
     static void example(boolean cancel) throws Exception {
         TransMeta meta = new TransMeta(Paths.get("pentaho/example/FerronDemo.ktr").toAbsolutePath().toString());
+        StepMetaInterface reader = meta.getStep(0).getStepMetaInterface();
+        reader.loadXML(XMLHandler.loadXMLString("<step>" + reader.getXML().replace("<binary>N</binary>", mode)
+                + "</step>").getDocumentElement(), new ArrayList<>(), (IMetaStore)null);
         RowMetaInterface layout = meta.getStepFields("Ferron CSV Input");
         if (layout.size() != 9 || layout.indexOfValue("_ferron_chunk_id") != 4)
             throw new AssertionError(layout);
@@ -129,7 +136,7 @@ public class Smoke {
         String path = missing ? "missing.csv" : Paths.get("tests/contract/input.csv").toAbsolutePath().toString();
         input.loadXML(XMLHandler.loadXMLString("<step>" + XMLHandler.addTagValue("csv_path", path)
                 + XMLHandler.addTagValue("config_json", config) + XMLHandler.addTagValue("fail_on_reject", strict)
-                + (!strict && !missing ? "<prefetch>Y</prefetch><profile>Y</profile>" : "")
+                + mode + (!strict && !missing ? "<prefetch>Y</prefetch><profile>Y</profile>" : "")
                 + "</step>").getDocumentElement(), new ArrayList<>(), (IMetaStore)null);
         TransMeta meta = new TransMeta();
         meta.setName("Ferron test");
