@@ -541,3 +541,51 @@ the current build.
 .\scripts\pdi\chunks.ps1 -Csv docs\customers.csv -Config docs\customers-date.json -Sizes 500 -Prefetch -Rounds 3
 .\scripts\pdi\chunks.ps1 -Csv docs\customers.csv -Config docs\customers-date.json -Sizes 500 -Prefetch -Profile -VerifySize 500
 ```
+
+## Phase 10 ? MessagePack with prefetch
+
+The isolated PDI 8.3 benchmark ran Ferron CSV Input into Dummy on Java 8
+with 2,000,000 customer records, batches of 500, prefetch enabled and no
+database. Each run started a fresh JVM. Timing covers transformation
+preparation through completion, excluding JVM startup and Kettle initialization.
+Each transport ran first, second and third once across the three rounds.
+
+| Transport | Round 1 (s) | Round 2 (s) | Round 3 (s) | Median (s) | Rows/s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Positional JSON (PDI) | 11.960 | 11.407 | 12.143 | 11.960 | 167,224 |
+| MessagePack (full row) | 11.089 | 11.830 | 11.220 | 11.220 | 178,253 |
+| MessagePack (PDI fields) | 10.245 | 9.602 | 9.896 | 9.896 | 202,102 |
+
+Rows/s = 2,000,000 / median seconds. Against JSON measured in these same
+rounds, selective MessagePack reduced elapsed time by 17.26% and increased
+throughput by 20.86%. Only two of its three runs exceeded 200,000 rows/s.
+Both PDI readers retain the source line, rule ID and typed payload. They
+skip the record index, source position, record identifier and missing-value
+indices. Both MessagePack variants transmit identical fields.
+
+Separate verification passes hashed the twelve typed customer fields in
+row order. All three matched SHA-256 (Base64)
+`AAJl1ReRlW073kKTQdBgnSvqQxBkSqajLQCjkUsSQHE=`.
+This fixture covers non-null customers. The full MessagePack decoder also
+passed the shared Java contract with prefetch on and off. Database throughput
+and peak memory were outside this comparison.
+
+### Reproduce on Windows
+
+Use the same CSV, schema and JVM time zone to reproduce the digest.
+Set both batch sizes in a temporary copy of the configuration.
+
+```powershell
+New-Item -ItemType Directory -Force target | Out-Null
+$config = Get-Content docs/customers-date.json -Raw -Encoding UTF8 | ConvertFrom-Json
+$config.chunkSize = 500
+$config.csvOptions | Add-Member -NotePropertyName chunkSize -NotePropertyValue 500 -Force
+[IO.File]::WriteAllText("$pwd/target/customers-500.json", ($config | ConvertTo-Json -Depth 64))
+.\scripts\pdi\transport.ps1 -Csv docs/customers.csv -Config target/customers-500.json -Prefetch -Rounds 3
+```
+
+With `-Prefetch`, the harness includes the selective reader in place of JNI,
+which lacks this prefetch option. Without the switch the original JSON,
+MessagePack and JNI comparison remains available. The packaged plugin
+continues to use JSON. MessagePack is a benchmark candidate for comparison
+with a typed binary transport.

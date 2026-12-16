@@ -47,9 +47,13 @@ impl<W: Write> Sender for Binary<W> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
     let path = args.next().ok_or("Missing CSV path")?;
-    if args.next().as_deref() != Some(std::ffi::OsStr::new("--msgpack-v1")) || args.next().is_some()
-    {
-        return Err("Expected --msgpack-v1".into());
+    let prefetch = match args.next().as_deref().and_then(|arg| arg.to_str()) {
+        Some("--msgpack-v1") => false,
+        Some("--msgpack-v1-prefetch") => true,
+        _ => return Err("Expected --msgpack-v1 or --msgpack-v1-prefetch".into()),
+    };
+    if args.next().is_some() {
+        return Err("Unexpected argument".into());
     }
     let mut sender = Binary {
         out: io::stdout().lock(),
@@ -57,7 +61,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     sender.out.write_all(b"FMP1")?;
     sender.out.flush()?;
-    if let Err(error) = session::run(path, true, false, &mut sender) {
+    if let Err(error) = session::run(path, true, prefetch, &mut sender) {
         sender.send("error", error.to_string())?;
         std::process::exit(1);
     }

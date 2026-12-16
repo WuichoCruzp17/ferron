@@ -283,3 +283,11 @@ nombres de las columnas en cada fila del formato posicional. Instala el JAR
 y el ejecutable del mismo ZIP. Se conserva la configuración de cada paso.
 La [comparación de la fase 9](PERFORMANCE.md#phase-9--reducing-per-row-allocations)
 incluye los tiempos y la memoria de Rust y Java con salida Dummy.
+
+### Fase 10 de rendimiento
+
+En la [prueba de MessagePack con lectura anticipada](PERFORMANCE.md#phase-10--messagepack-with-prefetch),
+el prototipo que lee solo los campos necesarios para Pentaho alcanzó
+202 102 filas/s de mediana con lotes de 500 y salida Dummy. El plugin
+distribuido sigue usando JSON. La casilla de lectura anticipada conserva
+su función y las transformaciones existentes no requieren cambios.

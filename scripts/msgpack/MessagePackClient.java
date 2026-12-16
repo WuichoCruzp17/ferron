@@ -9,6 +9,11 @@ import org.msgpack.core.MessageUnpacker;
 // Experimental worker-to-client decoder. Only compiled by the benchmark.
 public final class MessagePackClient implements Ferron.Decoder {
     private static final int MAX_FRAME = 64 * 1024 * 1024;
+    private final boolean pdi;
+
+    public MessagePackClient() { this(false); }
+    MessagePackClient(boolean pdi) { this.pdi = pdi; }
+
     private long bytes;
     private byte[] buffer = new byte[0];
 
@@ -16,7 +21,16 @@ public final class MessagePackClient implements Ferron.Decoder {
 
     public JsonObject execute(Path worker, Path csv, JsonObject config, Ferron.Dispatcher dispatcher)
             throws IOException, InterruptedException {
-        return Ferron.run(worker, csv, config, "--msgpack-v1", dispatcher, this);
+        return execute(worker, csv, config, dispatcher, false);
+    }
+
+    public JsonObject execute(Path worker, Path csv, JsonObject config, Ferron.Dispatcher dispatcher,
+            boolean prefetch) throws IOException, InterruptedException {
+        return Ferron.run(worker, csv, config, flag(prefetch), dispatcher, this);
+    }
+
+    static String flag(boolean prefetch) {
+        return prefetch ? "--msgpack-v1-prefetch" : "--msgpack-v1";
     }
 
     @Override
@@ -44,7 +58,31 @@ public final class MessagePackClient implements Ferron.Decoder {
         };
     }
 
-    private static JsonElement decode(MessageUnpacker in, int depth) throws IOException {
+    private JsonElement decode(MessageUnpacker in, int depth) throws IOException {
+        return decode(in, depth, false);
+    }
+
+    // Match PdiJson only for work.rows. Other arrays may contain arbitrary user data.
+    private JsonArray rows(MessageUnpacker in) throws IOException {
+        int count = in.unpackArrayHeader();
+        JsonArray rows = new JsonArray();
+        for (int i = 0; i < count; i++) {
+            if (in.unpackArrayHeader() != 7) throw new IOException("Invalid positional row");
+            JsonArray row = new JsonArray(7);
+            for (int field = 0; field < 7; field++) {
+                if (field == 1 || field == 4 || field == 5) {
+                    row.add(decode(in, 4));
+                } else {
+                    in.skipValue();
+                    row.add(JsonNull.INSTANCE);
+                }
+            }
+            rows.add(row);
+        }
+        return rows;
+    }
+
+    private JsonElement decode(MessageUnpacker in, int depth, boolean work) throws IOException {
         if (depth > 256) throw new IOException("Excessive nesting");
         switch (in.getNextFormat().getValueType()) {
             case NIL:
@@ -67,7 +105,11 @@ public final class MessagePackClient implements Ferron.Decoder {
             case MAP:
                 int size = in.unpackMapHeader();
                 JsonObject map = new JsonObject();
-                for (int i = 0; i < size; i++) map.add(in.unpackString(), decode(in, depth + 1));
+                for (int i = 0; i < size; i++) {
+                    String key = in.unpackString();
+                    map.add(key, work && "rows".equals(key) ? rows(in)
+                            : decode(in, depth + 1, pdi && depth == 0 && "work".equals(key)));
+                }
                 return map;
             default:
                 throw new IOException("Unsupported MessagePack type");

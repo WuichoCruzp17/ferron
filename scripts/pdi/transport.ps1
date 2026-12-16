@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory)] [string]$Csv,
     [Parameter(Mandatory)] [string]$Config,
+    [switch]$Prefetch,
     [int]$Rows = 2000000,
     [ValidateRange(1, 100)] [int]$Rounds = 3,
     [string]$PdiHome = 'C:\data-integration',
@@ -38,24 +39,26 @@ try {
     if ($LASTEXITCODE) {throw 'Plugin packaging failed'}
     & "$jdk\javac.exe" -encoding UTF-8 -cp $libs -d $dir "$PSScriptRoot\TransportBench.java"
     if ($LASTEXITCODE) {throw 'Harness compilation failed'}
-    $modes = @('json','msgpack','jni')
+    $modes = @('json','msgpack')
+    if ($Prefetch) { $modes += 'msgpack-pdi' } else { $modes += 'jni' }
+    $enabled = $Prefetch.IsPresent.ToString().ToLowerInvariant()
     $expected = $null
     $times = @{}
     foreach ($name in $modes) { $times[$name] = @() }
     for ($round=0; $round -le $Rounds; $round++) {
         $task = if ($round -eq $Rounds) {'verify'} else {'time'}
-        for ($i=0; $i -lt 3; $i++) {
-            $mode = $modes[($round+$i)%3]
+        for ($i=0; $i -lt $modes.Count; $i++) {
+            $mode = $modes[($round+$i)%$modes.Count]
             $log = "$dir\$round-$mode.log"
-            & "$jdk\java.exe" -Xmx2g "-Djava.library.path=$plugin" "-DKETTLE_HOME=$dir" "-DKETTLE_PLUGIN_BASE_FOLDERS=$dir\plugins" "-Dbench.transport=$mode" -cp "$dir;$libs" TransportBench $dir $Csv $Config $Rows $task > $log
+            & "$jdk\java.exe" -Xmx2g "-DFERRON_PREFETCH=$enabled" "-Djava.library.path=$plugin" "-DKETTLE_HOME=$dir" "-DKETTLE_PLUGIN_BASE_FOLDERS=$dir\plugins" "-Dbench.transport=$mode" -cp "$dir;$libs" TransportBench $dir $Csv $Config $Rows $task > $log
             if ($LASTEXITCODE) {Get-Content $log -Tail 12; throw "Failed $mode in $log"}
-            if (!(Select-String -Path $log -SimpleMatch "Ferron benchmark transport=$mode")) {throw 'Wrong plugin'}
+            if (!(Select-String -Path $log -SimpleMatch "Ferron benchmark transport=$mode prefetch=$enabled")) {throw 'Wrong plugin'}
             $line = (Select-String -Path $log -Pattern "^RESULT $mode $task ").Line
             if (!$line) {throw "Missing result in $log"}
             Write-Output $line
             if ($task -eq 'verify') {
                 $hash = $line.Split(' ')[3]
-                if ($expected -and $expected -ne $hash) {throw "Digest mismatch for $mode"}
+                if ($expected -and $expected -cne $hash) {throw "Digest mismatch for $mode"}
                 $expected = $hash
             } else {
                 $times[$mode] += [long]$line.Split(' ')[3]

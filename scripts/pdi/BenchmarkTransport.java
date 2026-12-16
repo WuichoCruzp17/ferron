@@ -10,13 +10,15 @@ final class BenchmarkTransport {
             Ferron.Dispatcher dispatcher, Consumer<Process> started, Ferron.Decoder decoder, boolean prefetch, boolean profile)
             throws Exception {
         String mode = System.getProperty("bench.transport");
-        System.out.println("Ferron benchmark transport=" + mode);
+        System.out.println("Ferron benchmark transport=" + mode + " prefetch=" + prefetch);
         switch (mode) {
             case "json":
                 return Ferron.executeTrackedRows(worker, csv, config, dispatcher, started, decoder, prefetch, profile);
             case "msgpack":
+            case "msgpack-pdi":
                 return Ferron.run(worker.resolveSibling("ferron-msgpack.exe"), csv, config,
-                        "--msgpack-v1", dispatcher, new MessagePackClient(), started, true, false);
+                        MessagePackClient.flag(prefetch), dispatcher,
+                        new MessagePackClient(mode.equals("msgpack-pdi")), started, true, false);
             case "jni":
                 JsonObject report = NativeBatch.run(csv, config, dispatcher, true);
                 if (NativeBatch.activeSessions() != 0) throw new AssertionError("Live session");
