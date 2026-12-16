@@ -9,7 +9,14 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 final class TypedClient implements Ferron.Decoder {
     private final int width;
 
-    TypedClient(int width) { this.width = width; }
+    private final DirectRows direct;
+
+    TypedClient(int width) { this(width, null); }
+
+    TypedClient(int width, DirectRows direct) {
+        this.width = width;
+        this.direct = direct;
+    }
 
     public Ferron.Responses open(InputStream stream) throws IOException {
         DataInputStream in = new DataInputStream(new BufferedInputStream(stream));
@@ -38,6 +45,14 @@ final class TypedClient implements Ferron.Decoder {
                     int count = b.getInt();
                     if (count <= 0 || count > b.remaining() / (12L + width))
                         throw new IOException("Invalid row count");
+                    if (direct != null) {
+                        direct.decode(b, count);
+                        // The shared control loop calls direct.dispatch for this chunk.
+                        work.add("rows", new JsonArray());
+                        JsonObject message = new JsonObject();
+                        message.add("work", work);
+                        return message;
+                    }
                     JsonArray rows = new JsonArray(count);
                     for (int i = 0; i < count; i++) {
                         JsonArray row = new JsonArray(7);
@@ -76,7 +91,7 @@ final class TypedClient implements Ferron.Decoder {
         };
     }
 
-    private static String string(ByteBuffer b, int size) throws IOException {
+    static String string(ByteBuffer b, int size) throws IOException {
         if (size < 0 || size > b.remaining()) throw new IOException("Invalid string length");
         String s = new String(b.array(), b.position(), size, UTF_8);
         b.position(b.position() + size);

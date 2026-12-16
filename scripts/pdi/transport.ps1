@@ -9,7 +9,8 @@ param(
     [string]$Gson = "$HOME\.m2\repository\com\google\code\gson\gson\2.13.2\gson-2.13.2.jar",
     [string]$Msgpack = "$HOME\.m2\repository\org\msgpack\msgpack-core\0.9.9\msgpack-core-0.9.9.jar",
     [switch]$Typed,
-    [switch]$ValidationThreads
+    [switch]$ValidationThreads,
+    [switch]$DirectRows
 )
 $ErrorActionPreference = 'Stop'
 $Csv = (Resolve-Path -LiteralPath $Csv).Path
@@ -33,22 +34,42 @@ try {
     # Redirect just the benchmark copy of the input step. Never modify the installed plugin.
     $step = Get-Content pentaho/src/ferron/FerronInput.java -Raw -Encoding UTF8
     if ([regex]::Matches($step,'Ferron\.executeTrackedRows\(').Count -ne 1) { throw 'Input hook changed' }
-    [IO.File]::WriteAllText("$dir\FerronInput.java",$step.Replace('Ferron.executeTrackedRows(', 'BenchmarkTransport.executeTrackedRows('))
+    $hook = @"
+BenchmarkTransport.executeTrackedRows(types, dates, new DirectRows.Sink() {
+                public boolean stopped() { return isStopped(); }
+                public void put(Object[] row) throws Exception {
+                    putRow(layout, row);
+                    incrementLinesInput();
+                    delivered++;
+                }
+                public void rejected(long line, int i) {
+                    if (++dateRejections <= 100) logBasic("Rejected CSV line " + line +
+                            " INVALID_DATE field=" + layout.getValueMeta(i).getName() + " format=" + dates[i].pattern);
+                }
+            },
+"@
+    [IO.File]::WriteAllText("$dir\FerronInput.java",$step.Replace('Ferron.executeTrackedRows(', $hook))
     $sources = (Get-ChildItem pentaho/src/ferron/*.java -Exclude FerronInput.java).FullName
-    & "$jdk\javac.exe" -encoding UTF-8 -cp "$libs;$Gson;$Msgpack" -d "$dir\classes" $sources "$dir\FerronInput.java" java/src/main/java/ferron/Ferron.java scripts/native/java/NativeBatch.java scripts/msgpack/MessagePackClient.java scripts/pdi/TypedClient.java "$PSScriptRoot\BenchmarkTransport.java"
+    & "$jdk\javac.exe" -encoding UTF-8 -cp "$libs;$Gson;$Msgpack" -d "$dir\classes" $sources "$dir\FerronInput.java" java/src/main/java/ferron/Ferron.java scripts/native/java/NativeBatch.java scripts/msgpack/MessagePackClient.java scripts/pdi/TypedClient.java scripts/pdi/DirectRows.java "$PSScriptRoot\BenchmarkTransport.java"
     if ($LASTEXITCODE) {throw 'Plugin compilation failed'}
     & "$jdk\jar.exe" cf "$plugin\ferron-input.jar" -C "$dir\classes" . -C pentaho ferron.svg
     if ($LASTEXITCODE) {throw 'Plugin packaging failed'}
     & "$jdk\javac.exe" -encoding UTF-8 -cp $libs -d $dir "$PSScriptRoot\TransportBench.java"
     if ($LASTEXITCODE) {throw 'Harness compilation failed'}
-    if ($Typed -or $ValidationThreads) {
+    if ($Typed -or $ValidationThreads -or $DirectRows) {
         $Prefetch = $true
         $modes = @('json','msgpack-pdi','typed')
+        if ($DirectRows -and $ValidationThreads) { throw 'Choose one benchmark' }
+        if ($DirectRows) { $modes = @('typed','direct') }
         if ($ValidationThreads) { $modes = @('typed','typed-2','typed-4') }
-        & "$jdk\javac.exe" -encoding UTF-8 -cp "$dir\classes;$Gson" -d $dir "$PSScriptRoot\TypedTest.java"
+        & "$jdk\javac.exe" -encoding UTF-8 -cp "$dir\classes;$Gson" -d $dir "$PSScriptRoot\TypedTest.java" "$PSScriptRoot\DirectRowsTest.java"
         if ($LASTEXITCODE) {throw 'Typed test compilation failed'}
         & "$jdk\java.exe" -cp "$dir;$dir\classes;$Gson" ferron.TypedTest "$plugin\ferron-worker.exe" "$plugin\ferron-msgpack.exe"
         if ($LASTEXITCODE) {throw 'Typed tests failed'}
+        if ($DirectRows) {
+            & "$jdk\java.exe" -cp "$dir;$dir\classes;$Gson" ferron.DirectRowsTest
+            if ($LASTEXITCODE) {throw 'Direct row tests failed'}
+        }
     } elseif ($Prefetch) {
         $modes = @('json','msgpack','msgpack-pdi')
     } else {

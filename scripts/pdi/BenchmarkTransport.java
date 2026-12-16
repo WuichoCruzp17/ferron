@@ -6,12 +6,18 @@ import java.util.function.Consumer;
 
 // Built only in the isolated benchmark plugin.
 final class BenchmarkTransport {
-    static JsonObject executeTrackedRows(Path worker, Path csv, JsonObject config,
+    static JsonObject executeTrackedRows(String[] types, DateColumn[] dates, DirectRows.Sink sink,
+            Path worker, Path csv, JsonObject config,
             Ferron.Dispatcher dispatcher, Consumer<Process> started, Ferron.Decoder decoder, boolean prefetch, boolean profile)
             throws Exception {
         String mode = System.getProperty("bench.transport");
         System.out.println("Ferron benchmark transport=" + mode + " prefetch=" + prefetch);
         switch (mode) {
+            case "direct":
+                if (!prefetch || profile) throw new IllegalArgumentException("Direct benchmark requires prefetch and profiling off");
+                DirectRows direct = new DirectRows(types, dates, sink);
+                return Ferron.run(worker.resolveSibling("ferron-msgpack.exe"), csv, config,
+                        "--typed-v1-prefetch", direct::dispatch, new TypedClient(types.length, direct), started, true, false);
             case "typed":
             case "typed-2":
             case "typed-4":

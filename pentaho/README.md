@@ -308,3 +308,12 @@ Con lotes de 500 clientes y salida Dummy, un hilo obtuvo la mejor mediana
 (235 349 filas/s). El motor conserva un hilo de validación por defecto.
 La opción `-ValidationThreads` pertenece al script de pruebas. No requiere
 cambios en Spoon, en el JSON ni en los archivos KTR.
+
+### Fase 13 de entrega directa de filas
+
+El [prototipo de filas directas](PERFORMANCE.md#phase-13--direct-java-rows)
+convierte los valores simples del transporte binario a `Object[]` sin crear
+objetos Gson para cada celda. En cuatro rondas con salida Dummy, la mediana
+fue de 249 703 filas/s frente a 244 379 con Gson. La opción `-DirectRows`
+solo se aplica al banco de pruebas. El plugin de Spoon conserva JSON y
+las transformaciones actuales no requieren cambios.

@@ -693,3 +693,48 @@ Prepare `target/customers-500.json` as in phase 10. From the repository root run
 The switch selects FTB1 with prefetch and rotates one, two and four
 validation threads. Detailed Rust profiling currently requires one
 validator. The benchmark builds an isolated plugin and leaves Spoon unchanged.
+
+## Phase 13 ? Direct Java rows
+
+Both paths used the same FTB1 worker, one validation thread, prefetch and
+500-row blocks. Each fresh Java 8 JVM ran a PDI 8.3 transformation with
+2,000,000 customer records and a Dummy destination. The first mode alternated
+across four rounds. Hash verification ran separately.
+
+| FTB1 decoder | Round 1 (s) | Round 2 (s) | Round 3 (s) | Round 4 (s) | Median (s) | Rows/s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Gson positional rows | 14.453 | 8.362 | 8.006 | 7.822 | 8.184 | 244,379 |
+| Direct Java arrays | 10.536 | 7.997 | 7.970 | 8.022 | 8.0095 | 249,703 |
+
+The median is the mean of the two middle times after sorting. Throughput
+equals 2,000,000 divided by the median seconds. Direct arrays improved
+median throughput by 2.18% and saved 174.5 ms. Both first runs were
+unusually slow and are included. Direct arrays won three rounds, while
+Gson recorded the fastest individual time. The direct median fell just
+short of 250,000 rows/s. Four rounds give limited evidence of a stable
+gain. This test did not measure allocation rates, garbage collection,
+peak memory or database throughput.
+
+### Implementation and verification
+
+The benchmark decoder fills one Object[] per row with Java values and
+five metadata fields. It validates the entire frame before dispatch,
+retains at most one decoded batch and uses the shared strict date parser.
+Gson still handles control messages and complex JSON values. The normal
+plugin continues to use the positional JSON transport.
+
+Both paths produced SHA-256 (Base64)
+`AAJl1ReRlW073kKTQdBgnSvqQxBkSqajLQCjkUsSQHE=`
+for the twelve typed customer fields in order. A separate test checks
+the metadata fields, valid and invalid leap days, nullable dates, Unicode,
+numeric and boolean values, JSON, vectors, cancellation and a corrupt final
+row. The packaged plugin also passed the date, integration and dialog tests.
+
+### Reproduce on Windows
+
+Prepare `target/customers-500.json` using the phase 10 instructions.
+The following command builds an isolated plugin and enables prefetch.
+
+```powershell
+.\scripts\pdi\transport.ps1 -Csv docs/customers.csv -Config target/customers-500.json -DirectRows -Rounds 4
+```

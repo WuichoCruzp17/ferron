@@ -45,7 +45,10 @@ final class DateColumn {
     }
 
     Date parse(JsonElement value) {
-        String text = value == null || value.isJsonNull() ? null : value.getAsString();
+        return parseText(value == null || value.isJsonNull() ? null : value.getAsString());
+    }
+
+    Date parseText(String text) {
         if (text == null || text.isEmpty()) {
             if (nullable) return null;
             throw new DateTimeException("Missing date");
