@@ -60,8 +60,8 @@ Un futuro plugin de Pentaho Data Integration podría convertir las filas al form
 
 **Criterio de cierre.** El cliente nuevo procesa los casos de referencia sin añadir dependencias de su entorno al motor ni al paquete npm.
 
-## Fase 5. Evaluar acceso nativo cuando las mediciones lo justifiquen
+## Fase 5. Evaluar acceso nativo
 
-Si el costo de copiar datos entre procesos sigue siendo relevante, comparar el proceso local con una interfaz nativa opcional. Para Java se podría evaluar JNI con buffers directos y para Python, PyO3. Definir quién administra la memoria, cuánto tiempo es válido cada lote y cómo se liberan los recursos ante errores.
+Se evaluaron JNI con un búfer directo gestionado por Java y PyO3 con lotes de bytes propiedad de Python. Los [resultados de Windows x64](native.md) incluyen 24 mediciones, el ciclo de vida de la memoria, pruebas de interrupción y los pasos para reproducir el experimento. Cada adaptador completó 2,000 sesiones cortas y una ejecución de 100,000 lotes.
 
-**Criterio de cierre.** Verificar rendimiento, estabilidad y liberación de memoria en ejecuciones prolongadas. Conservar la opción portable para proyectos que prefieran aislar el motor en otro proceso.
+**Decisión.** Mantener los adaptadores en `scripts/native` como prototipos independientes. El ahorro relativo fue mayor con archivos pequeños. Java y Python conservan el proceso local por defecto. TypeScript mantiene Node-API. Antes de distribuir binarios nativos conviene validar las plataformas restantes y medir cargas reales de los proyectos consumidores.

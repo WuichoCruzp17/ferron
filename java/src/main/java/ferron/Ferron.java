@@ -64,9 +64,7 @@ public final class Ferron {
         Responses open(java.io.InputStream stream) throws IOException;
     }
 
-    static JsonObject run(Path worker, Path csv, JsonObject options, String positionalFlag,
-                          Dispatcher dispatcher, Decoder decoder) throws IOException, InterruptedException {
-        java.util.Objects.requireNonNull(dispatcher);
+    static JsonObject configuration(JsonObject options) {
         JsonObject config = options.deepCopy();
         config.addProperty("version", 1);
         if (!config.has("concurrency")) config.addProperty("concurrency", 1);
@@ -75,6 +73,13 @@ public final class Ferron {
         }
         if (!config.has("errorPolicy")) config.addProperty("errorPolicy", "FAIL_FAST");
         if (!config.has("rules")) config.add("rules", new JsonArray());
+        return config;
+    }
+
+    static JsonObject run(Path worker, Path csv, JsonObject options, String positionalFlag,
+                          Dispatcher dispatcher, Decoder decoder) throws IOException, InterruptedException {
+        java.util.Objects.requireNonNull(dispatcher);
+        JsonObject config = configuration(options);
 
         ProcessBuilder builder = new ProcessBuilder(worker.toAbsolutePath().toString(), csv.toString());
         if (positionalFlag != null) builder.command().add(positionalFlag);
@@ -167,7 +172,7 @@ public final class Ferron {
         return items;
     }
 
-    private static JsonObject complete(Chunk chunk, Dispatcher dispatcher) throws InterruptedException {
+    static JsonObject complete(Chunk chunk, Dispatcher dispatcher) throws InterruptedException {
         JsonObject reply = new JsonObject();
         reply.addProperty("chunkId", chunk.chunkId());
         reply.addProperty("started", true);

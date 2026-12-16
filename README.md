@@ -196,13 +196,28 @@ Median elapsed time for 100,000 rows over three cold launches in Windows x64 was
 for TypeScript, 1.588 s for Java and 1.851 s for Python. These measurements include startup
 and vary across rounds. See the [comparison and raw data](docs/clients.md).
 
+### Experimental native adapters
+
+The [native comparison](docs/native.md) runs the same Rust engine inside the JVM or Python
+interpreter. These experimental builds are separate from the public clients.
+
+| Client | Rows | Worker median | Native median | Time reduction |
+| --- | ---: | ---: | ---: | ---: |
+| Java 21 with JNI | 1,000 | 42.873 ms | 15.854 ms | 63.0% |
+| Java 21 with JNI | 1,000,000 | 8.401 s | 7.925 s | 5.7% |
+| Python 3.12 with PyO3 | 1,000 | 21.800 ms | 9.694 ms | 55.5% |
+| Python 3.12 with PyO3 | 1,000,000 | 8.832 s | 8.100 s | 8.3% |
+
+Medians cover three timed runs per route on Windows x64 with 1,000 rows per batch and a
+counting dispatcher. Both routes still use JSON for batch contents. The worker remains the
+default for Java and Python. See [raw timings](docs/native.csv) for individual runs.
+
 ## Roadmap
 
 Ferron aims to support new languages and tools through independent adapters.
 The [worker protocol](docs/protocol.md), [shared test cases](tests/contract/expected.json) and
 [JSON Lines baseline](docs/baseline.md) describe the current implementation.
-The Python client implements the worker protocol independently. Native adapters remain optional
-and depend on benchmark results.
+The Python client implements the worker protocol independently. The JNI and PyO3 prototypes remain experimental.
 
 **TypeScript applications will keep the existing `@ferron-engine/batch` API and direct Node-API
 integration.** No migration, Java runtime or worker executable will be required for Node.js.
