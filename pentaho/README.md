@@ -218,3 +218,7 @@ Extrae `target/pentaho/ferron-input.zip` dentro de `plugins` de PDI conservando 
 `ferron-input`. El directorio debe contener `ferron-input.jar`, `ferron-worker.exe`,
 `lib/gson.jar` y `LICENSE`. Reinicia Spoon. No copies dependencias a la carpeta global
 `lib`. No se requiere Node.js, Python, JNI ni una instalación de Rust en el equipo de ejecución.
+
+## Rendimiento
+
+Consulta las [mediciones y los pasos para activar el perfil de tiempos](PERFORMANCE.md) del plugin y del motor Rust.

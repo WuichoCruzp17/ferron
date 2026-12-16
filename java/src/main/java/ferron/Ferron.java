@@ -61,7 +61,7 @@ public final class Ferron {
         Responses open(java.io.InputStream stream) throws IOException;
     }
 
-    private static Responses jsonLines(java.io.InputStream stream) {
+    static Responses jsonLines(java.io.InputStream stream) {
         BufferedReader reader = new BufferedReader(new InputStreamReader(stream, UTF_8));
         return () -> readMessage(reader);
     }
@@ -80,18 +80,19 @@ public final class Ferron {
 
     static JsonObject run(Path worker, Path csv, JsonObject options, String positionalFlag,
                           Dispatcher dispatcher, Decoder decoder) throws IOException, InterruptedException {
-        return run(worker, csv, options, positionalFlag, dispatcher, decoder, process -> {});
+        return run(worker, csv, options, positionalFlag, dispatcher, decoder, process -> {}, false);
     }
 
     // Package-private hook for the PDI step to stop a worker blocked reading the CSV.
-    static JsonObject executeTracked(Path worker, Path csv, JsonObject options, Dispatcher dispatcher,
-                                     java.util.function.Consumer<Process> started)
+    static JsonObject executeTrackedRows(Path worker, Path csv, JsonObject options, Dispatcher dispatcher,
+                                     java.util.function.Consumer<Process> started, Decoder decoder)
             throws IOException, InterruptedException {
-        return run(worker, csv, options, null, dispatcher, Ferron::jsonLines, started);
+        return run(worker, csv, options, "--positional-v1", dispatcher, decoder, started, true);
     }
 
     private static JsonObject run(Path worker, Path csv, JsonObject options, String positionalFlag,
-                                  Dispatcher dispatcher, Decoder decoder, java.util.function.Consumer<Process> started)
+                                  Dispatcher dispatcher, Decoder decoder, java.util.function.Consumer<Process> started,
+                                  boolean directRows)
             throws IOException, InterruptedException {
         java.util.Objects.requireNonNull(dispatcher);
         JsonObject config = configuration(options);
@@ -121,6 +122,7 @@ public final class Ferron {
                 JsonObject work = response.getAsJsonObject("work");
                 request = complete(new Chunk(work.get("chunkId").getAsString(),
                         work.get("sequence").getAsLong(), work.get("action").getAsString(),
+                        directRows ? work.getAsJsonArray("rows") :
                         columns == null ? work.getAsJsonArray("items") : unpack(work, columns)), dispatcher);
             }
         } finally {

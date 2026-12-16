@@ -11,6 +11,17 @@ public final class FerronInput extends BaseStep implements StepInterface {
     private volatile Process worker;
     private long dateRejections;
     private long delivered;
+    private long receiveNanos, dispatchNanos, putNanos;
+
+    private Ferron.Responses timedReader(java.io.InputStream stream) {
+        Ferron.Responses reader = Ferron.jsonLines(stream);
+        return () -> {
+            long start = System.nanoTime();
+            JsonObject result = reader.next();
+            receiveNanos += System.nanoTime() - start;
+            return result;
+        };
+    }
 
     FerronInput(StepMeta meta, StepDataInterface data, int copy, TransMeta tm, Trans trans) {
         super(meta, data, copy, tm, trans);
@@ -51,17 +62,23 @@ public final class FerronInput extends BaseStep implements StepInterface {
                 column.remove("format");
             }
             Path path = source.startsWith("file:") ? Paths.get(java.net.URI.create(source.replace(" ", "%20"))) : Paths.get(source);
-            JsonObject report = Ferron.executeTracked(executable(), path, config, chunk -> {
+            boolean profile = "true".equalsIgnoreCase(getVariable("FERRON_PROFILE", "false"));
+            long start = System.nanoTime();
+            JsonObject report = Ferron.executeTrackedRows(executable(), path, config, chunk -> {
+                long entered = System.nanoTime();
+                Long sequence = chunk.sequence();
                 long accepted = 0;
                 records: for (JsonElement element : chunk.items()) {
                     if (isStopped()) throw new InterruptedException("Transformation stopped");
-                    JsonObject item = element.getAsJsonObject();
-                    JsonObject payload = item.getAsJsonObject("payload");
+                    // positional-v1 represents both absent fields and explicit nulls as PDI null.
+                    JsonArray item = element.getAsJsonArray();
+                    if (item.size() != 7 || item.get(5).getAsJsonArray().size() != types.length)
+                        throw new KettleException("Invalid positional row width");
+                    JsonArray payload = item.get(5).getAsJsonArray();
                     Object[] row = new Object[layout.size()];
                     int i = 0;
                     for (; i < types.length; i++) {
-                        String name = layout.getValueMeta(i).getName();
-                        JsonElement value = payload.get(name);
+                        JsonElement value = payload.get(i);
                         if (dates[i] == null) {
                             row[i] = convert(value, types[i]);
                             continue;
@@ -71,27 +88,38 @@ public final class FerronInput extends BaseStep implements StepInterface {
                         } catch (java.time.DateTimeException invalid) {
                             dateRejections++;
                             if (dateRejections <= 100) {
-                                logBasic("Rejected CSV line " + item.get("sourceLine") +
-                                        " INVALID_DATE field=" + name + " format=" + dates[i].pattern);
+                                logBasic("Rejected CSV line " + item.get(1) +
+                                        " INVALID_DATE field=" + layout.getValueMeta(i).getName() + " format=" + dates[i].pattern);
                             }
                             continue records;
                         }
                     }
                     row[i++] = chunk.chunkId();
-                    row[i++] = chunk.sequence();
+                    row[i++] = sequence;
                     row[i++] = chunk.action();
-                    row[i++] = item.get("sourceLine").getAsLong();
-                    row[i] = convert(item.get("ruleId"), "string");
+                    row[i++] = item.get(1).getAsLong();
+                    row[i] = convert(item.get(4), "string");
+                    long beforePut = profile ? System.nanoTime() : 0;
                     putRow(layout, row);
+                    if (profile) putNanos += System.nanoTime() - beforePut;
                     incrementLinesInput();
                     accepted++;
                     delivered++;
                 }
+                dispatchNanos += System.nanoTime() - entered;
                 return accepted;
             }, process -> {
                 worker = process;
                 if (isStopped()) process.destroyForcibly();
-            });
+            }, profile ? this::timedReader : Ferron::jsonLines);
+            if (profile) {
+                long total = System.nanoTime() - start;
+                logBasic("Ferron profile rows=" + delivered + " totalMs=" + total / 1000000
+                        + " receiveAndDecodeMs=" + receiveNanos / 1000000
+                        + " prepareRowsMs=" + (dispatchNanos - putNanos) / 1000000
+                        + " putRowMs=" + putNanos / 1000000
+                        + " otherMs=" + (total - receiveNanos - dispatchNanos) / 1000000);
+            }
             if (!isStopped()) checkReport(report, input.strict);
             setOutputDone();
             return false;
