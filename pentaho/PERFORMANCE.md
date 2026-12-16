@@ -143,3 +143,53 @@ as a template. It verifies that the only steps are Ferron and Dummy and
 rejects database connections. Logs and the generated transformation remain
 in the run directory. Keep this experimental build separate from Spoon.
 The normal plugin continues to use positional JSON.
+
+## Phase 5 — Streaming JSON and date conversion
+
+The production PDI step now reads positional JSON directly from the worker
+pipe. It skips the record index, source position object, record identifier and
+missing-index list while decoding each row. PDI still receives the source line,
+rule ID, typed payload and chunk metadata. The step decodes a batch before
+dispatching it and keeps the same acknowledgement protocol. This change is
+local to Pentaho. The public Java, TypeScript and Python clients are unchanged.
+
+Each formatted date column caches up to 2,048 successful conversions in the
+step's time zone. Each entry holds the original text and epoch milliseconds.
+A different string at the same index triggers strict parsing before replacing
+the entry. Invalid dates are never cached. Every non-null output gets its own
+mutable Java Date. High-cardinality timestamps can have few cache hits.
+
+### End-to-end comparison without profiling
+
+PDI 8.3, JDK 8u202, 2 GiB maximum heap, 2,000,000 customer records, 1,000 rows
+per batch, positional JSON and Dummy output. Each run started a fresh JVM.
+The measured interval covers transformation execution. The two versions ran
+in the order A/B, B/A, A/B using the same Rust worker.
+
+| Version | Run 1 (s) | Run 2 (s) | Run 3 (s) | Median (s) | Rows/s at median |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| A. Previous plugin (2066eff) | 36.325 | 34.928 | 34.979 | 34.979 | 57,177 |
+| B. Streaming JSON and date cache | 29.077 | 31.669 | 29.485 | 29.485 | 67,831 |
+
+Median elapsed time fell by 15.71% and throughput increased by 18.63%.
+All six runs delivered 2,000,000 rows. A separate SHA-256 check over the
+12 typed fields in row order matched the phase 3 and phase 4 results.
+These results exclude PostgreSQL and do not predict database load times.
+
+### Separate diagnostic runs
+
+These single runs enabled `-DFERRON_PROFILE=true` and JDK 8
+`-XX:+PrintGC -Xloggc:gc.log`. GC counts and pause totals cover the entire
+JVM process, including startup. They do not measure allocated bytes or peak
+memory. The timings vary with machine load and JVM heap resizing.
+
+| Variant | Receive and decode (s) | Prepare rows (s) | putRow (s) | Total transformation (s) | GC events | GC pauses (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Previous plugin | 29.622 | 2.617 | 1.158 | 33.684 | 235 | 299 |
+| Date cache only | 30.884 | 1.778 | 1.559 | 34.482 | 269 | 312 |
+| Date cache and streaming | 27.244 | 1.118 | 1.892 | 30.510 | 67 | 91 |
+
+The cache-only run spent less time preparing rows but took longer overall.
+Receive and decode includes waiting for Rust. These observations cannot
+isolate parser CPU time. The full comparison above uses both changes.
+The phase 4 JSON measurements describe the previous decoder.

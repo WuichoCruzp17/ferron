@@ -14,7 +14,7 @@ public final class FerronInput extends BaseStep implements StepInterface {
     private long receiveNanos, dispatchNanos, putNanos;
 
     private Ferron.Responses timedReader(java.io.InputStream stream) {
-        Ferron.Responses reader = Ferron.jsonLines(stream);
+        Ferron.Responses reader = PdiJson.open(stream);
         return () -> {
             long start = System.nanoTime();
             JsonObject result = reader.next();
@@ -111,7 +111,7 @@ public final class FerronInput extends BaseStep implements StepInterface {
             }, process -> {
                 worker = process;
                 if (isStopped()) process.destroyForcibly();
-            }, profile ? this::timedReader : Ferron::jsonLines);
+            }, profile ? this::timedReader : PdiJson::open);
             if (profile) {
                 long total = System.nanoTime() - start;
                 logBasic("Ferron profile rows=" + delivered + " totalMs=" + total / 1000000

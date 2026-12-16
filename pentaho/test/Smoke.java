@@ -47,7 +47,7 @@ public class Smoke {
         String valid = "1,2024-02-29,29/02/2024,02/29/2024,2024-02-29 13:14:15,2024-02-29T13:14:15,original";
         Files.write(csv, Arrays.asList("id,d0,d1,d2,d3,d4,d5", valid, "2,,,,,,text",
                 "3,2025-02-29,,,,,bad", "4,,02/29/2024,,,,bad", "5,,,,2024-01-01 24:00:00,,bad",
-                "6,2024-02-29abc,,,,,bad"), UTF_8);
+                "6,2024-02-29abc,,,,,bad", "7" + valid.substring(1)), UTF_8);
         String template = new String(Files.readAllBytes(Paths.get("pentaho/example/FerronDemo.ktr")), UTF_8);
         Path file = dir.resolve("dates.ktr");
         Files.write(file, template.replace("customers.csv", "dates.csv")
@@ -72,9 +72,11 @@ public class Smoke {
         if (trans.findRunThread("Ferron CSV Input").getLinesRejected() != 4 ||
                 (trans.getErrors() != 0) != strict) throw new AssertionError("Date rejection policy");
         if (strict) return;
-        if (rows.size() != 2 || !"original".equals(rows.get(0)[6])) throw new AssertionError("Legacy string");
+        if (rows.size() != 3 || !"original".equals(rows.get(0)[6])) throw new AssertionError("Legacy string");
         for (int i = 1; i <= 5; i++) {
             Object value = rows.get(0)[i];
+            if (value == rows.get(2)[i] || !Objects.equals(value, rows.get(2)[i]))
+                throw new AssertionError("Repeated dates must be equal but independent");
             String expected = i <= 3 ? "2024-02-29 00:00:00" : "2024-02-29 13:14:15";
             if (!(value instanceof Date) || !expected.equals(new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss")
                     .format(value)) || rows.get(1)[i] != null) throw new AssertionError("Column " + i);

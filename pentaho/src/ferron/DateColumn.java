@@ -13,6 +13,10 @@ final class DateColumn {
             "yyyy-MM-dd", "dd/MM/yyyy", "MM/dd/yyyy",
             "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd'T'HH:mm:ss");
 
+    // One bounded cache per step column. Never share a mutable Date between rows.
+    private static final int SLOTS = 2048;
+    private String[] keys;
+    private long[] millis;
     private final DateTimeFormatter parser;
     private final ZoneId zone = ZoneId.systemDefault();
     private final boolean withTime;
@@ -41,18 +45,33 @@ final class DateColumn {
     }
 
     Date parse(JsonElement value) {
-        if (value == null || value.isJsonNull() || value.getAsString().isEmpty()) {
+        String text = value == null || value.isJsonNull() ? null : value.getAsString();
+        if (text == null || text.isEmpty()) {
             if (nullable) return null;
             throw new DateTimeException("Missing date");
         }
-        String text = value.getAsString();
+        if (keys == null) {
+            keys = new String[SLOTS];
+            millis = new long[SLOTS];
+        }
+        int hash = text.hashCode();
+        int slot = (hash ^ (hash >>> 16)) & (SLOTS - 1);
+        if (!text.equals(keys[slot])) {
+            // Update the key only after strict parsing succeeds.
+            millis[slot] = parseMillis(text);
+            keys[slot] = text;
+        }
+        return new Date(millis[slot]);
+    }
+
+    private long parseMillis(String text) {
         if (!withTime) {
-            return Date.from(LocalDate.parse(text, parser).atStartOfDay(zone).toInstant());
+            return LocalDate.parse(text, parser).atStartOfDay(zone).toInstant().toEpochMilli();
         }
         LocalDateTime local = LocalDateTime.parse(text, parser);
         // A daylight-saving gap must not silently change the supplied time.
         ZonedDateTime zoned = local.atZone(zone);
         if (!zoned.toLocalDateTime().equals(local)) throw new DateTimeException("Invalid local time");
-        return Date.from(zoned.toInstant());
+        return zoned.toInstant().toEpochMilli();
     }
 }
