@@ -1,0 +1,83 @@
+param(
+    [Parameter(Mandatory)] [string]$Csv,
+    [Parameter(Mandatory)] [string]$Config,
+    [int[]]$Sizes = @(100,500,1000,5000,10000,50000),
+    [ValidateRange(1,100)] [int]$Rounds = 1,
+    [string]$PluginDir = 'target\pentaho\plugins\ferron-input',
+    [int]$Rows = 2000000,
+    [int]$VerifySize = 0,
+    [string]$PdiHome = 'C:\data-integration',
+    [string]$JdkHome = $env:JAVA_HOME
+)
+$ErrorActionPreference = 'Stop'
+$Csv = (Resolve-Path -LiteralPath $Csv).Path
+$options = Get-Content -Raw -Encoding UTF8 -LiteralPath $Config | ConvertFrom-Json
+if (!$options.csvOptions) { $options | Add-Member csvOptions ([pscustomobject]@{}) -Force }
+$PluginDir = (Resolve-Path -LiteralPath $PluginDir).Path
+if ((Split-Path $PluginDir -Leaf) -ne 'ferron-input' -or !(Test-Path "$PluginDir\ferron-worker.exe")) {
+    throw 'Expected a built ferron-input plugin directory'
+}
+Push-Location "$PSScriptRoot\..\.."
+try {
+    $dir = "$pwd\target\chunks-$([guid]::NewGuid())"
+    $plugins = "$dir\plugins"
+    New-Item -ItemType Directory -Path $plugins | Out-Null
+    Copy-Item -LiteralPath $PluginDir -Destination $plugins -Recurse
+    $worker = "$plugins\ferron-input\ferron-worker.exe"
+    $libs = "$PdiHome\lib\*;$PdiHome\libswt\win64\*"
+    & "$JdkHome\bin\javac.exe" -encoding UTF-8 -cp $libs -d $dir "$PSScriptRoot\TransportBench.java"
+    if ($LASTEXITCODE) {throw 'Benchmark compilation failed'}
+    Write-Output "Logs: $dir"
+    $runs = @()
+    for ($r=1; $r -le $Rounds; $r++) {
+        $order = $Sizes.Clone()
+        if ($r % 2 -eq 0) { [array]::Reverse($order) }
+        foreach ($size in $order) { $runs += [pscustomobject]@{size=$size; round=$r; task='time'} }
+    }
+    if ($VerifySize) { $runs += [pscustomobject]@{size=$VerifySize; round=0; task='verify'} }
+    foreach ($run in $runs) {
+        $size = $run.size
+        $options | Add-Member chunkSize $size -Force
+        $options.csvOptions | Add-Member chunkSize $size -Force
+        $file = "$dir\$size.json"
+        [IO.File]::WriteAllText($file, ($options | ConvertTo-Json -Depth 100 -Compress))
+        $log = "$dir\$($run.round)-$size.log"
+        $arguments = @('-Xmx2g', '-Dbench.transport=json', "-DKETTLE_HOME=$dir",
+            "-DKETTLE_PLUGIN_BASE_FOLDERS=$plugins", '-cp', "$dir;$libs", 'TransportBench',
+            $dir, $Csv, $file, $Rows, $run.task) | ForEach-Object { '"' + $_ + '"' }
+        $java = Start-Process -FilePath "$JdkHome\bin\java.exe" -WindowStyle Hidden -PassThru -ArgumentList $arguments -RedirectStandardOutput $log -RedirectStandardError "$log.err"
+        $handle = $java.Handle # Keep the process handle open for ExitCode on Windows PowerShell.
+        $rust = $null
+        $jPeak = $wPeak = 0L
+        while (!$java.WaitForExit(200)) {
+            $java.Refresh()
+            if (!$java.HasExited) { $jPeak = [Math]::Max($jPeak, $java.PeakWorkingSet64) }
+            if (!$rust) {
+                $rust = Get-Process -Name ferron-worker -ErrorAction SilentlyContinue |
+                    Where-Object { $_.Path -eq $worker } | Select-Object -First 1
+            }
+            if ($rust) {
+                $rust.Refresh()
+                if (!$rust.HasExited) { $wPeak = [Math]::Max($wPeak, $rust.PeakWorkingSet64) }
+            }
+        }
+        $java.WaitForExit()
+        $output = Get-Content $log -Raw
+        if (($null -ne $java.ExitCode -and $java.ExitCode -ne 0) -or $output -notmatch 'RESULT json (?:time|verify) (\S+)') {
+            Get-Content "$log.err" -Tail 10
+            throw "Failed run $log"
+        }
+        $value = $Matches[1]
+        if ($output -notmatch 'Ferron COMPLETED (\{[^\r\n]+\})') { throw "Missing metrics in $log" }
+        $metrics = $Matches[1] | ConvertFrom-Json
+        if ($metrics.totalRead -ne $Rows -or $metrics.rejectedCount -ne 0 -or
+            $metrics.chunksSucceeded -ne $metrics.chunksProcessed) {throw "Check counts in $log"}
+        if (!$wPeak -or !$jPeak) { Write-Warning "Peak unavailable for a short-lived process in $log" }
+        $record = [pscustomobject]@{round=$run.round;size=$size;chunks=$metrics.chunksProcessed;
+            task=$run.task;result=$value;javaMiB=[math]::Round($jPeak/1MB,1);rustMiB=[math]::Round($wPeak/1MB,1)}
+        $record | Export-Csv "$dir\results.csv" -NoTypeInformation -Append
+        $record | ConvertTo-Json -Compress
+        $java.Dispose()
+        if ($rust) { $rust.Dispose() }
+    }
+} finally { Pop-Location }

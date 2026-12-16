@@ -222,3 +222,18 @@ Extrae `target/pentaho/ferron-input.zip` dentro de `plugins` de PDI conservando 
 ## Rendimiento
 
 Consulta las [mediciones y los pasos para activar el perfil de tiempos](PERFORMANCE.md) del plugin y del motor Rust.
+
+### Tamaño de lote
+
+Para probar el ajuste más rápido de la fase 6 en el archivo de clientes, cambia
+el campo superior `"chunkSize": 500` en el JSON del paso. Conserva el esquema,
+las reglas y las demás opciones. El lector usa el menor de `chunkSize` y
+`csvOptions.chunkSize`. Ambos valen 1,000 por defecto. Si quieres probar
+5,000, asigna 5,000 a los dos campos. El límite de bytes, las acciones y los
+rechazos también pueden reducir el número de filas por lote.
+
+El cambio altera los límites de los lotes y los valores de `_ferron_chunk_id`
+y `_ferron_sequence`. No modifica el tamaño de commit de Table output.
+La [comparación de la fase 6](PERFORMANCE.md#phase-6--batch-size-and-rust-ownership)
+usó Dummy como destino. Mide tu flujo completo antes de cambiar una carga
+a PostgreSQL.

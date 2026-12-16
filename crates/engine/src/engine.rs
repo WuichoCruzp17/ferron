@@ -546,18 +546,19 @@ impl BatchEngine {
         }
 
         for (action, items) in groups {
-            for group in items.chunks(self.config.chunk_size) {
-                let sequence = self.next_chunk_sequence;
-                self.next_chunk_sequence += 1;
-                self.pending.push_back(PendingChunk {
-                    chunk: ClassifiedBatchChunk {
-                        chunk_id: format!("chunk-{sequence}"),
-                        sequence,
-                        action,
-                        items: group.to_vec(),
-                    },
-                });
-            }
+            // csv_reader_options caps the source block at chunk_size. Grouping by
+            // action can only shrink it, so transfer ownership of the entire vector.
+            debug_assert!(items.len() <= self.config.chunk_size);
+            let sequence = self.next_chunk_sequence;
+            self.next_chunk_sequence += 1;
+            self.pending.push_back(PendingChunk {
+                chunk: ClassifiedBatchChunk {
+                    chunk_id: format!("chunk-{sequence}"),
+                    sequence,
+                    action,
+                    items,
+                },
+            });
         }
     }
 
@@ -979,6 +980,45 @@ mod tests {
             81
         );
         assert_eq!(report.items[80].source_line, 2);
+    }
+
+    #[test]
+    fn smaller_of_csv_and_dispatch_limits_bounds_each_action_group() {
+        for (read, dispatch) in [(2, 5), (5, 2)] {
+            let mut config: Value = serde_json::from_str(config_json()).unwrap();
+            config["chunkSize"] = serde_json::json!(dispatch);
+            config["csvOptions"] = serde_json::json!({"chunkSize":read});
+            let (_dir, mut engine) = open_engine(
+                "id,name,operation\n1,A,API\n2,B,API\n3,C,API\n4,D,API\n5,E,API\n",
+                &config.to_string(),
+            );
+            for (sequence, expected) in [(1, vec![1, 2]), (2, vec![3, 4]), (3, vec![5])] {
+                let BatchNextWork::Work { work } = engine.next_work().unwrap() else {
+                    panic!("expected batch");
+                };
+                assert_eq!(work.sequence, sequence);
+                let ids: Vec<_> = work
+                    .items
+                    .iter()
+                    .map(|i| i.payload["id"].as_i64().unwrap())
+                    .collect();
+                assert_eq!(ids, expected);
+                engine
+                    .complete_work(BatchWorkCompletion {
+                        chunk_id: work.chunk_id,
+                        started: true,
+                        succeeded: true,
+                        affected_rows: None,
+                        result_count: Some(work.items.len() as u64),
+                        error: None,
+                    })
+                    .unwrap();
+            }
+            assert!(matches!(
+                engine.next_work().unwrap(),
+                BatchNextWork::Complete
+            ));
+        }
     }
 
     #[test]

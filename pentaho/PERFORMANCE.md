@@ -193,3 +193,80 @@ The cache-only run spent less time preparing rows but took longer overall.
 Receive and decode includes waiting for Rust. These observations cannot
 isolate parser CPU time. The full comparison above uses both changes.
 The phase 4 JSON measurements describe the previous decoder.
+
+## Phase 6 — Batch size and Rust ownership
+
+The CSV reader caps each source block at the smaller of `chunkSize` and
+`csvOptions.chunkSize`. Grouping a block by action can only reduce the number
+of rows in each group. The engine now moves each group directly into its
+dispatch queue. The previous version cloned the complete payload of every
+group. The worker protocol and default settings are unchanged.
+
+### Batch-size sweep
+
+PDI 8.3, Java 8u202, 2 GiB maximum Java heap, positional JSON, one step copy,
+2,000,000 customers, 12 fields, one date conversion, API action, no custom
+rules, and Dummy output. Both size limits were set to the displayed value.
+Each run started a fresh JVM. All six runs delivered the expected row count
+and had zero rejects. Timing excludes JVM startup, hashing and database writes.
+
+| Rows per batch | Actual batches | Seconds | Rows/s | JVM peak MiB | Rust peak MiB |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 100 | 20,000 | 21.777 | 91,840 | 189.8 | 4.4 |
+| 500 | 4,000 | 19.910 | 100,452 | 466.0 | 5.9 |
+| 1,000 | 2,000 | 23.025 | 86,862 | 197.1 | 8.5 |
+| 5,000 | 400 | 26.749 | 74,769 | 206.3 | 24.1 |
+| 10,000 | 200 | 23.879 | 83,756 | 291.9 | 42.3 |
+| 50,000 | 40 | 27.737 | 72,106 | 779.9 | 187.2 |
+
+The sweep shows one execution per size. The script polls the Windows peak
+working set of each process every 200 ms. This includes runtime and native
+memory. The two peaks can occur at different times and are reported separately.
+Heap resizing and garbage collection can change the JVM high-water mark
+between runs. A short-lived process may exit before a sample is available.
+
+### Follow-up runs
+
+The first three sizes were measured twice more in opposite orders. The
+reference is the previous plugin (555d282) using the same file and default
+1,000-row batches. The reference runs and the sweep were taken at different
+times on the same host. The throughput column uses the median elapsed time.
+
+| Build | Batch size | Run 1 (s) | Run 2 (s) | Run 3 (s) | Median (s) | Rows/s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Previous | 1,000 | 32.389 | 32.475 | 32.517 | 32.475 | 61,586 |
+| Phase 6 | 100 | 21.777 | 23.704 | 21.780 | 21.780 | 91,827 |
+| Phase 6 | 500 | 19.910 | 22.011 | 19.942 | 19.942 | 100,291 |
+| Phase 6 | 1,000 | 23.025 | 23.321 | 22.402 | 23.025 | 86,862 |
+
+At 1,000 rows, removing the group copy reduced median elapsed time by
+29.10%. Changing the phase 6 batch size from 1,000 to 500 reduced it by
+another 13.39% relative to the new 1,000-row time. At 500 rows the JVM peaks
+were 466.0, 196.9 and 190.1 MiB. Rust peaks were 5.9, 6.1 and 5.7 MiB.
+The 500-row verification pass matched the phase 5 SHA-256 digest for the
+12 customer fields. The 1,000-row default remains unchanged. For similar
+input-only jobs, try 500 before increasing the size.
+
+### Reproduce on Windows
+
+From the repository root, build the plugin with Java 8 and use the same
+customer fixture and formatted-date JSON as in phase 4. The script copies
+the plugin into a unique folder under `target`, generates temporary JSON
+and a Ferron-to-Dummy transformation, and writes logs and `results.csv`
+there. The `result` column holds milliseconds for timing runs and Base64
+SHA-256 for the separate customer verification pass. Compare digests using
+the same JVM time zone. The verification step expects the twelve typed,
+non-null customer fields described in phase 4.
+
+```powershell
+.\pentaho\build.ps1 -Test
+.\scripts\pdi\chunks.ps1 -Csv docs\customers.csv -Config docs\customers-date.json
+.\scripts\pdi\chunks.ps1 -Csv docs\customers.csv -Config docs\customers-date.json -Sizes 500,100,1000 -Rounds 2 -VerifySize 500
+```
+
+For other datasets, provide the expected row count with `-Rows` and omit
+`-VerifySize`. Use a single action and zero rejects for comparable batch
+counts. The CSV byte limit, action groups and validation failures can produce
+smaller batches. A different batch size also changes chunk IDs, sequence
+boundaries and acknowledgement frequency. Measure again with the real
+downstream steps before changing a production load.
