@@ -7,11 +7,16 @@ fn config() -> Value {
 }
 
 fn exchange(messages: &[Value], success: bool) -> Vec<Value> {
+    exchange_with_args(messages, success, &[])
+}
+
+fn exchange_with_args(messages: &[Value], success: bool, args: &[&str]) -> Vec<Value> {
     let mut child = Command::new(env!("CARGO_BIN_EXE_ferron-worker"))
         .arg(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../tests/contract/input.csv"
         ))
+        .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -62,4 +67,41 @@ fn lost_or_mismatched_confirmation_cannot_produce_a_report() {
         assert!(messages[0]["work"].is_object());
         assert!(messages[1]["error"].is_string());
     }
+}
+
+#[test]
+fn positional_header_once_and_ordered_payloads() {
+    let mut request = config();
+    request["chunkSize"] = json!(1);
+    request["schema"]["columns"]
+        .as_array_mut()
+        .unwrap()
+        .reverse();
+    let reply = |id| json!({"chunkId":id,"started":true,"succeeded":true,"affectedRows":1});
+    let messages = exchange_with_args(
+        &[request, reply("chunk-1"), reply("chunk-2")],
+        true,
+        &["--positional-v1"],
+    );
+    assert_eq!(messages.len(), 4);
+    assert_eq!(
+        messages[0],
+        json!({"positionalV1":[["note","string"],["name","string"],["id","integer"]]})
+    );
+    let row = &messages[1]["work"]["rows"][0];
+    assert_eq!(row[3], json!({"id":1}));
+    assert_eq!(row[5], json!(["", "José", 1]));
+    assert_eq!(row[6], json!([]));
+    assert_eq!(
+        messages[2]["work"]["rows"][0][5],
+        json!(["東京", "Lin, Ana", 2])
+    );
+    assert_eq!(messages[3]["report"]["metrics"]["rejectedCount"], 1);
+}
+
+#[test]
+fn unknown_format_does_not_dispatch() {
+    let messages = exchange_with_args(&[], false, &["--positional-v2"]);
+    assert_eq!(messages.len(), 1);
+    assert!(messages[0]["error"].is_string());
 }

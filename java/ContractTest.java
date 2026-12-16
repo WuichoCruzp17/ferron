@@ -18,6 +18,14 @@ public class ContractTest {
 
     public static void main(String[] args) throws Exception {
         Path worker = Paths.get(args[0]);
+        for (Ferron.Format format : Ferron.Format.values()) {
+            verifyCases(worker, format);
+        }
+        verifyEquivalence(worker);
+        System.out.println("Shared Java contract passed in both formats");
+    }
+
+    private static void verifyCases(Path worker, Ferron.Format format) throws Exception {
         JsonObject config = read("config.json");
         JsonObject expected = read("expected.json");
         for (String mode : new String[]{"metrics", "full"}) {
@@ -30,7 +38,7 @@ public class ContractTest {
                 JsonArray payloads = new JsonArray();
                 JsonObject report;
                 try {
-                    report = Ferron.executeBatch(worker, csv, config, chunk -> {
+                    report = Ferron.executeBatch(worker, csv, config, format, chunk -> {
                         check(expected.get("action").getAsString().equals(chunk.action()), chunk.action());
                         check(chunk.sequence() == 1, chunk.sequence());
                         for (JsonElement item : chunk.items()) {
@@ -55,6 +63,44 @@ public class ContractTest {
                 check(count == scenario.get("itemCount").getAsInt(), report);
             }
         }
-        System.out.println("Shared Java contract passed");
+    }
+
+    private static void verifyEquivalence(Path worker) throws Exception {
+        JsonObject config = read("config.json");
+        config.addProperty("chunkSize", 1);
+        config.addProperty("reportMode", "full");
+        JsonArray columns = config.getAsJsonObject("schema").getAsJsonArray("columns");
+        JsonObject extra = columns.get(2).getAsJsonObject().deepCopy();
+        extra.addProperty("propertyName", "extra");
+        extra.addProperty("dataType", "json");
+        columns.add(extra);
+        // Schema order differs from CSV order. The nullable note column is absent.
+        columns.add(columns.remove(0));
+        config.getAsJsonArray("rules").add(JsonParser.parseString(
+            "{\"id\":\"match\",\"action\":\"UPDATE\",\"condition\":{\"operator\":\"equals\",\"field\":\"name\",\"value\":\"A\"}}"));
+        Path csv = Files.createTempFile("ferron-equivalence", ".csv");
+        try {
+            Files.write(csv, "id,name,extra\n1,A,null\n2,B,\"[1,2]\"\n".getBytes(UTF_8));
+            JsonArray original = new JsonArray();
+            JsonArray decoded = new JsonArray();
+            JsonObject a = Ferron.executeBatch(worker, csv, config, chunk -> {
+                original.addAll(chunk.items());
+                return chunk.items().size();
+            });
+            JsonObject b = Ferron.executeBatch(worker, csv, config, Ferron.Format.POSITIONAL_V1, chunk -> {
+                decoded.addAll(chunk.items());
+                return chunk.items().size();
+            });
+            a.remove("durationMs");
+            b.remove("durationMs");
+            check(a.equals(b), b);
+            check(original.size() == 2 && original.equals(decoded), decoded);
+            JsonObject first = decoded.get(0).getAsJsonObject();
+            check("match".equals(first.get("ruleId").getAsString()), first);
+            JsonObject payload = first.getAsJsonObject("payload");
+            check(!payload.has("note") && payload.get("extra").isJsonNull(), payload);
+        } finally {
+            Files.deleteIfExists(csv);
+        }
     }
 }

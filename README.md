@@ -71,7 +71,7 @@ The `full` mode retains individual outcomes. The `metrics` mode keeps all counte
 ## Java 8+
 
 Build the local worker with `cargo build --locked -p ferron-engine --bin ferron-worker`.
-Run `mvn -f java/pom.xml install` and add `io.ferron:ferron-batch:0.1.0` to your Maven project.
+Run `mvn -f java/pom.xml clean install` and add `io.ferron:ferron-batch:0.1.0` to your Maven project.
 Pass the executable path (on Windows, `target/debug/ferron-worker.exe`) separately from the CSV.
 Each call starts one Rust process and exchanges UTF-8 JSON lines over standard streams.
 Rust reads the CSV directly. For each batch, Java decodes the worker's JSON into a Ferron.Chunk.
@@ -106,13 +106,53 @@ actions or the number of results for `API`. Keep any API response bodies in your
 Inspect the report's `status` and `errors` for dispatcher failures. Configuration and source
 opening errors throw `IOException`. Java has no cooperative cancellation yet.
 
+### Optional positional JSON
+
+The default Java call keeps object-based JSON Lines. With a matching worker, you can reduce
+the bytes sent to Java by choosing positional rows. The dispatcher still receives the same
+objects, including source positions and identifiers. Using the variables from the example above:
+
+```java
+JsonObject compactReport = Ferron.executeBatch(
+    Paths.get(args[0]), Paths.get("customers.csv"), options,
+    Ferron.Format.POSITIONAL_V1, chunk -> chunk.items().size());
+```
+
+Use this call in place of the original one to avoid processing a file twice.
+See the [format specification](docs/protocol.md) and [measurements](docs/positional.md).
+The TypeScript API and its Node-API transport are unchanged.
+
+### JSON transport benchmarks
+
+With 1,000 rows per batch, positional JSON reduced the bytes sent by the Rust worker
+by **43.64% for short rows** and **30.01% for long rows**. Short and long rows contained
+8 and 128 ASCII bytes in the `note` field, respectively.
+
+| Metric | JSON objects (default) | Positional JSON |
+| --- | ---: | ---: |
+| Data sent for 100,000 short rows | 26.58 MB | 14.98 MB |
+| Data sent for 100,000 long rows | 38.65 MB | 27.05 MB |
+| JVM CPU time for 10 million short rows | 30.02 s | 25.55 s |
+| Estimated peak JVM heap for 10 million short rows | 102.5 MiB | 78.4 MiB |
+
+End-to-end processing time varied. For 10 million short rows, it rose from 69.91 s to
+71.60 s. For 10 million long rows, it fell from 86.94 s to 83.69 s. JSON objects remain
+the default.
+
+Each scenario ran once on Windows x64 with JDK 21 and a dispatcher that counted rows
+without writing to a database. Transfer sizes include schema and batch messages.
+CPU and heap figures cover the JVM alone. The heap estimate sums memory pool peaks,
+which can occur at different times.
+
+See the [benchmark methodology](docs/positional.md) and the raw results for
+[JSON objects](docs/baseline.csv) and [positional JSON](docs/positional.csv).
+
 ## Roadmap
 
 Ferron aims to support new languages and tools through independent adapters.
 The [worker protocol](docs/protocol.md), [shared test cases](tests/contract/expected.json) and
 [JSON Lines baseline](docs/baseline.md) describe the current implementation.
-Next we will evaluate positional JSON rows and,
-if serialization remains a bottleneck, MessagePack. A third client will test whether the
+MessagePack is a candidate if profiling identifies serialization as a bottleneck. A third client will test whether the
 protocol is sufficient to build an integration independently. Native adapters remain optional
 and depend on benchmark results.
 

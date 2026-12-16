@@ -1,6 +1,6 @@
 # Contrato de ejecución de Ferron
 
-Esta guía describe la configuración versión 1 y el intercambio actual de `ferron-worker` en la revisión `25384ef`. El número identifica la configuración. El transporte aún no negocia versiones. Un cliente nuevo debe probarse con el ejecutable que distribuya.
+Esta guía describe la configuración versión 1 y los formatos de `ferron-worker` para objetos y filas posicionales. El número identifica la configuración. El transporte aún no negocia versiones. Un cliente nuevo debe probarse con el ejecutable que distribuya.
 
 El motor recibe un origen CSV y una configuración. Clasifica las filas, agrupa por acción, delega los efectos externos al cliente y reúne las confirmaciones en un reporte. Cada aplicación controla sus conexiones y transacciones. TypeScript implementa este ciclo mediante Node-API y conserva sus propios tipos y concurrencia. Los mensajes siguientes corresponden al proceso local.
 
@@ -10,6 +10,35 @@ El motor recibe un origen CSV y una configuración. Clasifica las filas, agrupa 
 2. Escribir por stdin un objeto JSON compacto por línea, en UTF-8 sin BOM, terminado en LF. Vaciar el búfer tras cada envío. El primer mensaje es la configuración. Leer stdout con la misma delimitación. Reservar stderr para diagnósticos. Los saltos de línea dentro de una cadena JSON deben ir escapados.
 3. Interpretar cada respuesta por su propiedad superior. Para `work`, procesar el lote y enviar una confirmación con el mismo `chunkId`. Esperar la siguiente respuesta. El ejecutable espera una confirmación por lote y trabaja en serie.
 4. Ante `report`, conservar el reporte y verificar salida 0. Ante `error`, conservar el mensaje y esperar una salida fallida. Si falta un mensaje terminal, hay JSON inválido o la salida es inesperada, considerar incompleta la sesión. Cerrar los canales y liberar el proceso en todos los casos.
+
+## Formato opcional de filas posicionales
+
+La invocación sin opciones conserva los objetos de la primera versión. Para recibir filas posicionales, iniciar `ferron-worker <ruta-del-csv> --positional-v1`. La selección se hace al crear el proceso. La configuración sigue siendo versión 1. El cliente Java permite elegir `Ferron.Format.POSITIONAL_V1` en la sobrecarga de `executeBatch`. La firma original usa `Ferron.Format.OBJECTS`.
+
+Tras abrir el origen, el proceso emite una cabecera por sesión, incluso si no hay lotes. Cada entrada es un par de nombre de propiedad y tipo en el orden de `schema.columns`. Validar la cabecera contra la configuración antes de despachar. Si el proceso devuelve un error inicial o un ejecutable anterior omite la cabecera, terminar la sesión sin ejecutar la acción. La cabecera no requiere respuesta.
+
+Ejemplo con [config.json](../tests/contract/config.json), [input.csv](../tests/contract/input.csv), finales LF y `chunkSize` ajustado a 1:
+
+```json
+{"positionalV1":[["id","integer"],["name","string"],["note","string"]]}
+{"work":{"chunkId":"chunk-1","sequence":1,"action":"INSERT","rows":[[1,2,{"recordNumber":"1","lineStart":"2","lineEnd":"2","byteOffset":"13"},{"id":1},null,[1,"José",""],[]]]}}
+```
+
+Cada entrada de `work.rows` contiene siete posiciones. La acción es común al lote.
+
+| Índice | Contenido |
+| ---: | --- |
+| 0 | `recordIndex` |
+| 1 | `sourceLine` |
+| 2 | `sourcePosition` con sus cuatro cadenas decimales |
+| 3 | `recordIdentifier` o `null` |
+| 4 | `ruleId` o `null` |
+| 5 | Valores de `payload`, uno por columna de la cabecera |
+| 6 | Índices de columnas ausentes, desde cero, en orden creciente y sin duplicados |
+
+Una propiedad ausente ocupa un espacio `null` en los valores y su índice figura en la última lista. Un nulo explícito de una columna JSON conserva `null` y su índice queda fuera de la lista. Con columnas `id`, `note` y `extra`, los valores `[1,null,null]` y ausencias `[1]` reconstruyen `{"id":1,"extra":null}`. Una cadena vacía conserva `""`.
+
+Los mensajes de confirmación, error y reporte son idénticos en ambos formatos. Para repetir la comparación consultar las [mediciones de la fase 2](positional.md).
 
 ## Configuración
 

@@ -39,9 +39,9 @@ Medir JSON Lines con 100 mil, 1 millón y 10 millones de filas, variando el anch
 
 ## Fase 2. Evaluar filas posicionales en JSON
 
-Probar una modalidad opcional que envíe los nombres y tipos de columna una vez por esquema. Por ejemplo, para las columnas `id` y `name`, el cuerpo de datos de un lote podría ser `[[1, "Luis"], [2, "Carlos"]]`.
+El proceso local admite [filas posicionales](protocol.md) de forma opcional. Los nombres y tipos se envían una vez por sesión. Los objetos siguen siendo el formato predeterminado. Las [mediciones en Windows x64](positional.md) muestran un ahorro de bytes y resultados de velocidad variables.
 
-Definir el orden de columnas y distinguir valores ausentes de valores nulos. Conservar identificadores, acción, regla y posición de origen para los diagnósticos. El cliente que usa objetos debe seguir recibiéndolos. Mantener el formato actual de manera predeterminada.
+El orden sigue el esquema. Los índices de ausencia distinguen propiedades omitidas de nulos explícitos. Las pruebas comparan identificadores, acción, regla, posición de origen y reporte entre formatos. TypeScript conserva la ruta directa de Node-API.
 
 **Criterio de cierre.** Reconstruir los mismos registros y reportes de la fase 1 y medir el ahorro de bytes, CPU y memoria. Si la mejora es insignificante, conservar el formato actual.
 

@@ -14,6 +14,7 @@ public class JsonlBenchmark {
     }
 
     public static void main(String[] args) throws Exception {
+        Ferron.Format format = args.length > 1 ? Ferron.Format.valueOf(args[1]) : Ferron.Format.OBJECTS;
         Path worker = Paths.get(args[0]);
         JsonObject config = JsonParser.parseString(new String(
             Files.readAllBytes(Paths.get("tests/contract/config.json")), UTF_8)).getAsJsonObject();
@@ -40,7 +41,7 @@ public class JsonlBenchmark {
                         long gc = gcMillis();
                         long cpu = os.getProcessCpuTime();
                         long start = System.nanoTime();
-                        JsonObject report = Ferron.executeBatch(worker, csv, config, chunk -> chunk.items().size());
+                        JsonObject report = Ferron.executeBatch(worker, csv, config, format, chunk -> chunk.items().size());
                         double seconds = (System.nanoTime() - start) / 1e9;
                         double cpuSeconds = (os.getProcessCpuTime() - cpu) / 1e9;
                         long elapsedGc = gcMillis() - gc;

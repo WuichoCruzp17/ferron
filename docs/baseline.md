@@ -37,7 +37,7 @@ pnpm install --frozen-lockfile
 pnpm build
 pnpm typecheck
 pnpm test
-mvn -f java/pom.xml package dependency:copy-dependencies
+mvn -f java/pom.xml clean package dependency:copy-dependencies
 New-Item -ItemType Directory -Force target/phase1 | Out-Null
 $worker = 'target/release/ferron-worker.exe'
 $cp = 'target/phase1;java/target/classes;java/target/dependency/*'
