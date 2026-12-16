@@ -80,26 +80,27 @@ public final class Ferron {
 
     static JsonObject run(Path worker, Path csv, JsonObject options, String positionalFlag,
                           Dispatcher dispatcher, Decoder decoder) throws IOException, InterruptedException {
-        return run(worker, csv, options, positionalFlag, dispatcher, decoder, process -> {}, false);
+        return run(worker, csv, options, positionalFlag, dispatcher, decoder, process -> {}, false, false);
     }
 
     // Package-private hook for the PDI step to stop a worker blocked reading the CSV.
     static JsonObject executeTrackedRows(Path worker, Path csv, JsonObject options, Dispatcher dispatcher,
-                                     java.util.function.Consumer<Process> started, Decoder decoder, boolean prefetch)
+                                     java.util.function.Consumer<Process> started, Decoder decoder, boolean prefetch, boolean profile)
             throws IOException, InterruptedException {
         String flag = prefetch ? "--positional-v1-prefetch" : "--positional-v1";
-        return run(worker, csv, options, flag, dispatcher, decoder, started, true);
+        return run(worker, csv, options, flag, dispatcher, decoder, started, true, profile);
     }
 
     static JsonObject run(Path worker, Path csv, JsonObject options, String positionalFlag,
                                   Dispatcher dispatcher, Decoder decoder, java.util.function.Consumer<Process> started,
-                                  boolean directRows)
+                                  boolean directRows, boolean profile)
             throws IOException, InterruptedException {
         java.util.Objects.requireNonNull(dispatcher);
         JsonObject config = configuration(options);
 
         ProcessBuilder builder = new ProcessBuilder(worker.toAbsolutePath().toString(), csv.toString());
         if (positionalFlag != null) builder.command().add(positionalFlag);
+        if (profile) builder.command().add("--profile");
         Process process = builder.redirectError(ProcessBuilder.Redirect.INHERIT).start();
         try (java.io.InputStream stream = process.getInputStream();
              BufferedWriter output = new BufferedWriter(new OutputStreamWriter(process.getOutputStream(), UTF_8))) {

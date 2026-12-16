@@ -3,8 +3,12 @@ use ferron_engine::{BatchConfig, BatchEngine, BatchNextWork};
 use positional::positional;
 use serde::Serialize;
 use std::io::{self, BufRead};
+use std::time::{Duration, Instant};
 
 pub trait Sender {
+    fn io_stats(&self) -> Option<(Duration, u64)> {
+        None
+    }
     fn send(&mut self, key: &str, value: impl Serialize) -> io::Result<()>;
 }
 
@@ -16,7 +20,12 @@ pub fn run(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut lines = io::stdin().lock().lines();
     let config = lines.next().ok_or("Missing configuration")??;
-    let mut engine = BatchEngine::open_with_prefetch(path, &config, Default::default(), prefetch)?;
+    let enabled = out.io_stats().is_some();
+    let mut engine =
+        BatchEngine::open_with_profiling(path, &config, Default::default(), prefetch, enabled)?;
+    let mut send = Duration::ZERO;
+    let mut wait = Duration::ZERO;
+    let mut complete = Duration::ZERO;
     let columns = if use_rows {
         let columns = serde_json::from_str::<BatchConfig>(&config)?.schema.columns;
         let fields: Vec<_> = columns
@@ -28,18 +37,68 @@ pub fn run(
     } else {
         None
     };
+    let initial = out.io_stats();
+    let loop_start = enabled.then(Instant::now);
+    let mut next_work = Duration::ZERO;
+    let mut release = Duration::ZERO;
     loop {
-        match engine.next_work()? {
+        let start = enabled.then(Instant::now);
+        let next = engine.next_work()?;
+        if let Some(t) = start {
+            next_work += t.elapsed();
+        }
+        match next {
             BatchNextWork::Work { work } => {
+                let start = enabled.then(Instant::now);
                 if let Some(columns) = &columns {
                     out.send("work", positional(&work, columns))?;
                 } else {
-                    out.send("work", work)?;
+                    out.send("work", &work)?;
                 }
+                if let Some(t) = start {
+                    send += t.elapsed();
+                }
+                let start = enabled.then(Instant::now);
                 let reply = lines.next().ok_or("Missing completion")??;
+                if let Some(t) = start {
+                    wait += t.elapsed();
+                }
+                let start = enabled.then(Instant::now);
                 engine.complete_work(serde_json::from_str(&reply)?)?;
+                if let Some(t) = start {
+                    complete += t.elapsed();
+                }
+                let start = enabled.then(Instant::now);
+                drop(work);
+                if let Some(t) = start {
+                    release += t.elapsed();
+                }
             }
-            BatchNextWork::Complete => return Ok(out.send("report", engine.report())?),
+            BatchNextWork::Complete => {
+                let elapsed = loop_start.map(|start| start.elapsed());
+                let report = engine.report();
+                if let (
+                    Some(mut profile),
+                    Some((base, header)),
+                    Some((writes, bytes)),
+                    Some(elapsed),
+                ) = (engine.profile_snapshot(), initial, out.io_stats(), elapsed)
+                {
+                    let pipe = writes - base;
+                    profile["workerLoopMs"] = serde_json::json!(elapsed.as_millis());
+                    profile["nextWorkMs"] = serde_json::json!(next_work.as_millis());
+                    profile["releaseMs"] = serde_json::json!(release.as_millis());
+                    profile["workBytes"] = (bytes - header).into();
+                    profile["encodeMs"] = serde_json::json!(send.saturating_sub(pipe).as_millis());
+                    profile["pipeWriteMs"] = serde_json::json!(pipe.as_millis());
+                    profile["ackWaitMs"] = serde_json::json!(wait.as_millis());
+                    profile["ackProcessMs"] = serde_json::json!(complete.as_millis());
+                    let mut result = serde_json::to_value(report)?;
+                    result["rustProfile"] = profile;
+                    return Ok(out.send("report", result)?);
+                }
+                return Ok(out.send("report", report)?);
+            }
             BatchNextWork::Waiting => return Err("Unexpected pending work".into()),
         }
     }

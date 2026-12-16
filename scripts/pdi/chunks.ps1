@@ -8,6 +8,8 @@ param(
     [int]$VerifySize = 0,
     [switch]$Prefetch,
     [switch]$ComparePrefetch,
+    [switch]$Profile,
+    [switch]$CompareProfile,
     [string]$PdiHome = 'C:\data-integration',
     [string]$JdkHome = $env:JAVA_HOME
 )
@@ -31,6 +33,9 @@ try {
     if ($LASTEXITCODE) {throw 'Benchmark compilation failed'}
     Write-Output "Logs: $dir"
     if ($ComparePrefetch -and $Prefetch) {throw 'Choose either Prefetch or ComparePrefetch'}
+    if ($CompareProfile -and ($Profile -or $ComparePrefetch)) {
+        throw 'CompareProfile requires a fixed prefetch mode and no Profile switch'
+    }
     $runs = @()
     for ($r=1; $r -le $Rounds; $r++) {
         $order = $Sizes.Clone()
@@ -40,15 +45,24 @@ try {
             $modes = @($false,$true)
             if ($r % 2 -eq 0) { [array]::Reverse($modes) }
         }
+        $profiles = @($Profile.IsPresent)
+        if ($CompareProfile) {
+            $profiles = @($false,$true)
+            if ($r % 2 -eq 0) { [array]::Reverse($profiles) }
+        }
         foreach ($size in $order) {
             foreach ($mode in $modes) {
-                $runs += [pscustomobject]@{size=$size; round=$r; task='time'; ahead=$mode}
+                foreach ($enabled in $profiles) {
+                    $runs += [pscustomobject]@{size=$size; round=$r; task='time'; ahead=$mode; profile=$enabled}
+                }
             }
         }
     }
     if ($VerifySize) {
         foreach ($mode in $modes) {
-            $runs += [pscustomobject]@{size=$VerifySize; round=0; task='verify'; ahead=$mode}
+            foreach ($enabled in $profiles) {
+                $runs += [pscustomobject]@{size=$VerifySize; round=0; task='verify'; ahead=$mode; profile=$enabled}
+            }
         }
     }
     $digest = $null
@@ -58,8 +72,8 @@ try {
         $options.csvOptions | Add-Member chunkSize $size -Force
         $file = "$dir\$size.json"
         [IO.File]::WriteAllText($file, ($options | ConvertTo-Json -Depth 100 -Compress))
-        $log = "$dir\$($run.round)-$size-$($run.ahead).log"
-        $arguments = @('-Xmx2g', '-Dbench.transport=json', "-DFERRON_PREFETCH=$($run.ahead)", "-DKETTLE_HOME=$dir",
+        $log = "$dir\$($run.round)-$size-$($run.ahead)-$($run.profile).log"
+        $arguments = @('-Xmx2g', '-Dbench.transport=json', "-DFERRON_PREFETCH=$($run.ahead)", "-DFERRON_PROFILE=$($run.profile)", "-DKETTLE_HOME=$dir",
             "-DKETTLE_PLUGIN_BASE_FOLDERS=$plugins", '-cp', "$dir;$libs", 'TransportBench',
             $dir, $Csv, $file, $Rows, $run.task) | ForEach-Object { '"' + $_ + '"' }
         $java = Start-Process -FilePath "$JdkHome\bin\java.exe" -WindowStyle Hidden -PassThru -ArgumentList $arguments -RedirectStandardOutput $log -RedirectStandardError "$log.err"
@@ -85,6 +99,21 @@ try {
             throw "Failed run $log"
         }
         $value = $Matches[1]
+        if ($run.profile) {
+            if ($output -notmatch 'Ferron Rust profile (\{[^\r\n]+\})') {throw "Missing Rust profile in $log"}
+            $stats = $Matches[1] | ConvertFrom-Json
+            if ($output -notmatch 'Ferron profile (rows=[^\r\n]+)') {throw "Missing Java profile in $log"}
+            foreach ($pair in ($Matches[1] -split ' ')) {
+                $key, $number = $pair -split '=',2
+                $stats | Add-Member -NotePropertyName $key -NotePropertyValue $number
+            }
+            $stats | Add-Member round $run.round
+            $stats | Add-Member size $size
+            $stats | Add-Member task $run.task
+            $stats | Export-Csv "$dir\profiles.csv" -NoTypeInformation -Append
+        } elseif ($output.Contains('Ferron Rust profile ') -or $output.Contains('Ferron profile rows=')) {
+            throw "Unexpected profiling output in $log"
+        }
         if ($run.task -eq 'verify') {
             if ($digest -and $digest -ne $value) { throw 'Prefetch digest mismatch' }
             $digest = $value
@@ -94,7 +123,7 @@ try {
         if ($metrics.totalRead -ne $Rows -or $metrics.rejectedCount -ne 0 -or
             $metrics.chunksSucceeded -ne $metrics.chunksProcessed) {throw "Check counts in $log"}
         if (!$wPeak -or !$jPeak) { Write-Warning "Peak unavailable for a short-lived process in $log" }
-        $record = [pscustomobject]@{round=$run.round;prefetch=$run.ahead;size=$size;chunks=$metrics.chunksProcessed;
+        $record = [pscustomobject]@{round=$run.round;prefetch=$run.ahead;profile=$run.profile;size=$size;chunks=$metrics.chunksProcessed;
             task=$run.task;result=$value;javaMiB=[math]::Round($jPeak/1MB,1);rustMiB=[math]::Round($wPeak/1MB,1)}
         $record | Export-Csv "$dir\results.csv" -NoTypeInformation -Append
         $record | ConvertTo-Json -Compress

@@ -12,7 +12,7 @@ object payloads with either transport.
 1. Use a separate transformation containing only Ferron CSV Input and Dummy.
    Remove Table output before running. The customer load uses table truncation.
 2. Enable **Activar estadísticas de rendimiento** in the step for diagnostic runs.
-   Look for `Ferron profile` in the Basic log. The default is off. Use unprofiled
+   Look for `Ferron profile` and `Ferron Rust profile` in the Basic log. The default is off. Use unprofiled
    runs for performance comparisons because timing every putRow adds overhead.
 3. Save the step's JSON options to a file. From the repository root run the
    following command with the same CSV and options paths.
@@ -339,3 +339,120 @@ and Dummy output. The first enabled both switches without JVM properties.
 The second disabled both switches with both global properties enabled.
 Each completed 4,000 batches and reproduced the same SHA-256 digest over
 2,000,000 customer rows. Only the first run emitted the profile line.
+
+## Phase 8 — Detailed Rust and Java timings
+
+Enable **Activar estadísticas de rendimiento** in Ferron CSV Input and use
+Basic logging. The existing checkbox now requests `--profile` from the bundled
+positional JSON worker. Install the worker and JAR from the same build.
+With profiling off, the worker omits the optional `rustProfile` object and
+PDI omits both profile lines. The ordinary Java, TypeScript and Python APIs
+require no changes.
+
+### How to read the counters
+
+All durations are elapsed milliseconds, truncated after aggregation. Zero
+can mean less than one millisecond. Use the two log lines as separate views
+of the same transformation. Java waits while Rust computes, Rust may block
+while Java consumes data, and the reader can work on a later block in
+parallel. Adding these three views together would count time more than once.
+
+**Ferron profile** measures the Java step. Its main intervals are disjoint.
+
+| Field | What it measures |
+| --- | --- |
+| `rows`, `prefetch` | Rows handed to PDI and whether the worker reads ahead. |
+| `totalMs` | Tracked worker call in the step, excluding PDI startup and final reporting. |
+| `receiveAndDecodeMs` | All calls to fetch worker messages, including header and final report. |
+| `pipeReadMs` | Time inside Java stream reads, including time waiting for the worker and copying bytes. |
+| `decodeMs` | Receive time outside stream reads, including UTF-8 conversion, JSON parsing and allocation. |
+| `responseBytes` | Bytes consumed from worker stdout, including header and report. |
+| `prepareRowsMs` | Row preparation, date conversion, diagnostic fields and counters. |
+| `putRowMs` | Hand-off to PDI, including any downstream waits. |
+| `otherMs` | Remaining time, including process startup, schema checks and acknowledgements. |
+
+```text
+receiveAndDecodeMs ≈ pipeReadMs + decodeMs
+totalMs ≈ receiveAndDecodeMs + prepareRowsMs + putRowMs + otherMs
+```
+
+**Ferron Rust profile** measures the worker. The first six intervals below
+partition the main loop from after the schema header to before the final report.
+
+| Field | What it measures |
+| --- | --- |
+| `nextWorkMs` | Getting the next classified batch, including source wait and bookkeeping. |
+| `encodeMs` | Positional layout, JSON serialization and buffering, excluding underlying writes. |
+| `pipeWriteMs` | Elapsed time in stdout writes and flushes, including backpressure. |
+| `ackWaitMs` | Reading acknowledgements from Java, including time waiting for the consumer. |
+| `ackProcessMs` | Parsing completions and updating the engine state. |
+| `releaseMs` | Dropping each dispatched batch after its acknowledgement. |
+| `workerLoopMs` | Main loop elapsed time, including timer overhead. |
+| `workBytes` | Serialized work messages including framing, excluding the schema and report. |
+
+The following counters break down `nextWorkMs`. Remaining time includes
+scheduling and in-flight tracking.
+
+| Field | What it measures |
+| --- | --- |
+| `sourceNextMs` | Time the main thread spends getting blocks. With prefetch it measures hand-off and waiting. |
+| `rulesMs` | Matching conditions against original text. Empty rules skip the timer. |
+| `validateConvertMs` | Required-field checks, type conversion and payload construction in the same column loop. |
+| `recordOtherMs` | Remaining classification work such as source positions, identifiers and outcome construction. |
+| `groupAndQueueMs` | Processing outside classification, including action grouping, rejected-row sampling and queueing. |
+
+The reader reports `fileBytes`, `fileReadMs` and `csvParseMs`. File reads
+include OS cache hits. CSV time includes decoding, parsing and block creation
+outside file reads, including reader initialization. With prefetch, these
+reader intervals overlap the main loop. They can include speculative reads
+that never become dispatched rows after a failure. Neither pipe counter
+isolates pure transport latency.
+
+### Customer benchmark
+
+PDI 8.3, JDK 8u202, 2 GiB heap, 2,000,000 customers, 12 typed fields, no
+custom rules, prefetch enabled, 4,000 batches of 500, Dummy output. Each
+execution used a fresh JVM. The order alternated within each pair. Hash
+checks ran separately. This benchmark excludes PostgreSQL.
+
+| Profiling | Run 1 (s) | Run 2 (s) | Run 3 (s) | Median (s) | Rows/s at median |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Off | 17.501 | 16.628 | 14.852 | 16.628 | 120,279 |
+| On | 17.980 | 16.688 | 16.189 | 16.688 | 119,847 |
+
+The observed difference between medians was 60 ms (0.36%). The paired
+differences were 479, 60 and 1,337 ms. Three rounds do not establish a
+fixed profiling cost. Both verification passes reproduced the phase 7
+digest for the twelve typed fields in row order.
+
+The second profiled run illustrates the overlapping intervals. The worker
+read 349,423,206 bytes and wrote 696,188,402 bytes of batch messages
+(1.99 times the CSV size). Java read 696,189,390 bytes including the
+header and final report.
+
+| Scope | Measurements in milliseconds |
+| --- | --- |
+| CSV reader | File reads 276, CSV processing 4,864 |
+| Rust main loop (16,553) | Next work 5,757, encoding 2,692, writing 2,766, waiting for acknowledgements 2,310, processing them 119, dropping batches 2,903 |
+| Inside next work | Source wait 22, rules 0, field validation and conversion 3,869, other record work 1,415, grouping 276 |
+| PDI step (16,574) | Receive and decode 14,504, preparing rows 1,122, handing off rows 770, other 176 |
+| Inside receive and decode | Java stream reads 10,647, decoding 3,857 |
+
+The reader spent 4.864 s processing CSV, yet the main thread spent only
+22 ms getting blocks. Investigate allocation and release of the typed
+payloads before tuning the CSV reader. The Java stream read time includes
+waiting for the next work message and cannot by itself justify changing
+the transport.
+
+### Reproduce the comparison on Windows
+
+```powershell
+.\pentaho\build.ps1 -Test -TestDialog
+.\scripts\pdi\chunks.ps1 -Csv docs\customers.csv -Config docs\customers-date.json -Sizes 500 -Prefetch -CompareProfile -Rounds 3 -VerifySize 500
+```
+
+Use `-Profile` for diagnostics only or `-CompareProfile` for paired runs.
+Keep the prefetch mode fixed during a profile comparison. The script writes
+`results.csv`, `profiles.csv` and individual logs to its run folder in
+`target`. Filter by `task=time` to exclude verification passes. Disable
+profiling for routine throughput measurements.

@@ -13,8 +13,18 @@ public final class FerronInput extends BaseStep implements StepInterface {
     private long delivered;
     private long receiveNanos, dispatchNanos, putNanos;
 
+    private long pipeNanos, responseBytes;
+
     private Ferron.Responses timedReader(java.io.InputStream stream) {
-        Ferron.Responses reader = PdiJson.open(stream);
+        Ferron.Responses reader = PdiJson.open(new java.io.FilterInputStream(stream) {
+            @Override public int read(byte[] buffer, int offset, int length) throws java.io.IOException {
+                long start = System.nanoTime();
+                int count = super.read(buffer, offset, length);
+                pipeNanos += System.nanoTime() - start;
+                if (count > 0) responseBytes += count;
+                return count;
+            }
+        });
         return () -> {
             long start = System.nanoTime();
             JsonObject result = reader.next();
@@ -112,15 +122,19 @@ public final class FerronInput extends BaseStep implements StepInterface {
             }, process -> {
                 worker = process;
                 if (isStopped()) process.destroyForcibly();
-            }, profile ? this::timedReader : PdiJson::open, prefetch);
+            }, profile ? this::timedReader : PdiJson::open, prefetch, profile);
             if (profile) {
                 long total = System.nanoTime() - start;
                 logBasic("Ferron profile rows=" + delivered + " prefetch=" + prefetch
                         + " totalMs=" + total / 1000000
                         + " receiveAndDecodeMs=" + receiveNanos / 1000000
+                        + " pipeReadMs=" + pipeNanos / 1000000
+                        + " decodeMs=" + (receiveNanos - pipeNanos) / 1000000
+                        + " responseBytes=" + responseBytes
                         + " prepareRowsMs=" + (dispatchNanos - putNanos) / 1000000
                         + " putRowMs=" + putNanos / 1000000
                         + " otherMs=" + (total - receiveNanos - dispatchNanos) / 1000000);
+                if (report.has("rustProfile")) logBasic("Ferron Rust profile " + report.get("rustProfile"));
             }
             if (!isStopped()) checkReport(report, input.strict);
             setOutputDone();

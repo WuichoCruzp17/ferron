@@ -7,16 +7,16 @@ import java.util.function.Consumer;
 // Built only in the isolated benchmark plugin.
 final class BenchmarkTransport {
     static JsonObject executeTrackedRows(Path worker, Path csv, JsonObject config,
-            Ferron.Dispatcher dispatcher, Consumer<Process> started, Ferron.Decoder decoder, boolean prefetch)
+            Ferron.Dispatcher dispatcher, Consumer<Process> started, Ferron.Decoder decoder, boolean prefetch, boolean profile)
             throws Exception {
         String mode = System.getProperty("bench.transport");
         System.out.println("Ferron benchmark transport=" + mode);
         switch (mode) {
             case "json":
-                return Ferron.executeTrackedRows(worker, csv, config, dispatcher, started, decoder, prefetch);
+                return Ferron.executeTrackedRows(worker, csv, config, dispatcher, started, decoder, prefetch, profile);
             case "msgpack":
                 return Ferron.run(worker.resolveSibling("ferron-msgpack.exe"), csv, config,
-                        "--msgpack-v1", dispatcher, new MessagePackClient(), started, true);
+                        "--msgpack-v1", dispatcher, new MessagePackClient(), started, true, false);
             case "jni":
                 JsonObject report = NativeBatch.run(csv, config, dispatcher, true);
                 if (NativeBatch.activeSessions() != 0) throw new AssertionError("Live session");

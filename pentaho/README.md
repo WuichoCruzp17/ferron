@@ -255,3 +255,23 @@ tamaño de commit de Table output se configura por separado. Las pruebas
 de [tamaño de lote](PERFORMANCE.md#phase-6--batch-size-and-rust-ownership)
 y [lectura anticipada](PERFORMANCE.md#phase-7--bounded-csv-prefetch) usaron
 Dummy como destino.
+
+### Diagnóstico detallado de Rust y Java
+
+Instala el JAR y el ejecutable del mismo ZIP. En **Ferron CSV Input →
+Rendimiento**, marca **Activar estadísticas de rendimiento** y ejecuta
+la transformación con el nivel de registro básico. En **Logging** busca
+las dos líneas al finalizar el paso.
+
+- `Ferron profile` desglosa el tiempo de Java. `pipeReadMs` incluye la
+  espera de los mensajes. `decodeMs` mide el resto de la recepción,
+  incluida la decodificación del JSON.
+- `Ferron Rust profile` muestra los tiempos del lector CSV y del motor.
+  `nextWorkMs` incluye la obtención y preparación del lote.
+  `releaseMs` mide cuánto tarda Rust en liberar el lote confirmado.
+
+La lectura anticipada puede ejecutarse a la vez que el procesamiento
+del lote anterior. Java también puede estar esperando mientras Rust
+trabaja. Evita sumar los tiempos de ambos procesos. Consulta la
+[guía de contadores y resultados](PERFORMANCE.md#phase-8--detailed-rust-and-java-timings).
+Desmarca la casilla para desactivar ambos informes de diagnóstico.

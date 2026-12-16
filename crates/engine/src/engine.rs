@@ -1,4 +1,6 @@
+mod profile;
 mod source;
+use profile::{InputFile, Profile};
 use source::Source;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::Path;
@@ -182,6 +184,7 @@ struct InFlightChunk {
 }
 
 pub struct BatchEngine {
+    profile: Option<Profile>,
     config: BatchConfig,
     source: Option<Source>,
     column_indices: Vec<Option<usize>>,
@@ -216,6 +219,17 @@ impl BatchEngine {
         cancellation: Arc<AtomicBool>,
         prefetch: bool,
     ) -> Result<Self, BatchEngineError> {
+        Self::open_with_profiling(path, config_json, cancellation, prefetch, false)
+    }
+
+    /// Enables opt-in stage timings without changing the normal batch report.
+    pub fn open_with_profiling(
+        path: impl AsRef<Path>,
+        config_json: &str,
+        cancellation: Arc<AtomicBool>,
+        prefetch: bool,
+        enabled: bool,
+    ) -> Result<Self, BatchEngineError> {
         let config: BatchConfig = serde_json::from_str(config_json)
             .map_err(|error| BatchEngineError::InvalidConfiguration(error.to_string()))?;
         config
@@ -224,8 +238,17 @@ impl BatchEngine {
         let reader_options = config
             .csv_reader_options()
             .map_err(BatchEngineError::InvalidConfiguration)?;
-        let source = CsvSession::from_path(path, reader_options)
+        let profile = enabled.then(Profile::default);
+        let stats = profile.as_ref().map(|p| p.reader.clone());
+        let file = std::fs::File::open(path)
+            .map_err(ferron_csv::errors::CsvError::from)
             .map_err(|error| BatchEngineError::Source(error.to_string()))?;
+        let start = enabled.then(Instant::now);
+        let source = CsvSession::new(InputFile(file, stats.clone()), reader_options)
+            .map_err(|error| BatchEngineError::Source(error.to_string()))?;
+        if let (Some(stats), Some(start)) = (&stats, start) {
+            stats.record_block(start);
+        }
         let headers = if let Some(headers) = source.headers() {
             headers.to_vec()
         } else {
@@ -256,10 +279,11 @@ impl BatchEngine {
             .map(|rule| positions.get(rule.condition.field()).copied())
             .collect();
         Ok(Self {
+            profile,
             rule_indices,
             config,
             source: Some(
-                Source::open(source, prefetch)
+                Source::open(source, prefetch, stats)
                     .map_err(|e| BatchEngineError::Source(e.to_string()))?,
             ),
             column_indices,
@@ -348,7 +372,12 @@ impl BatchEngine {
             let Some(source) = self.source.as_mut() else {
                 return Ok(self.end_of_source());
             };
-            match source.next_chunk() {
+            let start = self.profile.as_ref().map(|_| Instant::now());
+            let next = source.next_chunk(self.profile.as_ref().map(|p| p.reader.as_ref()));
+            if let (Some(p), Some(start)) = (&mut self.profile, start) {
+                p.source += start.elapsed();
+            }
+            match next {
                 Ok(Some(chunk)) => self.process_csv_chunk(chunk),
                 Ok(None) => {
                     self.source = None;
@@ -516,11 +545,20 @@ impl BatchEngine {
         }
     }
 
+    pub fn profile_snapshot(&self) -> Option<Value> {
+        self.profile.as_ref().map(Profile::snapshot)
+    }
+
     fn process_csv_chunk(&mut self, csv_chunk: CsvChunk) {
+        let start = self.profile.as_ref().map(|_| Instant::now());
         let mut groups: Vec<(BatchAction, Vec<ClassifiedBatchItem>)> = Vec::new();
         for record in csv_chunk.records {
             self.metrics.total_read += 1;
+            let classify = self.profile.as_ref().map(|_| Instant::now());
             let (item, validation_errors) = self.classify_record(record);
+            if let (Some(p), Some(t)) = (&mut self.profile, classify) {
+                p.classify += t.elapsed();
+            }
             if let Some(item) = item {
                 if item.action == BatchAction::Reject {
                     self.metrics.rejected_count += 1;
@@ -561,6 +599,9 @@ impl BatchEngine {
                     items,
                 },
             });
+        }
+        if let (Some(p), Some(t)) = (&mut self.profile, start) {
+            p.process += t.elapsed();
         }
     }
 
@@ -607,6 +648,7 @@ impl BatchEngine {
         }
 
         // Rules compare original CSV text before conversion moves strings into the payload.
+        let rules = (self.profile.is_some() && !self.config.rules.is_empty()).then(Instant::now);
         let matching_rule = self
             .config
             .rules
@@ -617,6 +659,10 @@ impl BatchEngine {
                     .matches_value(index.and_then(|i| record.values.get(i)))
             })
             .map(|(rule, _)| rule);
+        if let (Some(p), Some(t)) = (&mut self.profile, rules) {
+            p.rules += t.elapsed();
+        }
+        let fields = self.profile.as_ref().map(|_| Instant::now());
         let mut payload = BTreeMap::new();
         let mut issues = Vec::new();
         for (column, index) in self.config.schema.columns.iter().zip(&self.column_indices) {
@@ -650,6 +696,9 @@ impl BatchEngine {
             }
         }
 
+        if let (Some(p), Some(t)) = (&mut self.profile, fields) {
+            p.fields += t.elapsed();
+        }
         let record_identifier = self.extract_identifier(&payload);
         if !issues.is_empty() {
             return (
