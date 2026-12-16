@@ -172,12 +172,20 @@ struct PendingChunk {
     chunk: ClassifiedBatchChunk,
 }
 
+// Completion needs counts and report metadata, never the dispatched payloads.
+struct InFlightChunk {
+    action: BatchAction,
+    item_count: usize,
+    items: Vec<BatchItemOutcome>,
+}
+
 pub struct BatchEngine {
     config: BatchConfig,
     source: Option<CsvSession<std::fs::File>>,
-    headers: Vec<String>,
+    column_indices: Vec<Option<usize>>,
+    rule_indices: Vec<Option<usize>>,
     pending: VecDeque<PendingChunk>,
-    in_flight: HashMap<String, ClassifiedBatchChunk>,
+    in_flight: HashMap<String, InFlightChunk>,
     next_chunk_sequence: u64,
     metrics: BatchExecutionMetrics,
     items: Vec<BatchItemOutcome>,
@@ -217,11 +225,29 @@ impl BatchEngine {
                 .collect()
         };
         Self::validate_headers(&config, &headers)?;
+        // Header order can differ from schema order, and optional columns may be absent.
+        let positions: HashMap<_, _> = headers
+            .iter()
+            .enumerate()
+            .map(|(i, name)| (name.as_str(), i))
+            .collect();
+        let column_indices = config
+            .schema
+            .columns
+            .iter()
+            .map(|column| positions.get(column.property_name.as_str()).copied())
+            .collect();
 
+        let rule_indices = config
+            .rules
+            .iter()
+            .map(|rule| positions.get(rule.condition.field()).copied())
+            .collect();
         Ok(Self {
+            rule_indices,
             config,
             source: Some(source),
-            headers,
+            column_indices,
             pending: VecDeque::new(),
             in_flight: HashMap::new(),
             next_chunk_sequence: 1,
@@ -286,12 +312,17 @@ impl BatchEngine {
 
             if let Some(pending) = self.pending.pop_front() {
                 let chunk = pending.chunk;
-                let chunk_id = chunk.chunk_id.clone();
+                let tracked = InFlightChunk {
+                    action: chunk.action,
+                    item_count: chunk.items.len(),
+                    items: self.report_items(&chunk.items),
+                };
                 if self
                     .in_flight
-                    .insert(chunk_id.clone(), chunk.clone())
+                    .insert(chunk.chunk_id.clone(), tracked)
                     .is_some()
                 {
+                    let chunk_id = &chunk.chunk_id;
                     return Err(BatchEngineError::Protocol(format!(
                         "Duplicate in-flight chunk ID \"{chunk_id}\"."
                     )));
@@ -348,13 +379,13 @@ impl BatchEngine {
                 completion.chunk_id
             )));
         };
-        let item_count = chunk.items.len();
+        let item_count = chunk.item_count;
         if !completion.started {
             self.metrics.undispatched_count += item_count as u64;
             self.record_chunk_items(chunk.items, BatchItemOutcomeStatus::Undispatched);
             if self.sample_capacity(self.chunks.len()) > 0 {
                 self.chunks.push(BatchChunkOutcome {
-                    chunk_id: chunk.chunk_id,
+                    chunk_id: completion.chunk_id,
                     action: chunk.action,
                     status: BatchChunkOutcomeStatus::Undispatched,
                     item_count,
@@ -369,11 +400,11 @@ impl BatchEngine {
 
         if completion.succeeded {
             self.metrics.chunks_succeeded += 1;
-            self.register_action_success(chunk.action, chunk.items.len() as u64);
+            self.register_action_success(chunk.action, chunk.item_count as u64);
             if self.config.report_mode == BatchReportMode::Full {
                 self.record_chunk_items(chunk.items, BatchItemOutcomeStatus::Succeeded);
                 self.chunks.push(BatchChunkOutcome {
-                    chunk_id: chunk.chunk_id,
+                    chunk_id: completion.chunk_id,
                     action: chunk.action,
                     status: BatchChunkOutcomeStatus::Succeeded,
                     item_count,
@@ -383,7 +414,7 @@ impl BatchEngine {
             }
         } else {
             self.metrics.chunks_failed += 1;
-            self.metrics.unknown_count += chunk.items.len() as u64;
+            self.metrics.unknown_count += chunk.item_count as u64;
             let stage = match chunk.action {
                 BatchAction::Api => BatchFailureStage::ApiExecution,
                 _ => BatchFailureStage::DbExecution,
@@ -398,13 +429,13 @@ impl BatchEngine {
                     stage,
                     code: error.code,
                     message: error.message,
-                    chunk_id: Some(chunk.chunk_id.clone()),
+                    chunk_id: Some(completion.chunk_id.clone()),
                 });
             }
             self.record_chunk_items(chunk.items, BatchItemOutcomeStatus::Unknown);
             if self.sample_capacity(self.chunks.len()) > 0 {
                 self.chunks.push(BatchChunkOutcome {
-                    chunk_id: chunk.chunk_id,
+                    chunk_id: completion.chunk_id,
                     action: chunk.action,
                     status: BatchChunkOutcomeStatus::Unknown,
                     item_count,
@@ -532,7 +563,7 @@ impl BatchEngine {
 
     fn classify_record(
         &mut self,
-        record: RawBatchRecord,
+        mut record: RawBatchRecord,
     ) -> (Option<ClassifiedBatchItem>, Vec<BatchStructuredError>) {
         let record_index = record.position.record_number;
         let source_position = BatchSourcePosition {
@@ -541,13 +572,6 @@ impl BatchEngine {
             line_end: record.position.line_end.to_string(),
             byte_offset: record.position.byte_offset.to_string(),
         };
-        let mut raw_fields = HashMap::new();
-        for (index, value) in record.values.iter().enumerate() {
-            if let Some(header) = self.headers.get(index) {
-                raw_fields.insert(header.clone(), value.clone());
-            }
-        }
-
         if !record.is_valid() {
             let errors = record
                 .anomalies
@@ -579,10 +603,21 @@ impl BatchEngine {
             );
         }
 
+        // Rules compare original CSV text before conversion moves strings into the payload.
+        let matching_rule = self
+            .config
+            .rules
+            .iter()
+            .zip(&self.rule_indices)
+            .find(|(rule, index)| {
+                rule.condition
+                    .matches_value(index.and_then(|i| record.values.get(i)))
+            })
+            .map(|(rule, _)| rule);
         let mut payload = BTreeMap::new();
         let mut issues = Vec::new();
-        for column in &self.config.schema.columns {
-            let Some(raw_value) = raw_fields.get(&column.property_name) else {
+        for (column, index) in self.config.schema.columns.iter().zip(&self.column_indices) {
+            let Some(raw_value) = index.and_then(|i| record.values.get_mut(i)) else {
                 if !column.nullable && !column.is_generated {
                     issues.push(field_error(
                         &column.property_name,
@@ -629,11 +664,6 @@ impl BatchEngine {
         }
         self.metrics.valid_count += 1;
 
-        let matching_rule = self
-            .config
-            .rules
-            .iter()
-            .find(|rule| rule.condition.matches(&raw_fields));
         let (action, rule_id) = match matching_rule {
             Some(rule) => (rule.action, Some(rule.id.clone())),
             None => (self.config.default_action, None),
@@ -739,7 +769,10 @@ impl BatchEngine {
         while let Some(PendingChunk { chunk }) = self.pending.pop_front() {
             let item_count = chunk.items.len();
             self.metrics.undispatched_count += item_count as u64;
-            self.record_chunk_items(chunk.items, BatchItemOutcomeStatus::Undispatched);
+            self.record_chunk_items(
+                self.report_items(&chunk.items),
+                BatchItemOutcomeStatus::Undispatched,
+            );
             if self.sample_capacity(self.chunks.len()) > 0 {
                 self.chunks.push(BatchChunkOutcome {
                     chunk_id: chunk.chunk_id,
@@ -753,26 +786,30 @@ impl BatchEngine {
         }
     }
 
-    fn record_chunk_items(
-        &mut self,
-        items: Vec<ClassifiedBatchItem>,
-        status: BatchItemOutcomeStatus,
-    ) {
+    fn report_items(&self, items: &[ClassifiedBatchItem]) -> Vec<BatchItemOutcome> {
+        items
+            .iter()
+            .take(self.sample_capacity(self.items.len()))
+            .map(|item| BatchItemOutcome {
+                record_index: item.record_index,
+                source_line: item.source_line,
+                source_position: item.source_position.clone(),
+                record_identifier: item.record_identifier.clone(),
+                action: Some(item.action),
+                status: BatchItemOutcomeStatus::Unknown,
+                errors: Vec::new(),
+            })
+            .collect()
+    }
+
+    fn record_chunk_items(&mut self, items: Vec<BatchItemOutcome>, status: BatchItemOutcomeStatus) {
+        // Other chunks may have completed since this one was dispatched.
         let remaining = self.sample_capacity(self.items.len());
-        self.items.extend(
-            items
-                .into_iter()
-                .take(remaining)
-                .map(|item| BatchItemOutcome {
-                    record_index: item.record_index,
-                    source_line: item.source_line,
-                    source_position: item.source_position,
-                    record_identifier: item.record_identifier,
-                    action: Some(item.action),
-                    status: status.clone(),
-                    errors: Vec::new(),
-                }),
-        );
+        self.items
+            .extend(items.into_iter().take(remaining).map(|mut item| {
+                item.status = status.clone();
+                item
+            }));
     }
 
     fn sample_capacity(&self, retained: usize) -> usize {
@@ -812,7 +849,7 @@ fn field_error(property_name: &str, code: &str, detail: &str) -> BatchStructured
     }
 }
 
-fn convert_value(column: &BatchEntityColumn, value: &str) -> Result<Value, String> {
+fn convert_value(column: &BatchEntityColumn, value: &mut String) -> Result<Value, String> {
     match column.data_type.as_str() {
         "integer" => {
             let number = value
@@ -831,7 +868,7 @@ fn convert_value(column: &BatchEntityColumn, value: &str) -> Result<Value, Strin
                 .map(Value::Number)
                 .ok_or_else(|| "Expected a finite decimal number.".to_owned())
         }
-        "boolean" => match value {
+        "boolean" => match value.as_str() {
             "true" => Ok(Value::Bool(true)),
             "false" => Ok(Value::Bool(false)),
             _ => Err("Expected exactly \"true\" or \"false\".".to_owned()),
@@ -850,7 +887,7 @@ fn convert_value(column: &BatchEntityColumn, value: &str) -> Result<Value, Strin
             }
             Ok(parsed)
         }
-        _ => Ok(Value::String(value.to_owned())),
+        _ => Ok(Value::String(std::mem::take(value))),
     }
 }
 
@@ -889,6 +926,59 @@ mod tests {
         fs::write(&path, contents).unwrap();
         let engine = BatchEngine::open(&path, config, Arc::new(AtomicBool::new(false))).unwrap();
         (directory, engine)
+    }
+
+    #[test]
+    fn reordered_headers_preserve_raw_rule_text_and_missing_columns() {
+        let mut config: Value = serde_json::from_str(config_json()).unwrap();
+        config["rules"][0]["condition"] =
+            serde_json::json!({"operator":"equals","field":"id","value":"001"});
+        let (_dir, mut engine) = open_engine("name,id\nAlice,001\n", &config.to_string());
+        let BatchNextWork::Work { work } = engine.next_work().unwrap() else {
+            panic!()
+        };
+        assert_eq!(work.action, BatchAction::Api);
+        assert_eq!(work.items[0].payload["id"], 1);
+        assert_eq!(work.items[0].payload["name"], "Alice");
+        assert!(!work.items[0].payload.contains_key("operation"));
+    }
+
+    #[test]
+    fn metrics_limit_is_shared_by_out_of_order_failures() {
+        let mut config: Value = serde_json::from_str(config_json()).unwrap();
+        config["reportMode"] = serde_json::json!("metrics");
+        config["chunkSize"] = serde_json::json!(80);
+        let mut csv = String::from("id,name,operation\n");
+        for id in 1..=160 {
+            csv.push_str(&format!("{id},Alice,API\n"));
+        }
+        let (_dir, mut engine) = open_engine(&csv, &config.to_string());
+        let BatchNextWork::Work { work: first } = engine.next_work().unwrap() else {
+            panic!()
+        };
+        let BatchNextWork::Work { work: second } = engine.next_work().unwrap() else {
+            panic!()
+        };
+        for chunk in [second, first] {
+            engine
+                .complete_work(BatchWorkCompletion {
+                    chunk_id: chunk.chunk_id,
+                    started: true,
+                    succeeded: false,
+                    affected_rows: None,
+                    result_count: None,
+                    error: None,
+                })
+                .unwrap();
+        }
+        let report = engine.report();
+        assert_eq!(report.metrics.unknown_count, 160);
+        assert_eq!(report.items.len(), REPORT_SAMPLE_LIMIT);
+        assert_eq!(
+            report.items[0].record_identifier.as_ref().unwrap()["id"],
+            81
+        );
+        assert_eq!(report.items[80].source_line, 2);
     }
 
     #[test]

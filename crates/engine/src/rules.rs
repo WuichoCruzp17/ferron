@@ -78,7 +78,10 @@ impl BatchRuleCondition {
     }
 
     pub fn matches(&self, fields: &std::collections::HashMap<String, String>) -> bool {
-        let value = fields.get(self.field());
+        self.matches_value(fields.get(self.field()))
+    }
+
+    pub(crate) fn matches_value(&self, value: Option<&String>) -> bool {
         match self {
             Self::Equals {
                 value: expected, ..

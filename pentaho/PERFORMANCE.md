@@ -60,3 +60,31 @@ Counters are truncated to milliseconds independently. The transformation took
 The isolated engine measurement makes CSV processing and validation the next
 profiling targets. These measurements cannot isolate the cost of JSON or
 predict the benefit of JNI.
+
+## Phase 3 — Rust engine optimization
+
+The engine resolves column and rule positions once when opening a CSV. Rules
+compare the original text, so an integer written as `001` can still match a
+rule for `001`. Validation errors retain priority. String values move into
+the payload. While a batch awaits acknowledgement, the engine retains counts
+and report metadata, avoiding a second copy of the payload. Metrics mode also
+limits the retained sample, including when acknowledgements arrive out of order.
+
+The following runs used the same customer file and configuration as above.
+Each row represents one run. The reference for each reduction is the previous
+phase in the same scope. Timings are preliminary and exclude PostgreSQL.
+
+| Scope and change | Seconds | Rows/s | Elapsed time reduction |
+| --- | ---: | ---: | ---: |
+| Rust, previous phase | 34.727 | 57,592 | Reference |
+| Rust, indexed fields and string moves | 28.184 | 70,962 | 18.84% |
+| Rust, also retaining only report metadata | 21.785 | 91,806 | 37.27% |
+| PDI to Dummy, previous positional version | 49.358 | 40,520 | Reference |
+| PDI to Dummy, both engine changes | 33.748 | 59,263 | 31.63% |
+
+Elapsed time reduction = (reference seconds - current seconds) / reference seconds × 100.
+The PDI run delivered 2,000,000 rows with zero errors. A separate pass over the
+12 typed customer fields reproduced the original SHA-256 digest in row order.
+The difference between standalone and PDI timings includes worker serialization,
+transport, Java conversion and PDI processing. A transport benchmark is needed
+to estimate the potential benefit of binary transfer.
