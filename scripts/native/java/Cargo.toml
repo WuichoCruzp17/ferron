@@ -1,0 +1,13 @@
+[package]
+name = "ferron_jni"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+ferron-engine.workspace = true
+serde_json.workspace = true
+jni = "0.21.1"

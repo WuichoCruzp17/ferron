@@ -1,6 +1,6 @@
 # Ferron
 
-Ferron processes CSV files in batches. The Rust engine validates rows, evaluates rules in order, and passes batches to application-provided TypeScript dispatchers. This first release exposes an ESM API for Node.js 24 and later.
+Ferron processes CSV files in batches. The Rust engine validates rows, evaluates rules in order, and passes batches to application-provided dispatchers in TypeScript (Node.js 24+ ESM), Java 8+ or Python 3.10+.
 
 ## Project structure
 
@@ -10,7 +10,9 @@ Ferron processes CSV files in batches. The Rust engine validates rows, evaluates
 | `crates/engine` | Schemas, rules, scheduling, cancellation, and reporting |
 | `src` | Node-API bindings and native allocation tracking |
 | `typescript` | Public API and TypeScript dispatcher coordination |
-| `tests` | Integration tests for the native binding and TypeScript API |
+| `java` | Java client for the local worker |
+| `python` | Python client, packaging and integration tests |
+| `tests` | Node integration tests and shared cross-language fixtures |
 
 You can build and test the reader and engine crates with Rust. Building the Node.js package also requires pnpm 10.0.0 and the native build tools for your platform.
 
@@ -67,6 +69,161 @@ console.log(report.metrics);
 The example dispatcher logs records to the console. Applications can supply a repository, a transaction, or an HTTP client. Rules support equality, membership, field presence, empty values, prefixes, suffixes, and substrings. The first matching rule determines the action. Patterns are case-sensitive.
 
 The `full` mode retains individual outcomes. The `metrics` mode keeps all counters and up to 100 diagnostic entries per collection. `FAIL_FAST` stops scheduling new work when a dispatcher fails. `AbortSignal` cooperatively stops scheduling and lets in-flight operations finish.
+
+## Java 8+
+
+Build the local worker with `cargo build --locked -p ferron-engine --bin ferron-worker`.
+Run `mvn -f java/pom.xml clean install` and add `io.ferron:ferron-batch:0.1.0` to your Maven project.
+Pass the executable path (on Windows, `target/debug/ferron-worker.exe`) separately from the CSV.
+Each call starts one Rust process and exchanges UTF-8 JSON lines over standard streams.
+Rust reads the CSV directly. For each batch, Java decodes the worker's JSON into a Ferron.Chunk.
+Use chunk.action() to select the operation and read each item's payload for the column values.
+Java sends the count or error back before Rust delivers the next batch or final report.
+Java needs no Node.js installation.
+
+```java
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import ferron.Ferron;
+import java.nio.file.Paths;
+
+// Inside a method that throws IOException and InterruptedException
+JsonObject options = JsonParser.parseString(
+        "{\"schema\":{\"entityName\":\"Customer\",\"primaryKeys\":[\"id\"],\"columns\":[" +
+        "{\"propertyName\":\"id\",\"dataType\":\"integer\",\"nullable\":false," +
+        "\"isPrimaryKey\":true,\"isGenerated\":false,\"updatable\":false}]}," +
+        "\"defaultAction\":\"INSERT\",\"chunkSize\":100,\"reportMode\":\"metrics\"}").getAsJsonObject();
+JsonObject report = Ferron.executeBatch(Paths.get(args[0]), Paths.get("customers.csv"), options, chunk -> {
+    for (JsonElement item : chunk.items()) System.out.println(item.getAsJsonObject().get("payload"));
+    return chunk.items().size();
+});
+System.out.println(report.get("metrics"));
+```
+
+Java accepts the engine configuration as a Gson object. It sets version 1 and defaults to
+empty rules, concurrency 1 (the only supported value) and `FAIL_FAST`.
+The synchronous dispatcher receives classified items and returns affected rows for database
+actions or the number of results for `API`. Keep any API response bodies in your application.
+Inspect the report's `status` and `errors` for dispatcher failures. Configuration and source
+opening errors throw `IOException`. Java has no cooperative cancellation yet.
+
+### Optional positional JSON
+
+The default Java call keeps object-based JSON Lines. With a matching worker, you can reduce
+the bytes sent to Java by choosing positional rows. The dispatcher still receives the same
+objects, including source positions and identifiers. Using the variables from the example above:
+
+```java
+JsonObject compactReport = Ferron.executeBatch(
+    Paths.get(args[0]), Paths.get("customers.csv"), options,
+    Ferron.Format.POSITIONAL_V1, chunk -> chunk.items().size());
+```
+
+Use this call in place of the original one to avoid processing a file twice.
+See the [format specification](docs/protocol.md) and [measurements](docs/positional.md).
+The TypeScript API and its Node-API transport are unchanged.
+
+### JSON transport benchmarks
+
+With 1,000 rows per batch, positional JSON reduced the bytes sent by the Rust worker
+by **43.64% for short rows** and **30.01% for long rows**. Short and long rows contained
+8 and 128 ASCII bytes in the `note` field, respectively.
+
+| Metric | JSON objects (default) | Positional JSON |
+| --- | ---: | ---: |
+| Data sent for 100,000 short rows | 26.58 MB | 14.98 MB |
+| Data sent for 100,000 long rows | 38.65 MB | 27.05 MB |
+| JVM CPU time for 10 million short rows | 30.02 s | 25.55 s |
+| Estimated peak JVM heap for 10 million short rows | 102.5 MiB | 78.4 MiB |
+
+End-to-end processing time varied. For 10 million short rows, it rose from 69.91 s to
+71.60 s. For 10 million long rows, it fell from 86.94 s to 83.69 s. JSON objects remain
+the default.
+
+Each scenario ran once on Windows x64 with JDK 21 and a dispatcher that counted rows
+without writing to a database. Transfer sizes include schema and batch messages.
+CPU and heap figures cover the JVM alone. The heap estimate sums memory pool peaks,
+which can occur at different times.
+
+See the [benchmark methodology](docs/positional.md) and the raw results for
+[JSON objects](docs/baseline.csv) and [positional JSON](docs/positional.csv).
+
+### MessagePack experiment
+
+The [phase 3 experiment](docs/msgpack.md) compared MessagePack with both JSON modes.
+The experimental worker encodes positional rows as binary messages and keeps JSON Lines
+for configuration and acknowledgements. The public clients retain their existing defaults.
+
+| Workload with 1,000 rows per batch | JSON objects | Positional JSON | MessagePack |
+| --- | ---: | ---: | ---: |
+| Data sent for 100,000 short rows | 26.58 MB | 14.98 MB | 10.90 MB |
+| Data sent for 100,000 long rows | 38.65 MB | 27.05 MB | 23.07 MB |
+| Elapsed time for 10 million short rows | 69.91 s | 71.60 s | 75.24 s |
+| Elapsed time for 10 million long rows | 86.94 s | 83.69 s | 75.24 s |
+
+MessagePack reduced transfer size by 27.25% for short rows and 14.72% for long rows
+relative to positional JSON. Elapsed time varied across the single-run measurements.
+The codec remains an experiment under `scripts/msgpack`.
+
+## Python 3.10+
+
+Build the local worker with `cargo build --release --locked -p ferron-engine --bin ferron-worker`.
+Install the client with `python -m pip install ./python`. Set `FERRON_WORKER` to the absolute
+path of `target/release/ferron-worker` (`ferron-worker.exe` on Windows) or pass `worker=`.
+The client uses the Python standard library and runs independently of Java and Node.js.
+
+```python
+from ferron import Column, Ferron, Schema
+
+report = Ferron.execute_batch(
+    source="customers.csv",
+    schema=Schema("Customer", [Column("id", "integer", primary_key=True)]),
+    default_action="INSERT",
+    dispatcher=lambda chunk: len(chunk.records),
+)
+print(report.status, report.metrics)
+```
+
+The example counts records. Supply a synchronous dispatcher to write to a destination.
+The client processes one batch at a time and defaults to JSON objects. Import `Format`
+and pass `format=Format.POSITIONAL_V1` for positional rows. See the
+[Python guide](python/README.md) for error handling, lifecycle and wheel installation.
+
+### Client startup and processing
+
+Median elapsed time for 100,000 rows over three cold launches in Windows x64 was 1.714 s
+for TypeScript, 1.588 s for Java and 1.851 s for Python. These measurements include startup
+and vary across rounds. See the [comparison and raw data](docs/clients.md).
+
+### Experimental native adapters
+
+The [native comparison](docs/native.md) runs the same Rust engine inside the JVM or Python
+interpreter. These experimental builds are separate from the public clients.
+
+| Client | Rows | Worker median | Native median | Time reduction |
+| --- | ---: | ---: | ---: | ---: |
+| Java 21 with JNI | 1,000 | 42.873 ms | 15.854 ms | 63.0% |
+| Java 21 with JNI | 1,000,000 | 8.401 s | 7.925 s | 5.7% |
+| Python 3.12 with PyO3 | 1,000 | 21.800 ms | 9.694 ms | 55.5% |
+| Python 3.12 with PyO3 | 1,000,000 | 8.832 s | 8.100 s | 8.3% |
+
+Medians cover three timed runs per route on Windows x64 with 1,000 rows per batch and a
+counting dispatcher. Both routes still use JSON for batch contents. The worker remains the
+default for Java and Python. See [raw timings](docs/native.csv) for individual runs.
+
+## Roadmap
+
+Ferron aims to support new languages and tools through independent adapters.
+The [worker protocol](docs/protocol.md), [shared test cases](tests/contract/expected.json) and
+[JSON Lines baseline](docs/baseline.md) describe the current implementation.
+The Python client implements the worker protocol independently. The JNI and PyO3 prototypes remain experimental.
+
+**TypeScript applications will keep the existing `@ferron-engine/batch` API and direct Node-API
+integration.** No migration, Java runtime or worker executable will be required for Node.js.
+Tool-specific integrations, such as a future Pentaho plugin, belong in separate packages.
+
+See the [roadmap and compatibility checks](docs/roadmap.md) for proposed phases and acceptance criteria.
 
 ## Distribution and migration
 
