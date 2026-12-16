@@ -56,7 +56,7 @@ Se compararon los tres formatos en Windows x64. El [experimento de MessagePack](
 
 El [cliente Python](../python/README.md) implementa ambos formatos JSON usando únicamente la biblioteca estándar y el ejecutable Rust. Se verificaron los casos compartidos en Python 3.12, Java 8 y 21 y TypeScript. La [comparación de clientes](clients.md) documenta las pruebas de arranque y procesamiento en Windows x64.
 
-Un futuro plugin de Pentaho Data Integration podría convertir las filas al formato de sus pasos dentro del propio plugin. Las conversiones de tipos, conexiones y transacciones específicas de cada herramienta pertenecen al adaptador. Cada integración tendrá su propio paquete y ciclo de publicación.
+El plugin independiente [Ferron CSV Input](../pentaho/README.md) convierte los lotes en filas tipadas de Pentaho Data Integration. Las conversiones de tipos, conexiones y transacciones específicas de cada herramienta pertenecen al adaptador. Cada integración tendrá su propio paquete y ciclo de publicación.
 
 **Criterio de cierre.** El cliente nuevo procesa los casos de referencia sin añadir dependencias de su entorno al motor ni al paquete npm.
 

@@ -1,0 +1,220 @@
+# Ferron CSV Input para Pentaho Data Integration
+
+Paso de entrada para Spoon y Pan, probado con PDI Community Edition 8.3.0.0-371,
+Windows x64 y Java 8. El motor Rust lee el CSV local, convierte los valores, valida
+el esquema y aplica las reglas. Las filas válidas se entregan al flujo de Pentaho.
+
+## Cómo funciona Ferron CSV Input
+
+Ferron se encarga de leer y validar el archivo. Pentaho recibe filas listas para
+transformar y decide a qué destino enviarlas. El diagrama muestra tres posibles
+destinos. En el ejemplo incluido, el único destino es el paso de prueba **Valid rows**.
+
+```mermaid
+flowchart TD
+    CSV[("Archivo CSV local")] --> R
+    subgraph Rust["Motor Rust · ferron-worker"]
+        R["Leer y convertir tipos"] --> V{"¿Cumple el esquema y las reglas?"}
+        V -->|Sí| L["Agrupar por acción y tamaño de lote"]
+        V -->|No| E["Contabilizar el rechazo y registrar el motivo"]
+    end
+    subgraph PDI["Pentaho Data Integration"]
+        F["Ferron CSV Input"] -->|"Una fila tipada por registro"| T["Transformar o enrutar"]
+        T --> DB["Table Output"]
+        T --> REST["REST Client"]
+        T --> OUT["Otros pasos"]
+        LOG["Contadores y registro de ejecución"]
+    end
+    L -->|"Lotes JSON"| F
+    F -.->|"Confirmación del lote"| L
+    E -->|"Reporte final"| LOG
+```
+
+1. **Lectura.** El paso inicia `ferron-worker` y le pasa la ruta del CSV y la configuración
+   guardada en Spoon. Rust lee el archivo en el equipo donde se ejecuta la transformación.
+2. **Validación.** El motor convierte los tipos, revisa los campos obligatorios y evalúa
+   las reglas en orden. La primera coincidencia determina la acción. Si ninguna regla
+   coincide, se usa `defaultAction`.
+3. **Entrega.** Ferron agrupa los registros válidos según su acción y `chunkSize`.
+   El paso convierte cada registro a una fila de Pentaho. Las filas de un mismo lote
+   comparten el valor de `_ferron_chunk_id`.
+4. **Confirmación.** El paso confirma el lote cuando ha entregado todas sus filas al flujo.
+   La confirmación permite al motor continuar. Para saber si el destino guardó los datos,
+   consulta el resultado del paso de salida correspondiente.
+5. **Reporte.** Al finalizar, revisa el registro de ejecución. `totalRead` indica cuántos
+   registros se leyeron, `rejectedCount` cuántos se descartaron y `chunksSucceeded`
+   cuántos lotes confirmó el paso.
+
+**Ejemplo de una fila.** En [customers.csv](example/customers.csv), la línea 2 contiene
+`1,José,90.25,true`. Con la [configuración de la demo](example/customers.json), el paso
+entrega estos valores al siguiente componente.
+
+| id | name | balance | active | _ferron_chunk_id | _ferron_sequence | _ferron_action | _ferron_source_line | _ferron_rule_id |
+| ---: | --- | ---: | --- | --- | ---: | --- | ---: | --- |
+| 1 | José | 90.25 | true | chunk-1 | 1 | API | 2 | null |
+
+Aquí `API` es la acción predeterminada y `null` indica que ninguna regla coincidió.
+Para hacer una petición HTTP, configura un paso **REST Client** después de Ferron.
+
+
+## Primera prueba en Spoon
+
+1. Reinicia Spoon si estaba abierto al instalar el plugin.
+2. Abre [FerronDemo.ktr](example/FerronDemo.ktr). Conserva [customers.csv](example/customers.csv) junto al archivo KTR.
+3. Abre **Ferron CSV Input** para ver la ruta y el esquema. La variable
+   `${Internal.Transformation.Filename.Directory}` apunta al directorio de la transformación.
+4. Ejecuta la transformación o usa la vista previa del paso **Valid rows**. El paso de ejemplo
+   es un Dummy y no guarda los registros en ningún destino.
+5. En el registro busca `Ferron PARTIAL_SUCCESS`. Se leen 7 registros, se entregan 5 y se rechazan 2.
+   La línea 7 tiene el nombre vacío y la 8 coincide con la regla `inactive`.
+
+| Lote | ID de clientes entregados | Filas |
+| --- | --- | ---: |
+| chunk-1 | 1, 2 | 2 |
+| chunk-2 | 3, 4 | 2 |
+| chunk-3 | 5 | 1 |
+
+## Configurar un archivo propio
+
+Busca **Ferron CSV Input** en la categoría **Input** de Spoon. Coloca una sola copia
+del paso al inicio de la transformación. Selecciona un archivo local con encabezados.
+Puedes usar variables de Pentaho en la ruta. Cada equipo que ejecute la transformación
+debe tener instalado el plugin y acceso al archivo.
+
+Edita el JSON o pulsa **Importar JSON** y elige un archivo como
+[customers.json](example/customers.json). La configuración queda guardada en el KTR o
+repositorio. Modificar después el archivo JSON externo no cambia la transformación.
+
+- Usa `schema.columns` para declarar las columnas y `primaryKeys` para identificar los registros.
+  Los nombres de salida siguen el orden de `propertyName`. Se requiere al menos una clave primaria.
+- `chunkSize` admite un entero positivo y toma 1,000 por defecto. Un lote puede ser más pequeño
+  por los límites de lectura, las acciones o los rechazos. Ferron agrupa las filas por acción.
+  Usa `_ferron_source_line` para consultar la posición original.
+- `csvOptions` controla la lectura. Para archivos delimitados por punto y coma usa
+  `"csvOptions": {"delimiter": ";"}`. Las reglas se evalúan en orden.
+- `REJECT` excluye la fila. `API` es la acción predeterminada. Las acciones `API`, `INSERT`,
+  `UPDATE` y `UPSERT` son etiquetas para el flujo. El plugin no abre conexiones ni ejecuta
+  mutaciones. Utiliza **Switch / case** sobre `_ferron_action` para elegir el destino.
+- El paso procesa un lote a la vez y fuerza `concurrency` 1, `reportMode` metrics y
+  `errorPolicy` FAIL_FAST. El [contrato de Ferron](../docs/protocol.md) describe los campos.
+
+## Entrega de lotes
+
+Cada llamada a `putRow` entrega una fila tipada al flujo normal de PDI. El cliente confirma el lote
+al motor cuando todas sus filas han pasado por `putRow`. El identificador de lote se repite en las
+filas del mismo grupo. Esto permite reconstruirlo con pasos posteriores, pero no garantiza
+que Pentaho mantenga unido el grupo al distribuir filas entre copias. El tamaño de transacción
+y las confirmaciones de la base de datos corresponden al paso de salida.
+
+| Tipo en Ferron | Tipo en Pentaho |
+| --- | --- |
+| integer | Integer (Long) |
+| float | Number (Double) |
+| boolean | Boolean |
+| string | String |
+| date sin `format` | String, como en las transformaciones anteriores |
+| date con `format` | Date de Pentaho (`java.util.Date`) |
+| json, vector | String con JSON serializado |
+
+Los campos ausentes y los nulos JSON se entregan como valores nulos de PDI.
+El paso añade cinco columnas reservadas al final del esquema.
+
+| Campo | Uso |
+| --- | --- |
+| `_ferron_chunk_id` | Identificador dentro de la ejecución. Puede repetirse en otra ejecución. |
+| `_ferron_sequence` | Número de lote, desde 1. |
+| `_ferron_action` | Acción clasificada por Ferron. |
+| `_ferron_source_line` | Primera línea del registro en el CSV, incluida la cabecera en la numeración. |
+| `_ferron_rule_id` | Regla aplicada o nulo si se utilizó la acción predeterminada. |
+
+## Fechas para Table Output
+
+Para guardar una columna como fecha, añade `format` a su definición en **Ferron CSV Input**.
+El formato debe coincidir con el texto del CSV. Por ejemplo, para `2022-03-22`:
+
+```json
+{
+  "propertyName": "Subscription Date",
+  "dataType": "date",
+  "format": "yyyy-MM-dd",
+  "nullable": false,
+  "isPrimaryKey": false,
+  "isGenerated": false,
+  "updatable": true
+}
+```
+
+En una transformación existente, edita únicamente esa columna en el JSON del paso.
+Para el archivo de clientes de prueba también puedes importar [customers-date.json](../docs/customers-date.json).
+Importar reemplaza la configuración completa. Si personalizaste otras columnas o reglas,
+conserva tu JSON y agrega solo la propiedad `format`.
+
+1. En **Select Values → Meta-data**, elimina la conversión de texto a fecha para esa columna.
+   Si la misma fila cambiaba el nombre, conserva el renombrado en **Select & Alter**.
+2. Comprueba en la vista previa que el campo llega como `Date`. En **Table Output** verifica
+   el mapeo a una columna de fecha o de fecha y hora según corresponda.
+3. Para conservar el comportamiento anterior, omite `format` y deja la conversión en Select Values.
+
+| Formato admitido | Valor de entrada |
+| --- | --- |
+| `yyyy-MM-dd` | `2022-03-22` |
+| `dd/MM/yyyy` | `22/03/2022` |
+| `MM/dd/yyyy` | `03/22/2022` |
+| `yyyy-MM-dd HH:mm:ss` | `2022-03-22 14:05:09` |
+| `yyyy-MM-dd'T'HH:mm:ss` | `2022-03-22T14:05:09` |
+
+El formato se define por columna. `MM` indica mes y `mm`, minutos. La conversión usa la zona horaria
+de la JVM de Pentaho y el inicio del día para fechas sin hora. No se aceptan sufijos de zona horaria.
+Un formato desconocido o aplicado a otro tipo impide guardar la configuración en el diálogo.
+
+El plugin convierte los valores después de que Rust clasifica las filas. Las reglas de Ferron
+siguen comparando el texto original. Una celda vacía con `nullable: true` produce un nulo.
+Una fecha imposible, una hora inválida o un separador incorrecto causan el rechazo de la fila
+antes de entregarla. El registro muestra `INVALID_DATE`, línea, columna y formato para los primeros
+100 rechazos de fecha. El contador de rechazos del paso suma los de Rust y los de fechas.
+Si activas el modo estricto, cualquiera de estos rechazos hace fallar la transformación al final.
+
+## Rechazos, errores y cancelación
+
+El registro de ejecución incluye los totales y una muestra de diagnósticos con línea y motivo.
+El modo metrics conserva hasta 100 entradas por colección. Los registros rechazados no se envían
+al flujo normal. Esta primera versión no incluye una salida separada con las filas rechazadas.
+
+Con la opción **Marcar la transformación como fallida si se rechazan filas** desactivada,
+los rechazos de validación permiten terminar con las filas válidas. Si la activas, el paso falla
+al recibir el reporte final. Un error fatal de lectura o de entrega falla la transformación
+en ambos modos. Detener la transformación interrumpe el proceso local. Ninguno de estos
+casos revierte filas ya entregadas. Antes de repetir una ejecución comprueba el destino.
+
+## Si Spoon muestra «Unable to find class loader for plugin»
+
+En PDI 8.3, que el paso aparezca en **Input** no garantiza que Spoon pueda abrir
+el diálogo. La versión corregida usa el cargador que Pentaho registra para la
+carpeta del plugin. La prueba `-TestDialog` solicita la clase mediante
+`PluginRegistry.getClass`, como hace Spoon.
+
+Si actualizas una instalación anterior, guarda tus transformaciones, cierra Spoon
+y comprueba que solo haya una copia del plugin en `plugins/ferron-input`.
+Respalda el JAR anterior fuera de `plugins` y usa el JAR del ZIP corregido.
+Al volver a abrir Spoon, haz doble clic en **Ferron CSV Input**. Deben aparecer
+la ruta del CSV y el editor de configuración. Las transformaciones existentes
+conservan el mismo identificador de paso, `FerronInput`.
+
+## Compilar e instalar en Windows x64
+
+Desde la raíz del repositorio, con Rust, Maven, JDK 8 y una instalación de PDI 8.3:
+
+```powershell
+mvn -f java/pom.xml package
+.\pentaho\build.ps1 -PdiHome 'C:\data-integration' -JdkHome 'C:\Program Files\Java\jdk1.8.0_202' -Test -TestDialog
+```
+
+El script busca Gson 2.13.2 en el repositorio Maven local. Puedes pasar otra ubicación
+del mismo JAR con `-Gson`. La opción `-Test` ejecuta transformaciones aisladas, incluidas
+pruebas negativas que producen errores esperados en el registro. `-TestDialog` también
+prueba el diálogo SWT en una sesión gráfica. El script únicamente genera el paquete.
+
+Extrae `target/pentaho/ferron-input.zip` dentro de `plugins` de PDI conservando la carpeta
+`ferron-input`. El directorio debe contener `ferron-input.jar`, `ferron-worker.exe`,
+`lib/gson.jar` y `LICENSE`. Reinicia Spoon. No copies dependencias a la carpeta global
+`lib`. No se requiere Node.js, Python, JNI ni una instalación de Rust en el equipo de ejecución.

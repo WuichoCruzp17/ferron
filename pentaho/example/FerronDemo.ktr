@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<transformation>
+  <info>
+    <name>Ferron CSV Demo</name>
+    <trans_type>Normal</trans_type>
+    <size_rowset>1000</size_rowset>
+  </info>
+  <order>
+    <hop><from>Ferron CSV Input</from><to>Valid rows</to><enabled>Y</enabled></hop>
+  </order>
+  <step>
+    <name>Ferron CSV Input</name>
+    <type>FerronInput</type>
+    <copies>1</copies>
+    <distribute>Y</distribute>
+    <csv_path>${Internal.Transformation.Filename.Directory}/customers.csv</csv_path>
+    <config_json>{
+  "schema": {
+    "entityName": "Customer",
+    "primaryKeys": [
+      "id"
+    ],
+    "columns": [
+      {
+        "propertyName": "id",
+        "dataType": "integer",
+        "nullable": false,
+        "isPrimaryKey": true,
+        "isGenerated": false,
+        "updatable": false
+      },
+      {
+        "propertyName": "name",
+        "dataType": "string",
+        "nullable": false,
+        "isPrimaryKey": false,
+        "isGenerated": false,
+        "updatable": true
+      },
+      {
+        "propertyName": "balance",
+        "dataType": "float",
+        "nullable": false,
+        "isPrimaryKey": false,
+        "isGenerated": false,
+        "updatable": true
+      },
+      {
+        "propertyName": "active",
+        "dataType": "boolean",
+        "nullable": false,
+        "isPrimaryKey": false,
+        "isGenerated": false,
+        "updatable": true
+      }
+    ]
+  },
+  "rules": [
+    {
+      "id": "inactive",
+      "condition": {
+        "field": "active",
+        "operator": "equals",
+        "value": "false"
+      },
+      "action": "REJECT"
+    }
+  ],
+  "defaultAction": "API",
+  "chunkSize": 2
+}</config_json>
+    <fail_on_reject>N</fail_on_reject>
+    <GUI><xloc>96</xloc><yloc>96</yloc><draw>Y</draw></GUI>
+  </step>
+  <step>
+    <name>Valid rows</name>
+    <type>Dummy</type>
+    <copies>1</copies>
+    <distribute>Y</distribute>
+    <GUI><xloc>336</xloc><yloc>96</yloc><draw>Y</draw></GUI>
+  </step>
+</transformation>

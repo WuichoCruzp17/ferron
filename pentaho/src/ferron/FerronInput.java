@@ -1,0 +1,143 @@
+package ferron;
+
+import com.google.gson.*;
+import java.nio.file.*;
+import org.pentaho.di.core.exception.*;
+import org.pentaho.di.core.row.*;
+import org.pentaho.di.trans.*;
+import org.pentaho.di.trans.step.*;
+
+public final class FerronInput extends BaseStep implements StepInterface {
+    private volatile Process worker;
+    private long dateRejections;
+    private long delivered;
+
+    FerronInput(StepMeta meta, StepDataInterface data, int copy, TransMeta tm, Trans trans) {
+        super(meta, data, copy, tm, trans);
+    }
+
+    private static Path executable() throws Exception {
+        Path jar = Paths.get(FerronInput.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+        String filename = java.io.File.separatorChar == '\\' ? "ferron-worker.exe" : "ferron-worker";
+        Path binary = jar.resolveSibling(filename);
+        if (!Files.isRegularFile(binary) || !Files.isExecutable(binary))
+            throw new KettleException("Missing Ferron worker: " + binary);
+        return binary;
+    }
+
+    @Override public void stopRunning(StepMetaInterface meta, StepDataInterface data) throws KettleException {
+        super.stopRunning(meta, data);
+        Process running = worker;
+        if (running != null) running.destroyForcibly();
+    }
+
+    @Override public boolean processRow(StepMetaInterface meta, StepDataInterface data) throws KettleException {
+        FerronInputMeta input = (FerronInputMeta) meta;
+        try {
+            if (getStepMeta().getCopies() != 1 || getUniqueStepCountAcrossSlaves() > 1)
+                throw new KettleException("Ferron CSV Input requires a single step copy");
+            String source = environmentSubstitute(input.csv);
+            if (source == null || source.trim().isEmpty()) throw new KettleException("CSV path is required");
+            JsonObject config = input.options();
+            RowMetaInterface layout = FerronInputMeta.layout(config, getStepname());
+            JsonArray columns = config.getAsJsonObject("schema").getAsJsonArray("columns");
+            String[] types = new String[columns.size()];
+            DateColumn[] dates = new DateColumn[columns.size()];
+            for (int i = 0; i < types.length; i++) {
+                JsonObject column = columns.get(i).getAsJsonObject();
+                types[i] = column.get("dataType").getAsString();
+                dates[i] = DateColumn.from(column);
+                // Only the local options copy is modified. Keep the format in the KTR.
+                column.remove("format");
+            }
+            Path path = source.startsWith("file:") ? Paths.get(java.net.URI.create(source.replace(" ", "%20"))) : Paths.get(source);
+            JsonObject report = Ferron.executeTracked(executable(), path, config, chunk -> {
+                long accepted = 0;
+                records: for (JsonElement element : chunk.items()) {
+                    if (isStopped()) throw new InterruptedException("Transformation stopped");
+                    JsonObject item = element.getAsJsonObject();
+                    JsonObject payload = item.getAsJsonObject("payload");
+                    Object[] row = new Object[layout.size()];
+                    int i = 0;
+                    for (; i < types.length; i++) {
+                        String name = layout.getValueMeta(i).getName();
+                        JsonElement value = payload.get(name);
+                        if (dates[i] == null) {
+                            row[i] = convert(value, types[i]);
+                            continue;
+                        }
+                        try {
+                            row[i] = dates[i].parse(value);
+                        } catch (java.time.DateTimeException invalid) {
+                            dateRejections++;
+                            if (dateRejections <= 100) {
+                                logBasic("Rejected CSV line " + item.get("sourceLine") +
+                                        " INVALID_DATE field=" + name + " format=" + dates[i].pattern);
+                            }
+                            continue records;
+                        }
+                    }
+                    row[i++] = chunk.chunkId();
+                    row[i++] = chunk.sequence();
+                    row[i++] = chunk.action();
+                    row[i++] = item.get("sourceLine").getAsLong();
+                    row[i] = convert(item.get("ruleId"), "string");
+                    putRow(layout, row);
+                    incrementLinesInput();
+                    accepted++;
+                    delivered++;
+                }
+                return accepted;
+            }, process -> {
+                worker = process;
+                if (isStopped()) process.destroyForcibly();
+            });
+            if (!isStopped()) checkReport(report, input.strict);
+            setOutputDone();
+            return false;
+        } catch (Exception e) {
+            if (isStopped()) return false;
+            throw new KettleException("Ferron CSV Input: " + e.getMessage(), e);
+        } finally {
+            worker = null;
+        }
+    }
+
+    private static Object convert(JsonElement value, String type) {
+        if (value == null || value.isJsonNull()) return null;
+        switch (type) {
+            case "integer": return value.getAsLong();
+            case "float": return value.getAsDouble();
+            case "boolean": return value.getAsBoolean();
+            case "json": case "vector": return value.toString();
+            default: return value.getAsString();
+        }
+    }
+
+    private void checkReport(JsonObject report, boolean strict) throws KettleException {
+        JsonObject metrics = report.getAsJsonObject("metrics");
+        long workerRejections = metrics.get("rejectedCount").getAsLong();
+        long rejected = workerRejections + dateRejections;
+        setLinesInput(metrics.get("totalRead").getAsLong());
+        setLinesRejected(rejected);
+        String status = report.get("status").getAsString();
+        if (dateRejections == 0) {
+            logBasic("Ferron " + status + " " + metrics);
+        } else {
+            if ("COMPLETED".equals(status)) status = "PARTIAL_SUCCESS";
+            // The worker counts all dispatched items. Only putRow confirms PDI delivery.
+            logBasic("Ferron " + status + " totalRead=" + getLinesInput() + " delivered=" + delivered +
+                    " rejectedCount=" + rejected + " workerRejected=" + workerRejections +
+                    " invalidDates=" + dateRejections + " chunksProcessed=" + metrics.get("chunksProcessed"));
+        }
+        for (JsonElement entry : report.getAsJsonArray("items")) {
+            JsonObject item = entry.getAsJsonObject();
+            if ("REJECTED".equals(item.get("status").getAsString()))
+                logBasic("Rejected CSV line " + item.get("sourceLine") + " " + item.get("errors"));
+        }
+        if (report.getAsJsonArray("errors").size() > 0 ||
+                !("COMPLETED".equals(status) || ("PARTIAL_SUCCESS".equals(status) && rejected > 0 && !strict))) {
+            throw new KettleException("Ferron " + status + ", rejected=" + rejected + ", errors=" + report.get("errors"));
+        }
+    }
+}
