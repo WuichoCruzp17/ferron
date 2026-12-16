@@ -31,19 +31,19 @@ pub enum BatchEngineError {
 
 #[derive(Debug, Serialize)]
 #[serde(tag = "state", rename_all = "camelCase")]
-pub enum BatchNextWork {
-    Work { work: ClassifiedBatchChunk },
+pub enum BatchNextWork<P = BTreeMap<String, Value>> {
+    Work { work: ClassifiedBatchChunk<P> },
     Waiting,
     Complete,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ClassifiedBatchChunk {
+pub struct ClassifiedBatchChunk<P = BTreeMap<String, Value>> {
     pub chunk_id: String,
     pub sequence: u64,
     pub action: BatchAction,
-    pub items: Vec<ClassifiedBatchItem>,
+    pub items: Vec<ClassifiedBatchItem<P>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -172,8 +172,8 @@ pub struct BatchChunkOutcome {
     pub result_count: Option<u64>,
 }
 
-struct PendingChunk {
-    chunk: ClassifiedBatchChunk,
+struct PendingChunk<P> {
+    chunk: ClassifiedBatchChunk<P>,
 }
 
 // Completion needs counts and report metadata, never the dispatched payloads.
@@ -183,13 +183,30 @@ struct InFlightChunk {
     items: Vec<BatchItemOutcome>,
 }
 
-pub struct BatchEngine {
+/// Storage for a validated row. The default engine keeps the named payload API.
+pub trait RecordPayload: Default {
+    fn with_width(width: usize) -> Self;
+    fn set(&mut self, index: usize, name: &str, value: Value);
+}
+
+impl RecordPayload for BTreeMap<String, Value> {
+    fn with_width(_: usize) -> Self {
+        Self::new()
+    }
+    fn set(&mut self, _: usize, name: &str, value: Value) {
+        self.insert(name.to_owned(), value);
+    }
+}
+
+pub type BatchEngine = Engine<BTreeMap<String, Value>>;
+
+pub struct Engine<P> {
     profile: Option<Profile>,
     config: BatchConfig,
     source: Option<Source>,
     column_indices: Vec<Option<usize>>,
     rule_indices: Vec<Option<usize>>,
-    pending: VecDeque<PendingChunk>,
+    pending: VecDeque<PendingChunk<P>>,
     in_flight: HashMap<String, InFlightChunk>,
     next_chunk_sequence: u64,
     metrics: BatchExecutionMetrics,
@@ -203,7 +220,7 @@ pub struct BatchEngine {
     started_at: Instant,
 }
 
-impl BatchEngine {
+impl<P: RecordPayload> Engine<P> {
     pub fn open(
         path: impl AsRef<Path>,
         config_json: &str,
@@ -325,7 +342,7 @@ impl BatchEngine {
         Ok(())
     }
 
-    pub fn next_work(&mut self) -> Result<BatchNextWork, BatchEngineError> {
+    pub fn next_work(&mut self) -> Result<BatchNextWork<P>, BatchEngineError> {
         self.observe_cancellation();
 
         if self.stop_scheduling {
@@ -551,7 +568,7 @@ impl BatchEngine {
 
     fn process_csv_chunk(&mut self, csv_chunk: CsvChunk) {
         let start = self.profile.as_ref().map(|_| Instant::now());
-        let mut groups: Vec<(BatchAction, Vec<ClassifiedBatchItem>)> = Vec::new();
+        let mut groups: Vec<(BatchAction, Vec<ClassifiedBatchItem<P>>)> = Vec::new();
         for record in csv_chunk.records {
             self.metrics.total_read += 1;
             let classify = self.profile.as_ref().map(|_| Instant::now());
@@ -608,7 +625,7 @@ impl BatchEngine {
     fn classify_record(
         &mut self,
         mut record: RawBatchRecord,
-    ) -> (Option<ClassifiedBatchItem>, Vec<BatchStructuredError>) {
+    ) -> (Option<ClassifiedBatchItem<P>>, Vec<BatchStructuredError>) {
         let record_index = record.position.record_number;
         let source_position = BatchSourcePosition {
             record_number: record.position.record_number.to_string(),
@@ -640,7 +657,7 @@ impl BatchEngine {
                     source_position,
                     record_identifier: None,
                     action: BatchAction::Reject,
-                    payload: BTreeMap::new(),
+                    payload: P::default(),
                     rule_id: None,
                 }),
                 errors,
@@ -663,9 +680,17 @@ impl BatchEngine {
             p.rules += t.elapsed();
         }
         let fields = self.profile.as_ref().map(|_| Instant::now());
-        let mut payload = BTreeMap::new();
+        let mut payload = P::with_width(self.column_indices.len());
+        let mut identifier = BTreeMap::new();
         let mut issues = Vec::new();
-        for (column, index) in self.config.schema.columns.iter().zip(&self.column_indices) {
+        for (slot, (column, index)) in self
+            .config
+            .schema
+            .columns
+            .iter()
+            .zip(&self.column_indices)
+            .enumerate()
+        {
             let Some(raw_value) = index.and_then(|i| record.values.get_mut(i)) else {
                 if !column.nullable && !column.is_generated {
                     issues.push(field_error(
@@ -686,7 +711,11 @@ impl BatchEngine {
             }
             match convert_value(column, raw_value) {
                 Ok(value) => {
-                    payload.insert(column.property_name.clone(), value);
+                    // Config validation guarantees that these flags match primaryKeys.
+                    if column.is_primary_key {
+                        identifier.insert(column.property_name.clone(), value.clone());
+                    }
+                    payload.set(slot, &column.property_name, value);
                 }
                 Err(message) => issues.push(field_error(
                     &column.property_name,
@@ -699,7 +728,8 @@ impl BatchEngine {
         if let (Some(p), Some(t)) = (&mut self.profile, fields) {
             p.fields += t.elapsed();
         }
-        let record_identifier = self.extract_identifier(&payload);
+        let record_identifier =
+            (identifier.len() == self.config.schema.primary_keys.len()).then_some(identifier);
         if !issues.is_empty() {
             return (
                 Some(ClassifiedBatchItem {
@@ -744,12 +774,7 @@ impl BatchEngine {
         }
 
         if matches!(action, BatchAction::Update | BatchAction::Upsert)
-            && self
-                .config
-                .schema
-                .primary_keys
-                .iter()
-                .any(|property| !payload.contains_key(property))
+            && record_identifier.is_none()
         {
             return (
                 Some(ClassifiedBatchItem {
@@ -781,18 +806,6 @@ impl BatchEngine {
             }),
             Vec::new(),
         )
-    }
-
-    fn extract_identifier(
-        &self,
-        payload: &BTreeMap<String, Value>,
-    ) -> Option<BTreeMap<String, Value>> {
-        let mut identifier = BTreeMap::new();
-        for property in &self.config.schema.primary_keys {
-            let value = payload.get(property)?;
-            identifier.insert(property.clone(), value.clone());
-        }
-        Some(identifier)
     }
 
     fn register_action_success(&mut self, action: BatchAction, count: u64) {
@@ -835,7 +848,7 @@ impl BatchEngine {
         }
     }
 
-    fn report_items(&self, items: &[ClassifiedBatchItem]) -> Vec<BatchItemOutcome> {
+    fn report_items(&self, items: &[ClassifiedBatchItem<P>]) -> Vec<BatchItemOutcome> {
         items
             .iter()
             .take(self.sample_capacity(self.items.len()))
@@ -881,7 +894,7 @@ impl BatchEngine {
         });
     }
 
-    fn end_of_source(&mut self) -> BatchNextWork {
+    fn end_of_source(&mut self) -> BatchNextWork<P> {
         if self.in_flight.is_empty() {
             BatchNextWork::Complete
         } else {

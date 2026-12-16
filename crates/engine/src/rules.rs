@@ -114,13 +114,13 @@ impl BatchRuleCondition {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ClassifiedBatchItem {
+pub struct ClassifiedBatchItem<P = std::collections::BTreeMap<String, Value>> {
     pub record_index: u64,
     pub source_line: u64,
     pub source_position: super::config::BatchSourcePosition,
     pub record_identifier: Option<std::collections::BTreeMap<String, Value>>,
     pub action: BatchAction,
-    pub payload: std::collections::BTreeMap<String, Value>,
+    pub payload: P,
     pub rule_id: Option<String>,
 }
 

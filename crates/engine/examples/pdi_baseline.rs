@@ -1,4 +1,4 @@
-use ferron_engine::{engine::BatchWorkCompletion, BatchAction, BatchEngine, BatchNextWork};
+use ferron_engine::{BatchAction, BatchEngine, BatchNextWork, engine::BatchWorkCompletion};
 use serde_json::json;
 use std::{env, fs, time::Instant};
 

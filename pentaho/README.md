@@ -275,3 +275,11 @@ del lote anterior. Java también puede estar esperando mientras Rust
 trabaja. Evita sumar los tiempos de ambos procesos. Consulta la
 [guía de contadores y resultados](PERFORMANCE.md#phase-8--detailed-rust-and-java-timings).
 Desmarca la casilla para desactivar ambos informes de diagnóstico.
+
+### Optimización de memoria en la fase 9
+
+El motor prepara los valores en el orden del esquema y evita copiar los
+nombres de las columnas en cada fila del formato posicional. Instala el JAR
+y el ejecutable del mismo ZIP. Se conserva la configuración de cada paso.
+La [comparación de la fase 9](PERFORMANCE.md#phase-9--reducing-per-row-allocations)
+incluye los tiempos y la memoria de Rust y Java con salida Dummy.

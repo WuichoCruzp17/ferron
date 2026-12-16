@@ -1,5 +1,8 @@
+mod ordered;
 mod positional;
+use ferron_engine::engine::{ClassifiedBatchChunk, Engine, RecordPayload};
 use ferron_engine::{BatchConfig, BatchEngine, BatchNextWork};
+use ordered::Ordered;
 use positional::positional;
 use serde::Serialize;
 use std::io::{self, BufRead};
@@ -21,22 +24,40 @@ pub fn run(
     let mut lines = io::stdin().lock().lines();
     let config = lines.next().ok_or("Missing configuration")??;
     let enabled = out.io_stats().is_some();
-    let mut engine =
-        BatchEngine::open_with_profiling(path, &config, Default::default(), prefetch, enabled)?;
-    let mut send = Duration::ZERO;
-    let mut wait = Duration::ZERO;
-    let mut complete = Duration::ZERO;
-    let columns = if use_rows {
+    if use_rows {
+        let engine = Engine::<Ordered>::open_with_profiling(
+            path,
+            &config,
+            Default::default(),
+            prefetch,
+            enabled,
+        )?;
         let columns = serde_json::from_str::<BatchConfig>(&config)?.schema.columns;
         let fields: Vec<_> = columns
             .iter()
             .map(|c| (&c.property_name, &c.data_type))
             .collect();
         out.send("positionalV1", fields)?;
-        Some(columns)
+        drive(engine, lines, out, |out, work| {
+            out.send("work", positional(work, &columns))
+        })
     } else {
-        None
-    };
+        let engine =
+            BatchEngine::open_with_profiling(path, &config, Default::default(), prefetch, enabled)?;
+        drive(engine, lines, out, |out, work| out.send("work", work))
+    }
+}
+
+fn drive<P: RecordPayload, S: Sender>(
+    mut engine: Engine<P>,
+    mut lines: impl Iterator<Item = io::Result<String>>,
+    out: &mut S,
+    send_work: impl Fn(&mut S, &ClassifiedBatchChunk<P>) -> io::Result<()>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let enabled = out.io_stats().is_some();
+    let mut send = Duration::ZERO;
+    let mut wait = Duration::ZERO;
+    let mut complete = Duration::ZERO;
     let initial = out.io_stats();
     let loop_start = enabled.then(Instant::now);
     let mut next_work = Duration::ZERO;
@@ -50,11 +71,7 @@ pub fn run(
         match next {
             BatchNextWork::Work { work } => {
                 let start = enabled.then(Instant::now);
-                if let Some(columns) = &columns {
-                    out.send("work", positional(&work, columns))?;
-                } else {
-                    out.send("work", &work)?;
-                }
+                send_work(out, &work)?;
                 if let Some(t) = start {
                     send += t.elapsed();
                 }

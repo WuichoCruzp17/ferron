@@ -456,3 +456,88 @@ Keep the prefetch mode fixed during a profile comparison. The script writes
 `results.csv`, `profiles.csv` and individual logs to its run folder in
 `target`. Filter by `task=time` to exclude verification passes. Disable
 profiling for routine throughput measurements.
+
+## Phase 9 — Reducing per-row allocations
+
+The positional JSON and MessagePack workers now store validated values in a
+vector in schema order. A missing property is distinct from an explicit JSON
+null. Each row is serialized directly from those values without building a
+second vector for the batch. For the 12-column customer fixture, this removes
+24 million payload key copies over two million valid rows. Primary-key values
+and diagnostic metadata are still retained separately.
+
+The default Rust `BatchEngine` uses named maps. Public Java, Python and
+TypeScript clients keep their existing payload contracts. The JNI prototype
+still reads named payloads. The measurements below cover the positional JSON worker used by PDI. The new package needs no KTR or
+JSON changes and retains the existing prefetch and profiling switches.
+
+### Controlled comparison
+
+PDI 8.3, JDK 8u202, 2 GiB heap, 2,000,000 customer rows, 12 typed fields,
+one formatted date, no custom rules, prefetch on, 4,000 batches of 500.
+Each run started a fresh JVM with Dummy output. The execution order was
+8/9, 9/8, 8/9. Timings exclude JVM startup, the verification pass and
+PostgreSQL. The phase 8 reference was the saved build from that phase.
+
+| Version | Run 1 (s) | Run 2 (s) | Run 3 (s) | Median (s) | Rows/s at median |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Phase 8 | 18.754 | 15.726 | 16.431 | 16.431 | 121,721 |
+| Phase 9 | 11.737 | 11.484 | 11.217 | 11.484 | 174,155 |
+
+Median time fell by 30.11% and throughput increased by 43.08%. Throughput
+is 2,000,000 divided by the median elapsed seconds. The three phase 9 runs
+all exceeded 150,000 rows/s. These are results for this fixture and host.
+
+| Version | Rust peak MiB (three runs) | JVM peak MiB (three runs) |
+| --- | --- | --- |
+| Phase 8 | 6.8, 6.7, 6.7 | 191.4, 190.6, 197.5 |
+| Phase 9 | 5.6, 5.5, 5.5 | 206.3, 289.7, 201.3 |
+
+Median peak working set fell from 6.7 to 5.5 MiB for Rust and rose from
+191.4 to 206.3 MiB for Java. The largest Java observation in these six runs was 289.7 MiB.
+These Windows process peaks include runtime memory. They cannot establish
+a reduction in total memory use or the cause of Java heap variation.
+
+### Stage timings from separate profiled runs
+
+| Counter (ms) | Phase 8 | Phase 9 |
+| --- | ---: | ---: |
+| Rust nextWorkMs | 5,542 | 2,616 |
+| Rust validateConvertMs | 3,761 | 1,404 |
+| Rust recordOtherMs | 1,322 | 778 |
+| Rust encodeMs | 2,535 | 1,415 |
+| Rust releaseMs | 2,654 | 1,352 |
+| Rust pipeWriteMs | 2,759 | 3,104 |
+| Java pipeReadMs | 10,024 | 5,045 |
+| Java decodeMs | 3,845 | 3,906 |
+| Java prepareRowsMs | 1,067 | 1,125 |
+| Java putRowMs | 736 | 769 |
+
+Each column is a single observation. The counters overlap as described in
+phase 8. Identifier construction moved into the field loop in phase 9,
+so use nextWorkMs to compare overall preparation cost. Both builds emitted
+696,188,402 bytes of work messages. The change reduced encoding work while
+keeping the wire layout. Java decoding remains a candidate for optimization.
+
+A separate verification pass matched the phase 8 SHA-256 digest over all
+12 typed fields in row order. The protocol regression test covers reordered
+columns, absent values, nested JSON, explicit nulls, composite primary keys
+and rejected rows, with prefetch both on and off.
+
+After moving worker-only code out of the shared JNI module, a final package
+check took 10.486 s (JVM peak 290.8 MiB, Rust peak 5.8 MiB). Its verification
+pass matched the same digest. This extra run is excluded from the paired
+comparison above.
+
+### Reproduce on Windows
+
+Use separate extracted phase 8 and phase 9 plugin directories. Set
+`-PluginDir` to the corresponding `ferron-input` directory for each run.
+Keep profiling off for the six timing runs. The following examples use
+the current build.
+
+```powershell
+.\pentaho\build.ps1 -Test -TestDialog
+.\scripts\pdi\chunks.ps1 -Csv docs\customers.csv -Config docs\customers-date.json -Sizes 500 -Prefetch -Rounds 3
+.\scripts\pdi\chunks.ps1 -Csv docs\customers.csv -Config docs\customers-date.json -Sizes 500 -Prefetch -Profile -VerifySize 500
+```

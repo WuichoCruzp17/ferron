@@ -11,11 +11,19 @@ fn exchange(messages: &[Value], success: bool) -> Vec<Value> {
 }
 
 fn exchange_with_args(messages: &[Value], success: bool, args: &[&str]) -> Vec<Value> {
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/contract/input.csv");
+    exchange_on(&path, messages, success, args)
+}
+
+fn exchange_on(
+    path: &std::path::Path,
+    messages: &[Value],
+    success: bool,
+    args: &[&str],
+) -> Vec<Value> {
     let mut child = Command::new(env!("CARGO_BIN_EXE_ferron-worker"))
-        .arg(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/contract/input.csv"
-        ))
+        .arg(path)
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -195,5 +203,43 @@ fn worker_profiling_is_opt_in_and_preserves_payloads_and_reports() {
             body.remove("durationMs");
         }
         assert_eq!(normal, measured);
+    }
+}
+
+#[test]
+fn positional_rows_keep_missing_distinct_from_null_and_preserve_composite_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cells.csv");
+    std::fs::write(&path, "note,name,id\nnull,A,001\n[1],B,2\ninvalid,C,3\n").unwrap();
+    let mut request = config();
+    request["reportMode"] = json!("full");
+    request["schema"]["primaryKeys"] = json!(["name", "id"]);
+    request["schema"]["columns"][1]["isPrimaryKey"] = json!(true);
+    request["schema"]["columns"][2]["dataType"] = json!("json");
+    let mut absent = request["schema"]["columns"][2].clone();
+    absent["propertyName"] = json!("absent");
+    request["schema"]["columns"]
+        .as_array_mut()
+        .unwrap()
+        .insert(1, absent);
+    let reply = json!({"chunkId":"chunk-1","started":true,"succeeded":true,"affectedRows":2});
+    let input = [request, reply];
+    let objects = exchange_on(&path, &input, true, &[]);
+    let items = &objects[0]["work"]["items"];
+    assert_eq!(items[0]["payload"], json!({"id":1,"name":"A","note":null}));
+    for flag in ["--positional-v1", "--positional-v1-prefetch"] {
+        let output = exchange_on(&path, &input, true, &[flag]);
+        let rows = &output[1]["work"]["rows"];
+        assert_eq!(rows[0][5], json!([1, null, "A", null]));
+        assert_eq!(rows[1][5], json!([2, null, "B", [1]]));
+        for i in 0..2 {
+            assert_eq!(rows[i][6], json!([1]));
+            assert_eq!(rows[i][3], items[i]["recordIdentifier"]);
+        }
+        assert_eq!(rows[0][3], json!({"id":1,"name":"A"}));
+        let report = &output[2]["report"];
+        assert_eq!(report["metrics"]["rejectedCount"], 1);
+        assert_eq!(report["items"], objects[1]["report"]["items"]);
+        assert_eq!(report["metrics"], objects[1]["report"]["metrics"]);
     }
 }
