@@ -13,10 +13,35 @@ import org.pentaho.di.ui.trans.step.BaseStepDialog;
 
 public class FerronInputDialog extends BaseStepDialog implements StepDialogInterface {
     private final FerronInputMeta meta;
+    private final TransMeta transformation;
+    private static final Gson PRETTY = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
+
+    private static String batchSize(JsonObject options) {
+        return options.has("chunkSize") ? options.get("chunkSize").toString() : "1000";
+    }
+
+    // The JSON remains the only persisted source of the batch size.
+    private static void applyBatchSize(Text config, Text size) {
+        String text = size.getText().trim();
+        if (!text.matches("[1-9][0-9]*"))
+            throw new IllegalArgumentException("El tamaño del lote debe ser un entero positivo.");
+        JsonObject options = JsonParser.parseString(config.getText()).getAsJsonObject();
+        if (text.equals(batchSize(options))) return;
+        long count = Long.parseLong(text);
+        options.addProperty("chunkSize", count);
+        JsonObject csv = options.has("csvOptions") ? options.getAsJsonObject("csvOptions") : new JsonObject();
+        long limit = csv.has("chunkSize") ? csv.get("chunkSize").getAsLong() : 1000;
+        if (count > limit) {
+            csv.addProperty("chunkSize", count);
+            options.add("csvOptions", csv);
+        }
+        config.setText(PRETTY.toJson(options));
+    }
 
     public FerronInputDialog(Shell parent, Object input, TransMeta trans, String name) {
         super(parent, (org.pentaho.di.trans.step.BaseStepMeta) input, trans, name);
         meta = (FerronInputMeta) input;
+        transformation = trans;
     }
 
     private void label(String text) {
@@ -61,6 +86,38 @@ public class FerronInputDialog extends BaseStepDialog implements StepDialogInter
         Button load = button("Importar JSON…", SWT.PUSH);
         Text config = new Text(shell, SWT.MULTI | SWT.BORDER | SWT.H_SCROLL | SWT.V_SCROLL);
         config.setLayoutData(new GridData(SWT.FILL, SWT.FILL, true, true, 3, 1));
+        config.setData("id", "config");
+        Group performance = new Group(shell, SWT.NONE);
+        performance.setText("Rendimiento");
+        performance.setLayout(new GridLayout(2, false));
+        performance.setLayoutData(new GridData(SWT.FILL, SWT.CENTER, true, false, 3, 1));
+        new Label(performance, SWT.NONE).setText("Tamaño del lote (filas)");
+        Text size = new Text(performance, SWT.BORDER);
+        size.setData("id", "size");
+        size.setLayoutData(new GridData(110, SWT.DEFAULT));
+        size.setToolTipText("Actualiza chunkSize en el JSON y eleva el límite de lectura si es necesario.");
+        Button prefetch = new Button(performance, SWT.CHECK);
+        prefetch.setData("id", "prefetch");
+        prefetch.setText("Activar lectura anticipada (Prefetch)");
+        prefetch.setSelection(meta.prefetchEnabled());
+        Button profile = new Button(performance, SWT.CHECK);
+        profile.setData("id", "profile");
+        profile.setText("Activar estadísticas de rendimiento");
+        profile.setSelection(meta.profileEnabled(transformation));
+        profile.setToolTipText("Muestra tiempos de lectura, conversión y entrega en el registro básico.");
+        config.addModifyListener(event -> {
+            try {
+                size.setEnabled(true);
+                size.setText(batchSize(JsonParser.parseString(config.getText()).getAsJsonObject()));
+            } catch (RuntimeException incomplete) {
+                size.setEnabled(false);
+                size.setText("");
+            }
+        });
+        size.addListener(SWT.FocusOut, event -> {
+            try { applyBatchSize(config, size); }
+            catch (RuntimeException invalid) { /* Aceptar reports errors. Cancel must remain available. */ }
+        });
         config.setText(meta.config == null ? "" : meta.config);
         load.addListener(SWT.Selection, event -> {
             FileDialog dialog = new FileDialog(shell, SWT.OPEN);
@@ -69,8 +126,7 @@ public class FerronInputDialog extends BaseStepDialog implements StepDialogInter
             if (file == null) return;
             try {
                 String text = new String(Files.readAllBytes(Paths.get(file)), UTF_8);
-                config.setText(new GsonBuilder().setPrettyPrinting().create()
-                        .toJson(JsonParser.parseString(text).getAsJsonObject()));
+                config.setText(PRETTY.toJson(JsonParser.parseString(text).getAsJsonObject()));
             } catch (Exception e) { error(e); }
         });
         Button strict = button("Marcar la transformación como fallida si se rechazan filas", SWT.CHECK);
@@ -84,6 +140,22 @@ public class FerronInputDialog extends BaseStepDialog implements StepDialogInter
         Button ok = button("Aceptar", SWT.PUSH);
         ok.setLayoutData(new GridData(SWT.RIGHT, SWT.CENTER, true, false));
         Button cancel = button("Cancelar", SWT.PUSH);
+        cancel.setData("id", "cancel");
+        String dateHint = hint.getText();
+        Runnable validateSize = () -> {
+            String value = size.getText().trim();
+            boolean valid = value.matches("[1-9][0-9]*");
+            if (valid) {
+                try { Long.parseLong(value); }
+                catch (NumberFormatException overflow) { valid = false; }
+            }
+            ok.setEnabled(valid);
+            hint.setText(valid ? dateHint : (size.isEnabled()
+                    ? "El tamaño del lote debe ser un entero positivo."
+                    : "Revisa la sintaxis del JSON para editar el tamaño del lote."));
+        };
+        size.addModifyListener(e -> validateSize.run());
+        validateSize.run();
         stepname = null;
         cancel.addListener(SWT.Selection, e -> shell.close());
         ok.addListener(SWT.Selection, event -> {
@@ -91,18 +163,21 @@ public class FerronInputDialog extends BaseStepDialog implements StepDialogInter
                 if (csv.getText().trim().isEmpty() || name.getText().trim().isEmpty())
                     throw new IllegalArgumentException("Indica un nombre y un archivo CSV.");
                 FerronInputMeta edited = new FerronInputMeta();
+                if (size.isEnabled()) applyBatchSize(config, size);
                 edited.config = config.getText();
                 FerronInputMeta.layout(edited.options(), name.getText());
                 stepname = name.getText().trim();
                 meta.csv = csv.getText().trim();
                 meta.config = edited.config;
                 meta.strict = strict.getSelection();
+                meta.prefetch = prefetch.getSelection();
+                meta.profile = profile.getSelection();
                 meta.setChanged();
                 shell.close();
             } catch (Exception e) { error(e); }
         });
         shell.setDefaultButton(ok);
-        shell.setSize(780, 560);
+        shell.setSize(820, 660);
         shell.open();
         Display display = shell.getDisplay();
         while (!shell.isDisposed()) {

@@ -7,13 +7,13 @@ import java.util.function.Consumer;
 // Built only in the isolated benchmark plugin.
 final class BenchmarkTransport {
     static JsonObject executeTrackedRows(Path worker, Path csv, JsonObject config,
-            Ferron.Dispatcher dispatcher, Consumer<Process> started, Ferron.Decoder decoder)
+            Ferron.Dispatcher dispatcher, Consumer<Process> started, Ferron.Decoder decoder, boolean prefetch)
             throws Exception {
         String mode = System.getProperty("bench.transport");
         System.out.println("Ferron benchmark transport=" + mode);
         switch (mode) {
             case "json":
-                return Ferron.executeTrackedRows(worker, csv, config, dispatcher, started, decoder);
+                return Ferron.executeTrackedRows(worker, csv, config, dispatcher, started, decoder, prefetch);
             case "msgpack":
                 return Ferron.run(worker.resolveSibling("ferron-msgpack.exe"), csv, config,
                         "--msgpack-v1", dispatcher, new MessagePackClient(), started, true);

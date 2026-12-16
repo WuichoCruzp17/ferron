@@ -62,7 +62,8 @@ public final class FerronInput extends BaseStep implements StepInterface {
                 column.remove("format");
             }
             Path path = source.startsWith("file:") ? Paths.get(java.net.URI.create(source.replace(" ", "%20"))) : Paths.get(source);
-            boolean profile = "true".equalsIgnoreCase(getVariable("FERRON_PROFILE", "false"));
+            boolean profile = input.profileEnabled(this);
+            boolean prefetch = input.prefetchEnabled();
             long start = System.nanoTime();
             JsonObject report = Ferron.executeTrackedRows(executable(), path, config, chunk -> {
                 long entered = System.nanoTime();
@@ -111,10 +112,11 @@ public final class FerronInput extends BaseStep implements StepInterface {
             }, process -> {
                 worker = process;
                 if (isStopped()) process.destroyForcibly();
-            }, profile ? this::timedReader : PdiJson::open);
+            }, profile ? this::timedReader : PdiJson::open, prefetch);
             if (profile) {
                 long total = System.nanoTime() - start;
-                logBasic("Ferron profile rows=" + delivered + " totalMs=" + total / 1000000
+                logBasic("Ferron profile rows=" + delivered + " prefetch=" + prefetch
+                        + " totalMs=" + total / 1000000
                         + " receiveAndDecodeMs=" + receiveNanos / 1000000
                         + " prepareRowsMs=" + (dispatchNanos - putNanos) / 1000000
                         + " putRowMs=" + putNanos / 1000000

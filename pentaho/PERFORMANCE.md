@@ -11,7 +11,7 @@ object payloads with either transport.
 
 1. Use a separate transformation containing only Ferron CSV Input and Dummy.
    Remove Table output before running. The customer load uses table truncation.
-2. Start the PDI JVM with `-DFERRON_PROFILE=true` for diagnostic runs.
+2. Enable **Activar estadísticas de rendimiento** in the step for diagnostic runs.
    Look for `Ferron profile` in the Basic log. The default is off. Use unprofiled
    runs for performance comparisons because timing every putRow adds overhead.
 3. Save the step's JSON options to a file. From the repository root run the
@@ -282,7 +282,7 @@ outstanding acknowledgement. Only consumed blocks count toward the report.
 The reader can advance the underlying file even when its last block is
 discarded on cancellation or failure.
 
-The default is sequential. With `-DFERRON_PREFETCH=true` the Java PDI
+The default is sequential. With prefetch enabled the Java PDI
 adapter requests `--positional-v1-prefetch` from the bundled worker.
 Ordinary Java, Python and TypeScript calls keep their existing behavior.
 The Rust entry point is `BatchEngine::open_with_prefetch`. Callers using
@@ -323,3 +323,19 @@ compares the two customer digests after the timed runs.
 
 Use `-Prefetch` alone for a prefetch-only sweep. Omit both switches to
 run sequentially. The two switches are mutually exclusive.
+
+## Step-specific settings in Spoon
+
+Use the **Rendimiento** section in Ferron CSV Input to set the batch size,
+prefetch and profiling independently for each step. The batch field edits
+the existing JSON. The two switches are stored as `prefetch` and `profile`
+in step metadata. Explicit settings override global defaults. Older steps
+without these attributes retain the previous behavior of `FERRON_PREFETCH`
+and `FERRON_PROFILE` until the dialog is accepted and the changes are saved.
+
+The SWT test exercises editing, cancellation, reopening, XML serialization
+and a mock repository. Two isolated runs on PDI 8.3 used 500-row batches
+and Dummy output. The first enabled both switches without JVM properties.
+The second disabled both switches with both global properties enabled.
+Each completed 4,000 batches and reproduced the same SHA-256 digest over
+2,000,000 customer rows. Only the first run emitted the profile line.

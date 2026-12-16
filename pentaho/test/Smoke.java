@@ -129,6 +129,7 @@ public class Smoke {
         String path = missing ? "missing.csv" : Paths.get("tests/contract/input.csv").toAbsolutePath().toString();
         input.loadXML(XMLHandler.loadXMLString("<step>" + XMLHandler.addTagValue("csv_path", path)
                 + XMLHandler.addTagValue("config_json", config) + XMLHandler.addTagValue("fail_on_reject", strict)
+                + (!strict && !missing ? "<prefetch>Y</prefetch><profile>Y</profile>" : "")
                 + "</step>").getDocumentElement(), new ArrayList<>(), (IMetaStore)null);
         TransMeta meta = new TransMeta();
         meta.setName("Ferron test");

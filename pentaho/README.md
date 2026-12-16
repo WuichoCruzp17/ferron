@@ -223,39 +223,35 @@ Extrae `target/pentaho/ferron-input.zip` dentro de `plugins` de PDI conservando 
 
 Consulta las [mediciones y los pasos para activar el perfil de tiempos](PERFORMANCE.md) del plugin y del motor Rust.
 
-### Tamaño de lote
+### Rendimiento por paso
 
-Para probar el ajuste más rápido de la fase 6 en el archivo de clientes, cambia
-el campo superior `"chunkSize": 500` en el JSON del paso. Conserva el esquema,
-las reglas y las demás opciones. El lector usa el menor de `chunkSize` y
-`csvOptions.chunkSize`. Ambos valen 1,000 por defecto. Si quieres probar
-5,000, asigna 5,000 a los dos campos. El límite de bytes, las acciones y los
-rechazos también pueden reducir el número de filas por lote.
+Instala juntos el JAR y el ejecutable del mismo ZIP. Reinicia Spoon después
+de actualizar el plugin. Para configurar una transformación existente, abre
+**Ferron CSV Input**, ajusta **Rendimiento**, pulsa **Aceptar** y guarda
+la transformación. No hace falta modificar `Spoon.bat` ni `spoon.sh`.
 
-El cambio altera los límites de los lotes y los valores de `_ferron_chunk_id`
-y `_ferron_sequence`. No modifica el tamaño de commit de Table output.
-La [comparación de la fase 6](PERFORMANCE.md#phase-6--batch-size-and-rust-ownership)
-usó Dummy como destino. Mide tu flujo completo antes de cambiar una carga
-a PostgreSQL.
+| Control | Uso |
+| --- | --- |
+| Tamaño del lote (filas) | Entero positivo. Prueba 500 para el CSV de clientes. El valor predeterminado es 1,000. |
+| Activar lectura anticipada (Prefetch) | Usa un hilo adicional para leer el siguiente bloque mientras se procesa el actual. Conserva el orden habitual de entrega por acción y confirma un lote a la vez. |
+| Activar estadísticas de rendimiento | Escribe una línea `Ferron profile` en el registro básico con filas, modo de lectura y tiempos en milisegundos. Actívalo al diagnosticar y desactívalo para medir velocidad sin instrumentación. |
 
-### Lectura anticipada opcional
+Las casillas se guardan para cada paso en el KTR o repositorio. Al pulsar
+**Aceptar** se guardan ambas selecciones, incluso si están desmarcadas.
+**Cancelar** descarta los cambios. Una transformación anterior que aún no
+tenga estas opciones conserva los valores globales de `FERRON_PREFETCH`
+y `FERRON_PROFILE`. Sin configuración global, ambas opciones empiezan
+desactivadas. Los valores guardados en el paso tienen prioridad.
 
-El plugin de la fase 7 puede leer el siguiente bloque CSV mientras procesa
-el actual. Usa un hilo adicional por lector y conserva como máximo un bloque
-de lectura por adelantado. La validación y la entrega mantienen el orden
-habitual de Ferron, incluida la agrupación por acción. El paso sigue usando
-una sola copia y confirma los lotes de uno en uno.
+El tamaño del lote se guarda en `chunkSize` del JSON. Al editar o importar
+JSON, el campo muestra ese valor. Al salir del campo o aceptar un tamaño
+nuevo, el diálogo actualiza el JSON y eleva `csvOptions.chunkSize` si el
+límite de lectura resulta menor. Si editas el JSON directamente, se respeta
+el menor de ambos límites. El valor predeterminado de cada uno es 1,000.
+Los límites de bytes, las acciones y los rechazos pueden reducir el lote real.
 
-Instala juntos el JAR y el ejecutable del mismo ZIP. Para activar esta opción,
-añade `-DFERRON_PREFETCH=true` a las opciones de la JVM que inicia Spoon,
-Pan o Kitchen. En Spoon 8.3 para Windows puedes agregarla a
-`PENTAHO_DI_JAVA_OPTIONS` y reiniciar Spoon. Conserva las opciones de memoria
-que ya utilizas. Si la variable estaba vacía, toma primero los valores
-predeterminados de tu `Spoon.bat`, ya que definir la variable los sustituye.
-
-La propiedad afecta a todos los pasos Ferron CSV Input de esa JVM. Para
-volver a la lectura secuencial, quita la propiedad o usa
-`-DFERRON_PREFETCH=false` y reinicia. No es necesario editar el JSON ni
-rehacer las transformaciones. Para reproducir la comparación se usó
-`"chunkSize": 500` y Dummy como destino. El tamaño predeterminado sigue
-siendo 1,000. Consulta los [resultados de la fase 7](PERFORMANCE.md#phase-7--bounded-csv-prefetch).
+Cambiar el tamaño afecta a `_ferron_chunk_id` y `_ferron_sequence`. El
+tamaño de commit de Table output se configura por separado. Las pruebas
+de [tamaño de lote](PERFORMANCE.md#phase-6--batch-size-and-rust-ownership)
+y [lectura anticipada](PERFORMANCE.md#phase-7--bounded-csv-prefetch) usaron
+Dummy como destino.

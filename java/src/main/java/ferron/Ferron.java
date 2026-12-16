@@ -85,9 +85,9 @@ public final class Ferron {
 
     // Package-private hook for the PDI step to stop a worker blocked reading the CSV.
     static JsonObject executeTrackedRows(Path worker, Path csv, JsonObject options, Dispatcher dispatcher,
-                                     java.util.function.Consumer<Process> started, Decoder decoder)
+                                     java.util.function.Consumer<Process> started, Decoder decoder, boolean prefetch)
             throws IOException, InterruptedException {
-        String flag = Boolean.getBoolean("FERRON_PREFETCH") ? "--positional-v1-prefetch" : "--positional-v1";
+        String flag = prefetch ? "--positional-v1-prefetch" : "--positional-v1";
         return run(worker, csv, options, flag, dispatcher, decoder, started, true);
     }
 
