@@ -1,3 +1,5 @@
+#[path = "../../../../crates/engine/src/bin/worker/positional.rs"]
+mod positional;
 #[path = "../../session.rs"]
 mod session;
 
@@ -50,9 +52,29 @@ fn run(
 ) -> Result<jbyteArray, String> {
     let path: String = env.get_string(&path).map_err(|e| e.to_string())?.into();
     let config: String = env.get_string(&config).map_err(|e| e.to_string())?.into();
+    let rows = env
+        .get_field(&bridge, "rows", "Z")
+        .and_then(|v| v.z())
+        .map_err(|e| e.to_string())?;
     let mut session = Session::open(path.into(), &config)?;
+    let columns = if rows {
+        Some(
+            serde_json::from_str::<ferron_engine::BatchConfig>(&config)
+                .map_err(|e| e.to_string())?
+                .schema
+                .columns,
+        )
+    } else {
+        None
+    };
     loop {
-        match session.next()? {
+        let next = match &columns {
+            Some(cols) => {
+                session.next_with(|work| serde_json::to_vec(&positional::positional(work, cols)))
+            }
+            None => session.next(),
+        }?;
+        match next {
             Response::Work(bytes) => {
                 let reply = dispatch(env, &bridge, &bytes).map_err(|e| e.to_string())?;
                 session.complete(&reply)?;

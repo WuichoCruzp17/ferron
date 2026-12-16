@@ -1,0 +1,66 @@
+import java.io.*;
+import java.nio.file.*;
+import java.security.*;
+import java.util.*;
+import org.pentaho.di.core.KettleEnvironment;
+import org.pentaho.di.core.row.RowMetaInterface;
+import org.pentaho.di.trans.*;
+import org.pentaho.di.trans.step.RowAdapter;
+import static java.nio.charset.StandardCharsets.UTF_8;
+
+public class TransportBench {
+    static String escape(String s) {
+        return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
+    }
+
+    static void run(String[] args) throws Exception {
+        Path dir = Paths.get(args[0]);
+        String template = new String(Files.readAllBytes(Paths.get("pentaho/example/FerronDemo.ktr")), UTF_8);
+        String config = new String(Files.readAllBytes(Paths.get(args[2])), UTF_8);
+        String xml = template.substring(0, template.indexOf("<csv_path>") + 10)
+                + escape(Paths.get(args[1]).toAbsolutePath().toString())
+                + "</csv_path><config_json>" + escape(config)
+                + template.substring(template.indexOf("</config_json>"));
+        Path file = Files.write(dir.resolve("input.ktr"), xml.getBytes(UTF_8));
+        KettleEnvironment.init();
+        TransMeta meta = new TransMeta(file.toString());
+        if (meta.nrDatabases() != 0 || meta.nrSteps() != 2
+                || !"FerronInput".equals(meta.getStep(0).getStepID())
+                || !"Dummy".equals(meta.getStep(1).getStepID())) throw new AssertionError("Unsafe flow");
+        Trans trans = new Trans(meta);
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        DataOutputStream out = new DataOutputStream(new BufferedOutputStream(
+                new DigestOutputStream(new OutputStream() {
+                    public void write(int b) {}
+                    public void write(byte[] b, int off, int len) {}
+                }, digest)));
+        boolean verify = args[4].equals("verify");
+        long start = System.nanoTime();
+        trans.prepareExecution(null);
+        if (verify) trans.findRunThread("Valid rows").addRowListener(new RowAdapter() {
+            public void rowReadEvent(RowMetaInterface fields, Object[] row) {
+                try {
+                    // The customer fixture has twelve non-null typed fields.
+                    for (int i = 0; i < 12; i++) {
+                        if (i == 0) out.writeLong((Long) row[i]);
+                        else if (i == 10) out.writeLong(((Date) row[i]).getTime());
+                        else out.writeUTF((String) row[i]);
+                    }
+                } catch (IOException e) { throw new UncheckedIOException(e); }
+            }
+        });
+        trans.startThreads();
+        trans.waitUntilFinished();
+        long millis = (System.nanoTime() - start) / 1000000;
+        out.close();
+        long rows = trans.findRunThread("Valid rows").getLinesRead();
+        if (trans.getErrors() != 0 || rows != Long.parseLong(args[3])) throw new AssertionError("Rows " + rows);
+        String result = verify ? Base64.getEncoder().encodeToString(digest.digest()) : Long.toString(millis);
+        System.out.println("RESULT " + System.getProperty("bench.transport") + " " + args[4] + " " + result);
+    }
+
+    public static void main(String[] args) {
+        try { run(args); System.exit(0); }
+        catch (Throwable error) { error.printStackTrace(); System.exit(1); }
+    }
+}

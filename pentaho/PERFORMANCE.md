@@ -88,3 +88,58 @@ The PDI run delivered 2,000,000 rows with zero errors. A separate pass over the
 The difference between standalone and PDI timings includes worker serialization,
 transport, Java conversion and PDI processing. A transport benchmark is needed
 to estimate the potential benefit of binary transfer.
+
+## Phase 4 — PDI transport comparison
+
+The benchmark uses the same positional row layout, Java conversion loop and
+Dummy output for all three paths. Each measurement starts a new JDK 8 JVM
+with a 2 GiB heap. Timing starts immediately before transformation preparation
+and ends after both steps finish. JVM startup and Kettle initialization are
+excluded. Each transport runs first, second and last once.
+
+| Transport | Round 1 (s) | Round 2 (s) | Round 3 (s) | Median (s) | Rows/s at median |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| JSON | 32.723 | 33.521 | 33.160 | 33.160 | 60,314 |
+| MessagePack | 30.127 | 32.261 | 29.472 | 30.127 | 66,386 |
+| JNI | 34.868 | 34.387 | 33.877 | 34.387 | 58,162 |
+
+Throughput = 2,000,000 / median elapsed seconds. Each run uses 1,000 rows
+per batch. Separate verification passes hash all 12 typed customer values in
+row order. The three SHA-256 digests matched the phase 3 reference. This
+check excludes the five diagnostic fields and the cost of database writes.
+
+- JSON uses the production positional worker over standard streams.
+- MessagePack uses binary positional frames from a separate worker and JSON
+  acknowledgements. The prototype requires msgpack-core and caps each frame
+  at 64 MiB.
+- JNI runs Rust inside the JVM. It copies positional JSON into a direct buffer
+  and decodes it with Gson. This measures the existing JNI design, which
+  still pays JSON serialization and parsing costs. It has no worker process
+  to terminate when a read blocks.
+
+MessagePack finished first in all three rounds. Its median elapsed time was
+9.15% lower than JSON. JNI took 3.70% longer than JSON. For this workload,
+MessagePack is the candidate for further testing. Keep the production default
+until large batches, cancellation and the additional dependency have been
+tested in the target installation. Three observations per path give an
+initial comparison for this file and host.
+
+### Run the benchmark on Windows
+
+Use the customer CSV and its formatted-date options JSON. The verification
+pass expects a non-null integer in column 1, a date in column 11, and strings
+in the remaining ten columns. Set JAVA_HOME to JDK 8. The script defaults to
+PDI 8.3 in `C:\data-integration` and the local Maven cache for Gson 2.13.2
+and msgpack-core 0.9.9. Override the paths with `-PdiHome`, `-Gson` and
+`-Msgpack` as needed.
+
+```powershell
+.\scripts\pdi\transport.ps1 -Csv docs\customers.csv -Config docs\customers-date.json -Rows 2000000 -Rounds 3
+```
+
+The script builds a benchmark-only plugin in `target/pdi-transport`, redirects
+the input call in a temporary source copy and uses the repository demo KTR
+as a template. It verifies that the only steps are Ferron and Dummy and
+rejects database connections. Logs and the generated transformation remain
+in the run directory. Keep this experimental build separate from Spoon.
+The normal plugin continues to use positional JSON.

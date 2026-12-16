@@ -90,7 +90,7 @@ public final class Ferron {
         return run(worker, csv, options, "--positional-v1", dispatcher, decoder, started, true);
     }
 
-    private static JsonObject run(Path worker, Path csv, JsonObject options, String positionalFlag,
+    static JsonObject run(Path worker, Path csv, JsonObject options, String positionalFlag,
                                   Dispatcher dispatcher, Decoder decoder, java.util.function.Consumer<Process> started,
                                   boolean directRows)
             throws IOException, InterruptedException {
