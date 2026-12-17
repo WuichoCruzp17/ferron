@@ -1,0 +1,169 @@
+# Rust execution map and measurement plan
+
+## Scope and baseline
+
+Three profiled console runs of the Pentaho 8.3 input benchmark on Java 8
+with a fresh JVM per run, 2 GiB heap limit, FTB1, prefetch, a 50,000-row
+CSV read limit and 650-row dispatch batches. Each run read 349,423,206 bytes,
+delivered 2,000,000 valid rows in 3,077 successful batches and rejected zero.
+The sink was Valid rows. Database writes, the TypeScript API and other
+transports are outside this profile. [Raw counters](../docs/benchmark/rust-profile-650.csv)
+contain no customer data. All times are elapsed milliseconds, not CPU samples.
+Compare changes against an unprofiled control because timers add overhead.
+
+## Execution order
+
+```mermaid
+flowchart TD
+  A[Read configuration and open engine] --> B[Send schema]
+  A --> C[Prefetch thread reads and parses CSV]
+  C -->|Block handoff| D
+  B --> D[Get next work]
+  D --> E[Classify rows and queue batches as needed]
+  E --> F[Encode FTB1 and flush to stdout]
+  F --> G[Java decodes and delivers rows to Pentaho]
+  G --> H[Read and process acknowledgement]
+  H --> I[Drop dispatched work]
+  I --> D
+  D -->|Complete| J[Build report, send and shut down]
+```
+
+The [session](../crates/engine/src/bin/worker/session.rs#L77) waits for
+one reply per batch before dropping work and asking for more. Prefetch
+overlaps CSV reading with that loop. The [source](../crates/engine/src/engine/source.rs#L39)
+uses a zero-capacity channel. One block can supply multiple dispatch batches.
+Java can start reading during Rust writes. Startup, configuration, schema
+exchange, final report and shutdown lack independent timers.
+
+## Worker main loop
+
+| Interval | Counter | Run 1 | Run 2 | Run 3 | Median |
+|---|---|---:|---:|---:|---:|
+| Get classified work | `nextWorkMs` | 2,666 | 2,736 | 2,784 | 2,736 |
+| Build and buffer FTB1 frame | `encodeMs` | 656 | 690 | 677 | 677 |
+| Write and flush, including backpressure | `pipeWriteMs` | 272 | 282 | 269 | 272 |
+| Read Java reply, including wait | `ackWaitMs` | 2,703 | 3,041 | 2,972 | 2,972 |
+| Decode reply and update state | `ackProcessMs` | 82 | 96 | 87 | 87 |
+| Drop work after reply | `releaseMs` | 1,335 | 1,488 | 1,417 | 1,417 |
+| Unattributed loop time and rounding | `loopResidualMs` | 4 | 4 | 3 | 4 |
+| Total loop | `workerLoopMs` | 7,718 | 8,337 | 8,209 | 8,209 |
+
+The [binary sender](../crates/engine/src/bin/ferron-worker.rs#L75)
+encodes the frame before flushing it. The largest main-loop interval is
+waiting for the reply. It includes scheduling and I/O. It cannot be
+attributed entirely to Java CPU. The release timer surrounds drop(work)
+only and does not identify which allocations dominate. Use individual
+run columns to reconcile totals. Medians are computed independently.
+
+## Inside nextWorkMs
+
+| Interval | Counter | Run 1 | Run 2 | Run 3 | Median |
+|---|---|---:|---:|---:|---:|
+| Fetch a block or wait for handoff | `sourceNextMs` | 18 | 24 | 24 | 24 |
+| Evaluate rules | `rulesMs` | 0 | 0 | 0 | 0 |
+| Check fields, convert, build payload and clone key values | `validateConvertMs` | 1,419 | 1,470 | 1,480 | 1,470 |
+| Other classification work | `recordOtherMs` | 803 | 808 | 825 | 808 |
+| Processing outside classification | `groupAndQueueMs` | 289 | 291 | 309 | 291 |
+| Scheduling, tracking and remaining time | `nextResidualMs` | 137 | 143 | 146 | 143 |
+| Parent interval | `nextWorkMs` | 2,666 | 2,736 | 2,784 | 2,736 |
+
+The [field loop](../crates/engine/src/engine.rs#L721) combines several
+operations. The [profile](../crates/engine/src/engine/profile.rs#L50)
+derives recordOther and groupAndQueue by subtraction. No business rules
+were active. Zero is not an estimate for workloads with rules.
+
+## Concurrent reader and Java context
+
+| Interval | Counter | Run 1 | Run 2 | Run 3 | Median |
+|---|---|---:|---:|---:|---:|
+| File reads including cache hits | `fileReadMs` | 194 | 237 | 231 | 231 |
+| CSV decoding, parsing and block construction | `csvParseMs` | 4,877 | 5,041 | 5,024 | 5,024 |
+| Java stream read and wait | `pipeReadMs` | 5,076 | 5,357 | 5,291 | 5,291 |
+| Java decode | `decodeMs` | 1,295 | 1,544 | 1,546 | 1,544 |
+| Java row preparation | `prepareRowsMs` | 502 | 537 | 504 | 504 |
+| Pentaho row delivery | `putRowMs` | 745 | 791 | 774 | 774 |
+| Java step profile | `totalMs` | 7,765 | 8,372 | 8,247 | 8,247 |
+| Transformation benchmark | `elapsedMs` | 7,901 | 8,486 | 8,356 | 8,356 |
+
+These intervals overlap the worker loop. Do not sum them across threads.
+The main thread spent only 24 ms at the median obtaining source blocks.
+A faster CSV parser may save CPU, but the measured handoff delay is small.
+Java sends its reply after [dispatch](../java/src/main/java/ferron/Ferron.java#L200).
+The Java read timer includes waiting on Rust, so adding it to Rust's
+reply wait would double count overlapping activity.
+
+## Proposed experiments
+
+1. **Close the timing gaps.** Add opt-in timers around startup, schema,
+   finalization and shutdown. Sample batches by sequence on both sides
+   for encode, flush, decode, delivery and reply. Compare durations within
+   each process, avoiding subtraction of unrelated clocks. Report p50 and
+   p95, plus a run without instrumentation to quantify overhead.
+2. **Measure allocation cost.** Sample allocation count, bytes and peak
+   memory for identifiers, payloads and batch vectors. Separate field
+   conversion from payload construction. Compare reuse of one container
+   at a time. Check rejection, partial-batch and cancellation paths.
+3. **Test acknowledgement overlap.** Compare a fast validation sink with
+   normal Pentaho delivery. If waiting remains dominant, prototype bounded
+   preparation of the next batch while preserving one outstanding delivery.
+   Check ordering, errors, cancellation and memory before any protocol change.
+4. **Reassess CSV and encoding.** Measure CPU and handoff stalls with prefetch
+   on and off. Prioritize parser changes only if the reader limits throughput
+   or consumes excessive resources. Repeat with active rules and invalid data.
+
+For each candidate alternate baseline and variant for at least five paired
+runs at 650, then cross-check 900 and 1,000. Keep the CSV, JVM, plugin,
+block size and sink fixed. Report median elapsed time, paired differences,
+spread and peak memory. Require identical ordered output digests, counts,
+rejections and failure semantics. Retain a change only if the improvement
+repeats beyond run variability. Test PostgreSQL separately afterwards.
+
+## Synthetic order stress
+
+Run `py -3.12 scripts/pdi/orders_stress.py` from the repository root after
+building the release worker. [Script](../scripts/pdi/orders_stress.py) and
+[12 raw profiles](../docs/benchmark/orders-stress.csv). Worker SHA-256
+`42010f777af66e2b3de1a8bfe9490d4194e321a336ae556dd8f349b2d78d50b4`.
+
+Each run starts a new Rust worker with profiling, FTB1, prefetch, 650-row
+dispatch batches and a 50,000-row read limit. A Python consumer checks
+frame headers, counts rows and acknowledges each batch without decoding
+cells or storing rows. No Java, PDI or database. Wall time includes process
+startup, pipe transfers and acknowledgement. Fixture generation is excluded.
+Do not directly compare this baseline with the Pentaho runs above.
+
+Two million synthetic orders per run use unique IDs and a repeating
+1,000-row pattern with 12 fields, quoted multiline UTF-8, amounts, booleans,
+a nested JSON object and a 16-number vector. Eight status equality rules
+reject cancelled and returned orders (2%). Invalid inputs affect 6% in six
+disjoint groups of 1% each: missing customer, malformed units, non-finite
+price, invalid boolean, broken JSON and nonnumeric vector element.
+Rule matches and malformed rows are disjoint. Each case ran three times
+in rotating order. All counts matched and no chunks failed. These checks
+do not validate every output value or identify individual rejected rows.
+
+| Case | Valid by schema | Rejected | Delivered | Min ms | Median ms | Max ms | Input rows/s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| control | 2,000,000 | 0 | 2,000,000 | 8,490 | 9,024 | 9,302 | 221,631 |
+| rules | 2,000,000 | 40,000 | 1,960,000 | 8,217 | 9,071 | 9,415 | 220,483 |
+| invalid | 1,880,000 | 120,000 | 1,880,000 | 8,377 | 8,928 | 9,115 | 224,014 |
+| mixed | 1,880,000 | 160,000 | 1,840,000 | 8,238 | 8,607 | 9,430 | 232,369 |
+
+Median elapsed milliseconds per counter. The CSV reader runs concurrently.
+Source handoff and the four following classification counters are inside
+nextWork. Rule checks use the original text. Timers measure elapsed time,
+including scheduling. Independent medians need not add up.
+
+| Case | CSV parse | Handoff | Rules | Fields | Other classification | Group | nextWork | Encode | Pipe write | ACK wait | Release | Worker loop |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| control | 6360 | 14 | 0 | 3941 | 1033 | 284 | 5384 | 1675 | 239 | 159 | 1492 | 9010 |
+| rules | 6683 | 18 | 223 | 3788 | 1119 | 321 | 5491 | 1686 | 239 | 164 | 1496 | 9051 |
+| invalid | 6560 | 21 | 0 | 3902 | 1003 | 393 | 5323 | 1634 | 260 | 185 | 1500 | 8914 |
+| mixed | 6384 | 16 | 205 | 3668 | 1060 | 388 | 5342 | 1531 | 225 | 159 | 1321 | 8592 |
+
+Schema-valid rows can still be rejected by business rules. Fewer delivered
+rows reduce encoding and transfer work, so total time alone cannot measure
+rule overhead. Field conversion and payload construction are the largest
+measured main-thread substage here. Next, isolate scalar conversion, JSON
+and vector parsing, key cloning and payload allocation with matched input
+and output counts. Repeat with a real PDI consumer to evaluate backpressure.

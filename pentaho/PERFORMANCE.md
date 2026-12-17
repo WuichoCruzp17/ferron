@@ -1,5 +1,7 @@
 # Pentaho input performance
 
+See the [Rust execution map and measurement plan](RUST-FLOW.md) for the profiled 650-row FTB1 runs.
+
 The PDI step defaults to positional JSON. The optional FTB1 mode decodes
 binary batches directly into Java rows. Both verify the schema, map missing
 and null values to PDI null and keep five diagnostic fields. Existing

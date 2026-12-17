@@ -1,3 +1,9 @@
-reader,transport,prefetch_reported,elapsed_ms,reader_rows_s,output_rows_s,output_rows,rejected,errors,notes
-Ferron,FTB1,true,58646,34174,34130,2000000,0,0,Spoon screenshots. Settings confirmed by user.
-Ferron,FTB1,false,58583,34218,34168,2000000,0,0,Spoon screenshots. Settings confirmed by user.
+reader,transport,prefetch_reported,elapsed_ms,reader_rows_s,output_rows_s,output_rows,rejected,errors,notes,chunk_size
+Ferron,FTB1,true,58646,34174,34130,2000000,0,0,Spoon screenshots. Settings confirmed by user.,
+Ferron,FTB1,false,58583,34218,34168,2000000,0,0,Spoon screenshots. Settings confirmed by user.,
+Ferron,FTB1,unknown,48564,41723,41222,2000000,0,0,Spoon batch insert. Saved KTR enables prefetch. Runtime flag unconfirmed.,650
+Native,N/A,N/A,54367,36883,36817,2000000,0,0,Spoon. Valid rows 36858 rows/s. PostgreSQL connection 40 ms.,N/A
+Ferron,FTB1,unknown,51653,38815,38751,2000000,0,0,Round 2. FTB1 and 650 assumed. Valid rows 38788 rows/s. PostgreSQL connection 38 ms.,650
+Native,N/A,N/A,72710,27557,27524,2000000,0,0,Round 2. Valid rows 27542 rows/s. PostgreSQL connection 41 ms.,N/A
+Ferron,FTB1,unknown,53405,37533,37478,2000000,0,0,Round 3. FTB1 and 650 assumed. Valid rows 37501 rows/s. PostgreSQL connection 38 ms.,650
+Native,N/A,N/A,53946,37168,37106,2000000,0,0,Round 3. Valid rows 37138 rows/s. PostgreSQL connection 40 ms.,N/A
