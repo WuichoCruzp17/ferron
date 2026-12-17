@@ -1065,6 +1065,45 @@ finished 63 ms earlier (0.11%) and Table output reported 38 more rows/s.
 One run per setting cannot establish a repeatable speed advantage or isolate
 the time spent on transport.
 
+### PostgreSQL batch insert with 650-row FTB1 chunks
+Ferron finished first in all three [Spoon rounds](../docs/benchmark/transport-results.csv).
+Its median elapsed time was 4.99% lower and its median Table output
+rate was 5.25% higher than native CSV. Each run reported 2,000,000
+output rows, zero rejects and zero errors. Independent database counts
+were unavailable.
+
+| Round | Ferron (s) | Native (s) | Time saved (s) | Ferron output rows/s | Native output rows/s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | 48.564 | 54.367 | 5.803 | 41,222 | 36,817 |
+| 2 | 51.653 | 72.710 | 21.057 | 38,751 | 27,524 |
+| 3 | 53.405 | 53.946 | 0.541 | 37,478 | 37,106 |
+| Median | 51.653 | 54.367 | 5.803 | 38,751 | 36,817 |
+| Mean | 51.207 | 60.341 | 9.134 | 39,150 | 33,816 |
+
+The difference between median times was 2.714 s. The median of the
+three paired savings was 5.803 s. The 72.710 s native run raised its mean
+well above its median. All runs were retained. The screenshots do not
+identify the cause of the slowdown.
+
+#### Second PostgreSQL round
+
+Native CSV took 18.343 s longer than in round one while connection time
+increased by only 1 ms. Ferron finished 21.057 s earlier in this pair.
+
+#### Third Ferron run with PostgreSQL
+
+| Reader | Reader rows/s | Valid rows/s | Table output rows/s | Connection (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Ferron | 37,533 | 37,501 | 37,478 | 38 |
+| Native CSV | 37,168 | 37,138 | 37,106 | 40 |
+
+The saved KTR enables prefetch and JDBC batching with a commit size of
+1,000. The operator confirmed FTB1 and 650-row chunks for the first Ferron
+run. These settings were assumed unchanged in rounds two and three.
+Runtime prefetch was unconfirmed. This series excludes the earlier
+transport checks and JSON trials. The timings cover the whole pipeline
+and cannot isolate the effect of the reader.
+
 ### Controlled trials in Spoon
 
 1. Use the [benchmark folder](../docs/benchmark/) and the same
@@ -1108,3 +1147,166 @@ Expect 2,000,000 rows and unique IDs, zero rejects and zero errors.
 Investigate any mismatch and repeat that pair. Compare the median elapsed
 time and median Table output rate for each reader using the formulas above.
 Report the min and max alongside each median to show variation.
+
+## Spoon input runs without PostgreSQL
+
+The [input-only measurements](../docs/benchmark/input-only-results.csv) cover
+the reader and Valid rows with the hop to Table output disabled. Elapsed
+time comes from Spoon Metrics. Rates come from Step Metrics.
+
+| Reader | Prefetch | Elapsed (s) | Reader rows/s | Valid rows/s | Rows | Rejected | Errors |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Ferron JSON | On | 11.149 | 180,603 | 180,099 | 2,000,000 | 0 | 0 |
+| Ferron FTB1 | On | 8.005 | 251,098 | 250,094 | 2,000,000 | 0 | 0 |
+| Ferron FTB1 | Off | 11.784 | 170,271 | 169,794 | 2,000,000 | 0 | 0 |
+| Native CSV file input | N/A | 7.872 | 255,428 | 254,582 | 2,000,000 | 0 | 0 |
+
+In the original four runs, native CSV finished first. Ferron FTB1 with prefetch took 133 ms longer
+(1.69% relative to native) and read 4,330 fewer rows/s (1.70% below native).
+The native input counter showed 2,000,001 including the header. Both
+readers delivered 2,000,000 data rows to Valid rows.
+
+```text
+Reader throughput (rows/s)
+Native CSV          ##############################  255,428
+FTB1 prefetch on    #############################   251,098
+JSON prefetch on    #####################           180,603
+FTB1 prefetch off   ####################            170,271
+```
+
+With prefetch enabled, FTB1 finished 3.144 s sooner than JSON (28.20% less
+elapsed time). Reader throughput was 39.03% higher. Within FTB1, enabling prefetch reduced elapsed
+time by 3.779 s (32.07%) and increased reader throughput by 47.47% relative
+to the run with prefetch off. Each configuration ran once, so the results
+describe these runs only.
+
+### FTB1 batch size follow-up
+
+With prefetch enabled and Table output disabled, a 650-row batch produced
+the fastest observed run. The original Ferron rows use the benchmark
+template's 500-row setting as the assumed baseline. Spoon screenshots
+do not display batch size.
+
+| Configuration | Elapsed (s) | Reader rows/s | Valid rows/s | Rows | Rejected | Errors |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| FTB1, 650 rows | 6.959 | 288,475 | 287,563 | 2,000,000 | 0 | 0 |
+| FTB1, 900 rows | 6.961 | 288,392 | 287,398 | 2,000,000 | 0 | 0 |
+| FTB1, 700 rows | 7.005 | 286,615 | 285,633 | 2,000,000 | 0 | 0 |
+| FTB1, 600 rows | 7.112 | 282,207 | 281,334 | 2,000,000 | 0 | 0 |
+| FTB1, 550 rows | 7.238 | 277,431 | 276,434 | 2,000,000 | 0 | 0 |
+| FTB1, 350 rows | 7.382 | 271,739 | 271,039 | 2,000,000 | 0 | 0 |
+| FTB1, 950 rows | 7.513 | 267,415 | 266,312 | 2,000,000 | 0 | 0 |
+| FTB1, 850 rows | 7.558 | 265,851 | 264,690 | 2,000,000 | 0 | 0 |
+| FTB1, 300 rows | 7.611 | 263,713 | 262,916 | 2,000,000 | 0 | 0 |
+| Native CSV | 7.872 | 255,428 | 254,582 | 2,000,000 | 0 | 0 |
+| FTB1, 500 rows | 8.005 | 251,098 | 250,094 | 2,000,000 | 0 | 0 |
+| FTB1, 250 rows | 8.047 | 249,283 | 248,663 | 2,000,000 | 0 | 0 |
+| FTB1, 375 rows | 8.098 | 247,831 | 247,066 | 2,000,000 | 0 | 0 |
+| FTB1, 750 rows | 8.140 | 246,761 | 245,851 | 2,000,000 | 0 | 0 |
+| FTB1, 800 rows | 8.280 | 242,542 | 241,663 | 2,000,000 | 0 | 0 |
+| FTB1, 200 rows | 8.371 | 239,722 | 238,977 | 2,000,000 | 0 | 0 |
+| FTB1, 100 rows | 9.431 | 212,743 | 212,156 | 2,000,000 | 0 | 0 |
+| FTB1, 1,000 rows | 9.734 | 206,249 | 205,550 | 2,000,000 | 0 | 0 |
+
+The 1,000-row run was the slowest of the 17 batch sizes tested.
+It took 2.221 s longer than the 950-row run and 2.775 s longer than
+the 650-row run. Reader throughput was 22.87% below 950, 28.50% below
+650 and 19.25% below native CSV. Repeat the 1,000-row run alongside
+650 and 900 to check whether the slowdown persists.
+
+The 950-row run took 552 ms longer than the 900-row run and finished
+359 ms sooner than native CSV. Reader throughput was 7.27% below the
+900-row result and 4.69% above native CSV.
+
+The 900-row run finished just 2 ms behind the 650-row run, with a
+difference of 83 reader rows/s (0.03%). One run per size cannot establish
+a reliable winner. Compared with native CSV, 900 rows per batch reduced
+elapsed time by 911 ms (11.57%) and increased reader throughput by 12.91%.
+
+The 850-row run finished 722 ms sooner than the 800-row run and 314 ms
+sooner than native CSV. Reader throughput was 9.61% above 800 and
+4.08% above native CSV, but 7.84% below the 650-row result.
+
+The 800-row run took 140 ms longer than the 750-row run and 1.321 s
+longer than the 650-row run. Reader throughput was 1.71% below 750,
+15.92% below 650 and 5.04% below native CSV.
+
+The 750-row run took 1.135 s longer than the 700-row run and 1.181 s
+longer than the 650-row run. Reader throughput was 13.91% below 700,
+14.46% below 650 and 3.39% below native CSV. A repeat run is
+needed to assess whether this drop persists.
+
+The 700-row run took 46 ms longer than the 650-row run (0.66%)
+and finished 867 ms sooner than native CSV (11.01%). Reader throughput
+was 0.64% below the 650-row result and 12.21% above native CSV.
+Repeat both batch sizes before treating the small gap as reproducible.
+
+The 650-row run finished 153 ms sooner than the 600-row run (2.15%)
+and 913 ms sooner than native CSV (11.60%). Reader throughput was
+2.22% higher than at 600 rows and 12.94% higher than native CSV.
+
+The 600-row run finished 126 ms sooner than the 550-row run (1.74%)
+and 760 ms sooner than native CSV (9.65%). Reader throughput was
+1.72% higher than at 550 rows and 10.48% higher than native CSV.
+
+The 550-row run finished 144 ms sooner than the 350-row run (1.95%)
+and 634 ms sooner than native CSV (8.05%). Reader throughput was
+2.09% higher than at 350 rows and 8.61% higher than native CSV.
+
+The 375-row run took 716 ms longer than the 350-row run (9.70%)
+and 226 ms longer than native CSV. Reader throughput was 8.80% below
+the 350-row result and 2.97% below native CSV.
+
+At 250 rows per batch, elapsed time fell by 324 ms relative to 200 rows
+and reader throughput rose by 3.99%. The 300-row run was 436 ms faster.
+
+Moving from 100 to 200 rows per batch reduced elapsed time by 1.060 s
+(11.24%) and increased reader throughput by 12.68%. The 200-row run
+took 0.989 s longer than the 350-row run. FTB1 and prefetch are assumed
+unchanged for the 100-, 200-, 250-, 375-, 550-, 600-, 650-, 700-, 750-, 800-, 850-, 900-, 950- and 1,000-row runs based on the test sequence.
+
+The 350-row run took 229 ms less than the 300-row run (3.01%) and
+490 ms less than native CSV (6.22%). Reader throughput was 3.04% higher
+than at 300 rows and 6.39% higher than native CSV.
+
+At 300 rows compared with 500, elapsed time fell by 394 ms (4.92%)
+and reader throughput rose by 5.02%. Compared with native CSV, the 300-row
+run finished 261 ms sooner (3.32%) and read 3.24% more rows per second.
+Repeat the leading configurations and native CSV in alternating order before choosing a
+default batch size. Each configuration has only one observation.
+
+## Repeated input benchmark in a fresh JVM
+
+Three timed rounds per configuration, using Pentaho 8.3 and Java 8 with
+a 2 GiB maximum heap. Each run read the same 2,000,000 customer rows into
+Valid rows without a database connection. Ferron used FTB1 with prefetch,
+profiling off and a fixed 50,000-row CSV read limit. Only the dispatch
+batch size changed between Ferron configurations.
+
+| Reader / batch | Round 1 (ms) | Round 2 (ms) | Round 3 (ms) | Median (ms) | Median rows/s | Rate vs native |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Native CSV | 7,764 | 7,668 | 7,728 | 7,728 | 258,799 | +0.00% |
+| 650 | 8,326 | 7,654 | 7,300 | 7,654 | 261,301 | +0.97% |
+| 700 | 8,227 | 7,924 | 7,632 | 7,924 | 252,398 | -2.47% |
+| 900 | 7,829 | 7,586 | 7,814 | 7,814 | 255,951 | -1.10% |
+| 1000 | 10,734 | 10,121 | 9,518 | 10,121 | 197,609 | -23.64% |
+
+Ferron at 650 had the lowest median, 74 ms ahead of native CSV, but also
+varied by 1,026 ms across runs. Native CSV varied by 96 ms. These runs
+do not establish a consistent advantage for 650. The 1,000-row batch
+was slowest in all three rounds.
+
+Rates use 2,000,000,000 divided by elapsed milliseconds, from transformation
+preparation through completion. JVM startup and Kettle initialization are
+excluded. Each trial used a fresh process, so JVM optimizations from previous
+runs did not carry over. Keep these rates separate from Spoon step speeds.
+
+Five untimed verification runs produced the same SHA-256 digest over the
+12 ordered, typed fields. All timed runs delivered 2,000,000 rows with zero
+transformation errors. Ferron reported zero rejects. Three observations
+per configuration are exploratory.
+
+Run [input_sweep.py](../scripts/pdi/input_sweep.py) from the repository root
+using Python 3 on Windows with JAVA_HOME pointing to the JDK and PDI_HOME
+pointing to the Pentaho installation containing Ferron. The script prints
+the output directory. See [raw timings and execution order](../docs/benchmark/input-sweep.csv).

@@ -499,7 +499,7 @@
     <hop>
       <from>Valid rows</from>
       <to>Table output</to>
-      <enabled>N</enabled>
+      <enabled>Y</enabled>
     </hop>
   </order>
   <step>
@@ -623,12 +623,12 @@
   },
   "rules": [],
   "defaultAction": "API",
-  "chunkSize": 500,
+  "chunkSize": 650,
   "csvOptions": {
     "hasHeaders": true,
     "delimiter": ",",
     "quote": "\"",
-    "chunkSize": 5000
+    "chunkSize": 50000
   }
 }</config_json>
     <fail_on_reject>N</fail_on_reject>
@@ -644,8 +644,8 @@
       </output>
     </remotesteps>
     <GUI>
-      <xloc>96</xloc>
-      <yloc>80</yloc>
+      <xloc>80</xloc>
+      <yloc>48</yloc>
       <draw>Y</draw>
     </GUI>
   </step>
