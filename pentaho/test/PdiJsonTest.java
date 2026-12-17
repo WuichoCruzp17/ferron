@@ -43,6 +43,56 @@ public class PdiJsonTest {
 
         DateColumn dates = DateColumn.from(JsonParser.parseString(
                 "{\"dataType\":\"date\",\"format\":\"yyyy-MM-dd\",\"nullable\":false}").getAsJsonObject());
+        com.google.gson.JsonObject spec = new com.google.gson.JsonObject();
+        spec.addProperty("nullable", true);
+        spec.addProperty("dataType", "integer");
+        for (String mask : NumberColumn.INTEGERS) {
+            spec.addProperty("format", mask);
+            ColumnParser parser = ColumnParser.from(spec);
+            String integerText = mask.contains(",") ? "1,234" : mask.endsWith("%") ? "123400%" : "0000000001234";
+            if (!Long.valueOf(1234).equals(parser.parseText(integerText)) || parser.parseText(null) != null)
+                throw new AssertionError(mask);
+            for (String invalid : new String[]{"1.2", "1.0", "25%", "1,23", "9223372036854775808"}) {
+                try {
+                    parser.parseText(invalid);
+                    throw new AssertionError(mask + " accepted " + invalid);
+                } catch (NumberFormatException expectedFailure) { }
+            }
+        }
+        spec.addProperty("dataType", "string");
+        for (String[] example : new String[][]{{"UPPER","ni\u00f1o","NI\u00d1O"}, {"LOWER","ABC","abc"},
+                {"0000000000000","42","0000000000042"}, {"0000000000000","12345678901234","12345678901234"},
+                {"#############","0012","0012"}}) {
+            spec.addProperty("format", example[0]);
+            ColumnParser parser = ColumnParser.from(spec);
+            if (!example[2].equals(parser.parseText(example[1])) || parser.parseText(null) != null
+                    || !"".equals(parser.parseText(""))) throw new AssertionError(example[0]);
+        }
+        System.out.println("7 integer and 4 string masks passed");
+        String[][] numeric = {
+            {"#,##0.###", "1,234.567", "1234.567"}, {"0.00", "12.30", "12.30"},
+            {"0000000000000", "0000000000042", "42"}, {"#.#", "1.2", "1.2"}, {"#", "42", "42"},
+            {"###,###,###.#", "123,456.7", "123456.7"}, {"#######.###", "123.456", "123.456"},
+            {"#####.###%", "12.5%", "0.125"}, {"$#,##0.00;($#,##0.00)", "($1,234.50)", "-1234.50"}
+        };
+        for (String type : new String[]{"Number", "BigNumber", "float"}) {
+            for (String[] example : numeric) {
+                com.google.gson.JsonObject field = new com.google.gson.JsonObject();
+                field.addProperty("dataType", type);
+                field.addProperty("format", example[0]);
+                field.addProperty("nullable", false);
+                ColumnParser parser = ColumnParser.from(field);
+                Object value = parser.parseText(example[1]);
+                Object expectedNumber = type.equals("BigNumber") ? new java.math.BigDecimal(example[2])
+                        : (Object) Double.valueOf(example[2]);
+                if (!expectedNumber.equals(value)) throw new AssertionError(type + example[0]);
+                try {
+                    parser.parseText(example[1] + "x");
+                    throw new AssertionError("Trailing garbage");
+                } catch (NumberFormatException expectedFailure) { }
+            }
+        }
+        System.out.println("9 numeric masks passed");
         String[][] examples = {
             {"yyyy/MM/dd HH:mm:ss.SSS", "2022/03/22 14:05:09.123"},
             {"yyyy/MM/dd HH:mm:ss.SSS XXX", "2022/03/22 14:05:09.123 -06:00"},

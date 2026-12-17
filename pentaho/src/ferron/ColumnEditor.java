@@ -10,7 +10,7 @@ import org.eclipse.swt.widgets.*;
 import org.pentaho.di.trans.TransMeta;
 
 final class ColumnEditor {
-    private static final String[] TYPES = {"string", "integer", "float", "boolean", "date", "json", "vector"};
+    private static final String[] TYPES = {"string", "integer", "float", "Number", "BigNumber", "boolean", "date", "json", "vector"};
     private final TabFolder tabs;
     private final Table grid, preview;
     private final Combo type, format;
@@ -53,8 +53,6 @@ final class ColumnEditor {
         format = new Combo(grid, SWT.READ_ONLY);
         formatCell = cell();
         format.setData("id", "fieldFormat");
-        format.add("Sin formato (texto)");
-        for (String value : DateColumn.FORMATS) format.add(value);
         nullable = check(page, "Admite nulos", "nullable");
         primary = check(page, "Clave primaria", "primary");
         status = new Label(page, SWT.WRAP);
@@ -224,7 +222,18 @@ final class ColumnEditor {
         JsonObject field = at(i);
         typeCell.setEditor(type, grid.getItem(i), 2);
         type.setText(field.get("dataType").getAsString());
-        format.setEnabled(type.getText().equals("date"));
+        boolean date = "date".equals(type.getText());
+        java.util.List<String> masks;
+        switch (type.getText()) {
+            case "integer": masks = NumberColumn.INTEGERS; break;
+            case "string": masks = StringColumn.FORMATS; break;
+            case "date": masks = DateColumn.FORMATS; break;
+            default: masks = NumberColumn.supports(type.getText()) ? NumberColumn.FORMATS : Collections.emptyList();
+        }
+        format.setEnabled(!masks.isEmpty());
+        format.removeAll();
+        format.add(date ? "Sin formato (texto)" : "Sin formato");
+        for (String value : masks) format.add(value);
         if (format.isEnabled()) {
             formatCell.setEditor(format, grid.getItem(i), 3);
             format.setVisible(true);
@@ -241,8 +250,10 @@ final class ColumnEditor {
         if (options == null || i < 0) return;
         JsonObject field = at(i);
         if (control == type) {
+            String old = field.get("dataType").getAsString();
+            if (!old.equals(type.getText()) && !(NumberColumn.supports(old) && NumberColumn.supports(type.getText())))
+                field.remove("format");
             field.addProperty("dataType", type.getText());
-            if (!"date".equals(type.getText())) field.remove("format");
         } else if (control == format) {
             if (format.getSelectionIndex() == 0) field.remove("format");
             else field.addProperty("format", format.getText());

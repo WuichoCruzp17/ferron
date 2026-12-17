@@ -14,13 +14,13 @@ final class DirectRows {
     }
 
     private final String[] types;
-    private final DateColumn[] dates;
+    private final ColumnParser[] parsers;
     private final Sink sink;
     private Object[][] pending;
 
-    DirectRows(String[] types, DateColumn[] dates, Sink sink) {
+    DirectRows(String[] types, ColumnParser[] parsers, Sink sink) {
         this.types = types;
-        this.dates = dates;
+        this.parsers = parsers;
         this.sink = sink;
     }
 
@@ -87,10 +87,10 @@ final class DirectRows {
             rows[index] = null;
             if (sink.stopped()) throw new InterruptedException("Transformation stopped");
             for (int i = 0; i < width; i++) {
-                if (dates[i] == null) continue;
+                if (parsers[i] == null) continue;
                 try {
-                    row[i] = dates[i].parseText((String) row[i]);
-                } catch (DateTimeException invalid) {
+                    row[i] = parsers[i].parseText((String) row[i]);
+                } catch (DateTimeException | NumberFormatException invalid) {
                     sink.rejected((Long) row[width + 3], i);
                     continue records;
                 }

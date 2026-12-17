@@ -72,11 +72,26 @@ public class DialogSmoke {
                     primary.notifyListeners(SWT.Selection, new Event());
                     fields.setSelection(0);
                     fields.notifyListeners(SWT.Selection, new Event());
-                    if (type.getParent() != fields || format.getVisible() ||
+                    if (type.getParent() != fields || !format.getVisible() || format.getItemCount() != 8 ||
                             !type.getBounds().intersects(fields.getItem(0).getBounds(2)))
                         throw new AssertionError("Inline type editor");
+                    format.setText("#,##0");
+                    format.notifyListeners(SWT.Selection, new Event());
+                    if (!"#,##0".equals(fields.getItem(0).getText(3))) throw new AssertionError("Integer mask");
+                    type.setText("Number");
+                    type.notifyListeners(SWT.Selection, new Event());
+                    format.setText("#,##0.###");
+                    format.notifyListeners(SWT.Selection, new Event());
+                    type.setText("BigNumber");
+                    type.notifyListeners(SWT.Selection, new Event());
+                    if (!"#,##0.###".equals(fields.getItem(0).getText(3)) || format.getItemCount() != 10)
+                        throw new AssertionError("Numeric masks");
                     type.setText("string");
                     type.notifyListeners(SWT.Selection, new Event());
+                    if (format.getItemCount() != 5 || !fields.getItem(0).getText(3).isEmpty())
+                        throw new AssertionError("String masks");
+                    format.setText("UPPER");
+                    format.notifyListeners(SWT.Selection, new Event());
                     fields.setSelection(10);
                     fields.notifyListeners(SWT.Selection, new Event());
                     if (format.getParent() != fields || !format.getVisible() ||
@@ -87,6 +102,7 @@ public class DialogSmoke {
                 } else {
                     if (fields.getItemCount() != 12 || preview.getItemCount() != 0 ||
                             !"string".equals(fields.getItem(0).getText(2)) ||
+                            !"UPPER".equals(fields.getItem(0).getText(3)) ||
                             fields.getItem(1).getText(6).isEmpty() ||
                             !"dd/MM/yyyy".equals(fields.getItem(10).getText(3)) ||
                             config.getText().contains("example.org")) throw new AssertionError("Saved field edits");

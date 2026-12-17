@@ -496,7 +496,7 @@
     <hop>
       <from>Valid rows</from>
       <to>Table output</to>
-      <enabled>N</enabled>
+      <enabled>Y</enabled>
     </hop>
   </order>
   <step>

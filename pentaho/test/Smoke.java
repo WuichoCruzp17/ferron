@@ -21,6 +21,7 @@ public class Smoke {
                 run(dir, false, false);
                 run(dir, true, false);
                 run(dir, false, true);
+                numbers(dir);
                 dates(dir, false);
                 dates(dir, true);
                 example(false);
@@ -32,6 +33,48 @@ public class Smoke {
             e.printStackTrace();
             System.exit(1);
         }
+    }
+
+    static void numbers(Path dir) throws Exception {
+        String cfg = "{\"schema\":{\"entityName\":\"Amounts\",\"primaryKeys\":[\"id\"],\"columns\":["
+                + "{\"propertyName\":\"id\",\"dataType\":\"integer\",\"nullable\":false,"
+                + "\"isPrimaryKey\":true,\"isGenerated\":false,\"updatable\":false},"
+                + "{\"propertyName\":\"units\",\"dataType\":\"integer\",\"format\":\"#,##0\","
+                + "\"nullable\":true,\"isPrimaryKey\":false,\"isGenerated\":false,\"updatable\":true},"
+                + "{\"propertyName\":\"label\",\"dataType\":\"string\",\"format\":\"UPPER\","
+                + "\"nullable\":true,\"isPrimaryKey\":false,\"isGenerated\":false,\"updatable\":true},"
+                + "{\"propertyName\":\"rate\",\"dataType\":\"Number\",\"format\":\"#####.###%\","
+                + "\"nullable\":true,\"isPrimaryKey\":false,\"isGenerated\":false,\"updatable\":true},"
+                + "{\"propertyName\":\"cost\",\"dataType\":\"BigNumber\",\"format\":\"$#,##0.00;($#,##0.00)\","
+                + "\"nullable\":true,\"isPrimaryKey\":false,\"isGenerated\":false,\"updatable\":true}]},\"chunkSize\":2}";
+        Files.write(dir.resolve("numbers.csv"), Arrays.asList("id,units,label,rate,cost",
+                "1,\"1,234\",abc,12.5%,\"($9,007,199,254,740,993.07)\"", "2,,,,", "3,1,x,25,$1.00", "5,1.2,x,25%,$1.00", "4,2,x,25%,\"$12,34.56\""), UTF_8);
+        String template = new String(Files.readAllBytes(Paths.get("pentaho/example/FerronDemo.ktr")), UTF_8);
+        Path file = dir.resolve("numbers.ktr");
+        Files.write(file, template.replace("<csv_path>", mode + "<csv_path>").replace("customers.csv", "numbers.csv")
+                .replaceFirst("(?s)<config_json>.*?</config_json>", java.util.regex.Matcher.quoteReplacement(
+                        XMLHandler.addTagValue("config_json", cfg))).getBytes(UTF_8));
+        TransMeta meta = new TransMeta(file.toString());
+        RowMetaInterface layout = meta.getStepFields("Ferron CSV Input");
+        if (layout.getValueMeta(1).getType() != ValueMetaInterface.TYPE_INTEGER ||
+                layout.getValueMeta(3).getType() != ValueMetaInterface.TYPE_NUMBER ||
+                layout.getValueMeta(4).getType() != ValueMetaInterface.TYPE_BIGNUMBER ||
+                !"$#,##0.00;($#,##0.00)".equals(layout.getValueMeta(4).getConversionMask()))
+            throw new AssertionError("Numeric metadata");
+        Trans trans = new Trans(meta);
+        trans.prepareExecution(null);
+        List<Object[]> rows = new ArrayList<>();
+        trans.findRunThread("Valid rows").addRowListener(new RowAdapter() {
+            public void rowReadEvent(RowMetaInterface fields, Object[] row) { rows.add(row); }
+        });
+        trans.startThreads();
+        trans.waitUntilFinished();
+        if (trans.getErrors() != 0 || trans.findRunThread("Ferron CSV Input").getLinesRejected() != 3 ||
+                !Long.valueOf(1234).equals(rows.get(0)[1]) || !"ABC".equals(rows.get(0)[2]) ||
+                rows.size() != 2 || !Double.valueOf(0.125).equals(rows.get(0)[3]) ||
+                !new java.math.BigDecimal("-9007199254740993.07").equals(rows.get(0)[4]) ||
+                rows.get(1)[1] != null || rows.get(1)[3] != null || rows.get(1)[4] != null) throw new AssertionError("Numeric conversion");
+        System.out.println("Number and BigNumber integration passed");
     }
 
     static void dates(Path dir, boolean strict) throws Exception {

@@ -8,7 +8,7 @@ import java.time.temporal.ChronoField;
 import java.util.*;
 
 /** Pentaho-only date conversion. The worker still reads the original string. */
-final class DateColumn {
+final class DateColumn extends ColumnParser {
     static final List<String> FORMATS = Arrays.asList(
             "yyyy/MM/dd HH:mm:ss.SSS",
             "yyyy/MM/dd HH:mm:ss.SSS XXX",
@@ -42,7 +42,6 @@ final class DateColumn {
     private final ZoneId zone = ZoneId.systemDefault();
     private final boolean withTime;
     private final boolean nullable;
-    final String pattern;
 
     static DateColumn from(JsonObject column) {
         if (!column.has("format")) return null;
@@ -57,7 +56,7 @@ final class DateColumn {
     }
 
     private DateColumn(String pattern, boolean nullable) {
-        this.pattern = pattern;
+        super(pattern);
         this.nullable = nullable;
         withTime = pattern.contains("HH");
         parser = new DateTimeFormatterBuilder().appendPattern(pattern)

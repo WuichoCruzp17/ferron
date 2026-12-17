@@ -9,7 +9,7 @@ import org.pentaho.di.trans.step.*;
 
 public final class FerronInput extends BaseStep implements StepInterface {
     private volatile Process worker;
-    private long dateRejections;
+    private long conversionRejections, numberRejections;
     private long delivered;
     private long receiveNanos, dispatchNanos, putNanos;
 
@@ -67,13 +67,11 @@ public final class FerronInput extends BaseStep implements StepInterface {
             RowMetaInterface layout = FerronInputMeta.layout(config, getStepname());
             JsonArray columns = config.getAsJsonObject("schema").getAsJsonArray("columns");
             String[] types = new String[columns.size()];
-            DateColumn[] dates = new DateColumn[columns.size()];
+            ColumnParser[] parsers = new ColumnParser[columns.size()];
             for (int i = 0; i < types.length; i++) {
                 JsonObject column = columns.get(i).getAsJsonObject();
-                types[i] = column.get("dataType").getAsString();
-                dates[i] = DateColumn.from(column);
-                // Only the local options copy is modified. Keep the format in the KTR.
-                column.remove("format");
+                parsers[i] = ColumnParser.from(column);
+                types[i] = ColumnParser.prepare(column, parsers[i]);
             }
             Path path = csvPath(source);
             boolean profile = input.profileEnabled(this);
@@ -89,11 +87,12 @@ public final class FerronInput extends BaseStep implements StepInterface {
                     delivered++;
                 }
                 public void rejected(long line, int i) {
-                    if (++dateRejections <= 100) logBasic("Rejected CSV line " + line +
-                            " INVALID_DATE field=" + layout.getValueMeta(i).getName() + " format=" + dates[i].pattern);
+                    if (parsers[i] instanceof NumberColumn) numberRejections++;
+                    if (++conversionRejections <= 100) logBasic("Rejected CSV line " + line +
+                            (parsers[i] instanceof NumberColumn ? " INVALID_NUMBER" : " INVALID_DATE") + " field=" + layout.getValueMeta(i).getName() + " format=" + parsers[i].pattern);
                 }
             };
-            DirectRows direct = input.binary ? new DirectRows(types, dates, sink) : null;
+            DirectRows direct = input.binary ? new DirectRows(types, parsers, sink) : null;
             Ferron.Decoder decoder = input.binary ? new TypedClient(types.length, direct) : PdiJson::open;
             Ferron.Decoder reader = profile ? stream -> timedReader(stream, decoder) : decoder;
             Ferron.Dispatcher dispatch = chunk -> {
@@ -113,13 +112,13 @@ public final class FerronInput extends BaseStep implements StepInterface {
                         int i = 0;
                         for (; i < types.length; i++) {
                             JsonElement value = payload.get(i);
-                            if (dates[i] == null) {
+                            if (parsers[i] == null) {
                                 row[i] = convert(value, types[i]);
                                 continue;
                             }
                             try {
-                                row[i] = dates[i].parse(value);
-                            } catch (java.time.DateTimeException invalid) {
+                                row[i] = parsers[i].parseText(value.isJsonNull() ? null : value.getAsString());
+                            } catch (java.time.DateTimeException | NumberFormatException invalid) {
                                 sink.rejected(item.get(1).getAsLong(), i);
                                 continue records;
                             }
@@ -184,18 +183,19 @@ public final class FerronInput extends BaseStep implements StepInterface {
     private void checkReport(JsonObject report, boolean strict) throws KettleException {
         JsonObject metrics = report.getAsJsonObject("metrics");
         long workerRejections = metrics.get("rejectedCount").getAsLong();
-        long rejected = workerRejections + dateRejections;
+        long rejected = workerRejections + conversionRejections;
         setLinesInput(metrics.get("totalRead").getAsLong());
         setLinesRejected(rejected);
         String status = report.get("status").getAsString();
-        if (dateRejections == 0) {
+        if (conversionRejections == 0) {
             logBasic("Ferron " + status + " " + metrics);
         } else {
             if ("COMPLETED".equals(status)) status = "PARTIAL_SUCCESS";
             // The worker counts all dispatched items. Only putRow confirms PDI delivery.
             logBasic("Ferron " + status + " totalRead=" + getLinesInput() + " delivered=" + delivered +
                     " rejectedCount=" + rejected + " workerRejected=" + workerRejections +
-                    " invalidDates=" + dateRejections + " chunksProcessed=" + metrics.get("chunksProcessed"));
+                    " invalidDates=" + (conversionRejections - numberRejections) + " invalidNumbers=" + numberRejections +
+                    " chunksProcessed=" + metrics.get("chunksProcessed"));
         }
         for (JsonElement entry : report.getAsJsonArray("items")) {
             JsonObject item = entry.getAsJsonObject();

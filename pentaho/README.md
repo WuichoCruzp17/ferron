@@ -89,7 +89,7 @@ debe tener instalado el plugin y acceso al archivo.
 2. Pulsa **Cargar columnas**. El mismo lector de Rust que usa la transformación
    lee una muestra de hasta 200 registros, limitada también por los bytes de
    un bloque. La muestra se lee en segundo plano sin ejecutar los pasos de salida.
-3. Revisa **Columnas**. Haz clic en la celda `Tipo` o, para fechas, en `Formato`
+3. Revisa **Columnas**. Haz clic en la celda `Tipo` o en `Formato`
    y elige un valor de la lista. Usa los controles inferiores para editar
    `Admite nulos` y `Clave primaria`. Para el archivo de clientes marca `Customer Id` como clave y revisa que
    `Subscription Date` tenga tipo `date` y formato `yyyy-MM-dd`.
@@ -145,7 +145,8 @@ y las confirmaciones de la base de datos corresponden al paso de salida.
 | Tipo en Ferron | Tipo en Pentaho |
 | --- | --- |
 | integer | Integer (Long) |
-| float | Number (Double) |
+| float, Number | Number (Double) |
+| BigNumber | BigNumber (BigDecimal) |
 | boolean | Boolean |
 | string | String |
 | date sin `format` | String, como en las transformaciones anteriores |
@@ -162,6 +163,66 @@ El paso añade cinco columnas reservadas al final del esquema.
 | `_ferron_action` | Acción clasificada por Ferron. |
 | `_ferron_source_line` | Primera línea del registro en el CSV, incluida la cabecera en la numeración. |
 | `_ferron_rule_id` | Regla aplicada o nulo si se utilizó la acción predeterminada. |
+
+## Integer y String
+
+En **Columnas**, elige `integer` o `string` y abre la celda **Formato**.
+Sin máscara se conserva el comportamiento anterior. Las reglas del motor
+se aplican antes de estas conversiones, sobre el texto de entrada.
+
+| Tipo | Máscara | Entrada | Salida |
+| --- | --- | --- | --- |
+| integer | `#,##0` | `1,234` | 1234 |
+| integer | `0` | `42` | 42 |
+| integer | `0000000000000` | `0000000000042` | 42 |
+| integer | `#` | `-42` | -42 |
+| integer | `###,###,###` | `1,234,567` | 1234567 |
+| integer | `#######` | `1234567` | 1234567 |
+| integer | `#####%` | `200%` | 2 |
+| string | `0000000000000` | `42` | `0000000000042` |
+| string | `#############` | `0012` | `0012` |
+| string | `UPPER` | `Niño` | `NIÑO` |
+| string | `LOWER` | `Niño` | `niño` |
+
+Integer entrega un Long de 64 bits. Se rechazan los decimales, los desbordamientos
+y los porcentajes con resultado fraccionario, como `25%`. Para estos últimos usa
+Number o BigNumber. Si el CSV está separado por comas, escribe `"1,234"` con comillas.
+
+En String los ceros rellenan por la izquierda hasta 13 caracteres. Los signos
+`#` representan posiciones opcionales y conservan el texto original. Ninguna
+de estas dos máscaras recorta valores largos ni rellena cadenas vacías.
+UPPER y LOWER usan Locale.ROOT. La vista previa muestra la muestra original.
+
+## Number y BigNumber
+
+En **Columnas**, selecciona `Number` (Double) o `BigNumber` (BigDecimal) y elige
+una máscara en **Formato**. El tipo anterior `float` sigue disponible como Number.
+Usa BigNumber para importes que deban conservar la precisión decimal del CSV.
+
+| Formato | Entrada | Valor numérico |
+| --- | --- | --- |
+| `#,##0.###` | `1,234.567` | 1234.567 |
+| `0.00` | `12.30` | 12.30 |
+| `0000000000000` | `0000000000042` | 42 |
+| `#.#` | `1.2` | 1.2 |
+| `#` | `42` | 42 |
+| `###,###,###.#` | `123,456.7` | 123456.7 |
+| `#######.###` | `123.456` | 123.456 |
+| `#####.###%` | `12.5%` | 0.125 |
+| `$#,##0.00;($#,##0.00)` | `($1,234.50)` | -1234.50 |
+
+Si el CSV usa coma como separador, encierra los importes con comas entre comillas
+dobles, por ejemplo `"($1,234.50)"`. La máscara de moneda se selecciona sin comillas.
+En JSON avanzado usa `"dataType": "BigNumber", "format": "$#,##0.00;($#,##0.00)"`
+dentro de la columna. Sin máscara, BigNumber acepta decimales simples con punto.
+
+Las máscaras usan DecimalFormat con punto decimal, coma de miles y dólar.
+Los dígitos de la máscara controlan la presentación. Al leer, Ferron conserva
+los decimales adicionales y admite menos dígitos. Para conservar ceros iniciales
+en identificadores usa `string`. Los valores incompletos, con texto sobrante
+o miles mal agrupados generan `INVALID_NUMBER`. Las celdas vacías admiten
+nulos según `nullable`. Las reglas del motor ven el texto del CSV antes de
+la conversión de BigNumber y de los números con máscara.
 
 ## Fechas para Table Output
 

@@ -24,7 +24,10 @@ final class ColumnSample {
         FerronInputMeta input = new FerronInputMeta();
         input.config = config.toString();
         JsonObject request = input.options();
-        for (JsonElement c : columns(request)) c.getAsJsonObject().remove("format");
+        for (JsonElement c : columns(request)) {
+            JsonObject field = c.getAsJsonObject();
+            ColumnParser.prepare(field, ColumnParser.from(field));
+        }
         Process process = new ProcessBuilder(worker.toString(), csv.toString(), "--sample-v1")
                 .redirectError(ProcessBuilder.Redirect.INHERIT).start();
         try {

@@ -129,19 +129,25 @@ public class FerronInputMeta extends BaseStepMeta implements StepMetaInterface {
                 String name = column.get("propertyName").getAsString();
                 if (name.trim().isEmpty() || !names.add(name))
                     throw new IllegalArgumentException("Empty, duplicate or reserved column: " + name);
-                DateColumn date = DateColumn.from(column);
+                ColumnParser parser = ColumnParser.from(column);
                 int type;
                 switch (column.get("dataType").getAsString()) {
                     case "integer": type = ValueMetaInterface.TYPE_INTEGER; break;
-                    case "float": type = ValueMetaInterface.TYPE_NUMBER; break;
+                    case "BigNumber": type = ValueMetaInterface.TYPE_BIGNUMBER; break;
+                    case "Number": case "float": type = ValueMetaInterface.TYPE_NUMBER; break;
                     case "boolean": type = ValueMetaInterface.TYPE_BOOLEAN; break;
-                    case "date": type = date == null ? ValueMetaInterface.TYPE_STRING : ValueMetaInterface.TYPE_DATE; break;
+                    case "date": type = parser == null ? ValueMetaInterface.TYPE_STRING : ValueMetaInterface.TYPE_DATE; break;
                     case "json": case "vector": case "string":
                         type = ValueMetaInterface.TYPE_STRING; break;
                     default: throw new IllegalArgumentException("Unsupported dataType for " + name);
                 }
                 ValueMetaInterface field = ValueMetaFactory.createValueMeta(name, type);
-                if (date != null) field.setConversionMask(date.pattern);
+                if (parser != null && parser.pattern != null) field.setConversionMask(parser.pattern);
+                if (parser instanceof NumberColumn) {
+                    field.setDecimalSymbol(".");
+                    field.setGroupingSymbol(",");
+                    field.setCurrencySymbol("$");
+                }
                 row.addValueMeta(field);
             }
             for (int i = 0; i < DIAGNOSTICS.length; i++) {
