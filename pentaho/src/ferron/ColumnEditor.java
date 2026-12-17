@@ -44,7 +44,7 @@ final class ColumnEditor {
         grid = table(page, "columns");
         grid.setLayoutData(new GridData(SWT.FILL, SWT.FILL, true, true, 6, 1));
         String[] labels = {"#", "Nombre", "Tipo", "Formato", "Long. máx.", "Nulos", "Clave"};
-        int[] widths = {44, 195, 95, 180, 98, 68, 68};
+        int[] widths = {44, 195, 95, 240, 98, 68, 68};
         for (int i = 0; i < labels.length; i++) column(grid, labels[i], widths[i]);
         type = new Combo(grid, SWT.READ_ONLY);
         typeCell = cell();

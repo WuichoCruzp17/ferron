@@ -193,14 +193,34 @@ conserva tu JSON y agrega solo la propiedad `format`.
 
 | Formato admitido | Valor de entrada |
 | --- | --- |
+| `yyyy/MM/dd HH:mm:ss.SSS` | `2022/03/22 14:05:09.123` |
+| `yyyy/MM/dd HH:mm:ss.SSS XXX` | `2022/03/22 14:05:09.123 -06:00` |
+| `yyyy/MM/dd HH:mm:ss` | `2022/03/22 14:05:09` |
+| `yyyy/MM/dd HH:mm:ss XXX` | `2022/03/22 14:05:09 -06:00` |
+| `yyyyMMddHHmmss` | `20220322140509` |
+| `yyyy/MM/dd` | `2022/03/22` |
 | `yyyy-MM-dd` | `2022-03-22` |
-| `dd/MM/yyyy` | `22/03/2022` |
-| `MM/dd/yyyy` | `03/22/2022` |
 | `yyyy-MM-dd HH:mm:ss` | `2022-03-22 14:05:09` |
+| `yyyy-MM-dd HH:mm:ss XXX` | `2022-03-22 14:05:09 -06:00` |
+| `yyyyMMdd` | `20220322` |
+| `MM/dd/yyyy` | `03/22/2022` |
+| `MM/dd/yyyy HH:mm:ss` | `03/22/2022 14:05:09` |
+| `MM-dd-yyyy` | `03-22-2022` |
+| `MM-dd-yyyy HH:mm:ss` | `03-22-2022 14:05:09` |
+| `MM/dd/yy` | `03/22/22` |
+| `MM-dd-yy` | `03-22-22` |
+| `dd/MM/yyyy` | `22/03/2022` |
+| `dd-MM-yyyy` | `22-03-2022` |
+| `yyyy-MM-dd'T'HH:mm:ss.SSSXXX` | `2022-03-22T14:05:09.123-06:00` |
+| `yyyy-MM-dd'T'HH:mm:ss.SSS'Z'` | `2022-03-22T14:05:09.123Z` |
 | `yyyy-MM-dd'T'HH:mm:ss` | `2022-03-22T14:05:09` |
 
-El formato se define por columna. `MM` indica mes y `mm`, minutos. La conversión usa la zona horaria
-de la JVM de Pentaho y el inicio del día para fechas sin hora. No se aceptan sufijos de zona horaria.
+Selecciona el tipo `date` y el formato en la tabla. Para fechas compactas o ambiguas,
+elige la máscara manualmente. `MM` indica mes, `mm` minutos y `SSS` milisegundos.
+Los años con `yy` se interpretan entre 2000 y 2099. Sin zona se usa la zona de la JVM
+y, si falta la hora, el inicio del día. `XXX` admite `Z` o un desplazamiento como
+`-06:00`. El formato terminado en `'Z'` exige esa letra y Ferron lo interpreta como UTC.
+Pentaho recibe el instante como `Date` y puede mostrarlo en su zona local.
 Un formato desconocido o aplicado a otro tipo impide guardar la configuración en el diálogo.
 
 El plugin convierte los valores después de que Rust clasifica las filas. Las reglas de Ferron

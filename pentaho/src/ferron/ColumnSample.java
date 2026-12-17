@@ -146,7 +146,7 @@ final class ColumnSample {
                 if (text.charAt(13) != ':' || text.charAt(16) != ':') return "string";
                 if (text.charAt(10) == 'T' || text.charAt(10) == ' ') {
                     LocalTime.parse(text.substring(11));
-                    return DateColumn.FORMATS.get(text.charAt(10) == 'T' ? 4 : 3);
+                    return text.charAt(10) == 'T' ? "yyyy-MM-dd'T'HH:mm:ss" : "yyyy-MM-dd HH:mm:ss";
                 }
             }
         } catch (NumberFormatException | DateTimeException ignored) { /* Preserve ambiguous values. */ }

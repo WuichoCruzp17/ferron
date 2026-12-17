@@ -10,8 +10,27 @@ import java.util.*;
 /** Pentaho-only date conversion. The worker still reads the original string. */
 final class DateColumn {
     static final List<String> FORMATS = Arrays.asList(
-            "yyyy-MM-dd", "dd/MM/yyyy", "MM/dd/yyyy",
-            "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd'T'HH:mm:ss");
+            "yyyy/MM/dd HH:mm:ss.SSS",
+            "yyyy/MM/dd HH:mm:ss.SSS XXX",
+            "yyyy/MM/dd HH:mm:ss",
+            "yyyy/MM/dd HH:mm:ss XXX",
+            "yyyyMMddHHmmss",
+            "yyyy/MM/dd",
+            "yyyy-MM-dd",
+            "yyyy-MM-dd HH:mm:ss",
+            "yyyy-MM-dd HH:mm:ss XXX",
+            "yyyyMMdd",
+            "MM/dd/yyyy",
+            "MM/dd/yyyy HH:mm:ss",
+            "MM-dd-yyyy",
+            "MM-dd-yyyy HH:mm:ss",
+            "MM/dd/yy",
+            "MM-dd-yy",
+            "dd/MM/yyyy",
+            "dd-MM-yyyy",
+            "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
+            "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
+            "yyyy-MM-dd'T'HH:mm:ss");
 
     // One bounded cache per step column. Never share a mutable Date between rows.
     private static final int SLOT_BITS = 11;
@@ -81,7 +100,9 @@ final class DateColumn {
         if (!withTime) {
             return LocalDate.parse(text, parser).atStartOfDay(zone).toInstant().toEpochMilli();
         }
+        if (pattern.endsWith("XXX")) return OffsetDateTime.parse(text, parser).toInstant().toEpochMilli();
         LocalDateTime local = LocalDateTime.parse(text, parser);
+        if (pattern.endsWith("'Z'")) return local.toInstant(ZoneOffset.UTC).toEpochMilli();
         // A daylight-saving gap must not silently change the supplied time.
         ZonedDateTime zoned = local.atZone(zone);
         if (!zoned.toLocalDateTime().equals(local)) throw new DateTimeException("Invalid local time");

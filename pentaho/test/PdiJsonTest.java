@@ -43,6 +43,49 @@ public class PdiJsonTest {
 
         DateColumn dates = DateColumn.from(JsonParser.parseString(
                 "{\"dataType\":\"date\",\"format\":\"yyyy-MM-dd\",\"nullable\":false}").getAsJsonObject());
+        String[][] examples = {
+            {"yyyy/MM/dd HH:mm:ss.SSS", "2022/03/22 14:05:09.123"},
+            {"yyyy/MM/dd HH:mm:ss.SSS XXX", "2022/03/22 14:05:09.123 -06:00"},
+            {"yyyy/MM/dd HH:mm:ss", "2022/03/22 14:05:09"},
+            {"yyyy/MM/dd HH:mm:ss XXX", "2022/03/22 14:05:09 -06:00"},
+            {"yyyyMMddHHmmss", "20220322140509"},
+            {"yyyy/MM/dd", "2022/03/22"},
+            {"yyyy-MM-dd", "2022-03-22"},
+            {"yyyy-MM-dd HH:mm:ss", "2022-03-22 14:05:09"},
+            {"yyyy-MM-dd HH:mm:ss XXX", "2022-03-22 14:05:09 -06:00"},
+            {"yyyyMMdd", "20220322"},
+            {"MM/dd/yyyy", "03/22/2022"},
+            {"MM/dd/yyyy HH:mm:ss", "03/22/2022 14:05:09"},
+            {"MM-dd-yyyy", "03-22-2022"},
+            {"MM-dd-yyyy HH:mm:ss", "03-22-2022 14:05:09"},
+            {"MM/dd/yy", "03/22/22"},
+            {"MM-dd-yy", "03-22-22"},
+            {"dd/MM/yyyy", "22/03/2022"},
+            {"dd-MM-yyyy", "22-03-2022"},
+            {"yyyy-MM-dd'T'HH:mm:ss.SSSXXX", "2022-03-22T14:05:09.123-06:00"},
+            {"yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", "2022-03-22T14:05:09.123Z"},
+            {"yyyy-MM-dd'T'HH:mm:ss", "2022-03-22T14:05:09"},
+        };
+        for (String[] example : examples) {
+            String mask = example[0];
+            com.google.gson.JsonObject field = new com.google.gson.JsonObject();
+            field.addProperty("format", mask);
+            field.addProperty("dataType", "date");
+            field.addProperty("nullable", false);
+            DateColumn column = DateColumn.from(field);
+            java.time.LocalDateTime local = java.time.LocalDate.of(2022, 3, 22).atStartOfDay();
+            if (mask.contains("HH")) local = local.withHour(14).withMinute(5).withSecond(9);
+            if (mask.contains("SSS")) local = local.withNano(123000000);
+            java.time.ZoneId zone = mask.endsWith("XXX") ? java.time.ZoneOffset.ofHours(-6)
+                    : mask.endsWith("'Z'") ? java.time.ZoneOffset.UTC : java.time.ZoneId.systemDefault();
+            if (column.parseText(example[1]).getTime() != local.atZone(zone).toInstant().toEpochMilli())
+                throw new AssertionError(mask);
+            try {
+                column.parseText(example[1] + "x");
+                throw new AssertionError("Unexpected suffix " + mask);
+            } catch (DateTimeException expectedFailure) { }
+        }
+        System.out.println("21 date masks passed");
         JsonPrimitive leap = new JsonPrimitive("2024-02-29");
         Date first = dates.parse(leap);
         long expected = first.getTime();
