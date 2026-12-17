@@ -1049,6 +1049,22 @@ Their fields remain blank in the [six measurements](../docs/benchmark/results.cs
 The earlier single-run comparison used different or unconfirmed settings
 and is excluded from these statistics.
 
+### FTB1 with and without prefetch
+
+Two additional [binary transport runs](../docs/benchmark/transport-results.csv)
+used the same 2,000,000-row PostgreSQL workload. The operator confirmed both
+settings. These observations are separate from the three paired rounds above.
+
+| FTB1 prefetch | Elapsed (s) | Reader (rows/s) | Table output (rows/s) | Rejected | Errors |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| On | 58.646 | 34,174 | 34,130 | 0 | 0 |
+| Off | 58.583 | 34,218 | 34,168 | 0 | 0 |
+
+Both runs reported 2,000,000 output rows. With prefetch off, the transformation
+finished 63 ms earlier (0.11%) and Table output reported 38 more rows/s.
+One run per setting cannot establish a repeatable speed advantage or isolate
+the time spent on transport.
+
 ### Controlled trials in Spoon
 
 1. Use the [benchmark folder](../docs/benchmark/) and the same

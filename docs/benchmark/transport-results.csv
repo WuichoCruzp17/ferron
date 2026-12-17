@@ -1,0 +1,3 @@
+reader,transport,prefetch_reported,elapsed_ms,reader_rows_s,output_rows_s,output_rows,rejected,errors,notes
+Ferron,FTB1,true,58646,34174,34130,2000000,0,0,Spoon screenshots. Settings confirmed by user.
+Ferron,FTB1,false,58583,34218,34168,2000000,0,0,Spoon screenshots. Settings confirmed by user.
