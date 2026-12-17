@@ -27,12 +27,14 @@ try {
     Copy-Item $gsonJar "$plugin\lib\gson.jar" -Force
     Copy-Item target/release/ferron-worker.exe,LICENSE $plugin -Force
     if ($Test -or $TestDialog) {
-        & "$jdk\javac.exe" @compat -encoding UTF-8 -cp "$libs;$classes;$gsonJar" -d $classes pentaho/test/Smoke.java pentaho/test/PdiJsonTest.java scripts/pdi/DirectRowsTest.java
+        & "$jdk\javac.exe" @compat -encoding UTF-8 -cp "$libs;$classes;$gsonJar" -d $classes pentaho/test/Smoke.java pentaho/test/ColumnSampleTest.java pentaho/test/PdiJsonTest.java scripts/pdi/DirectRowsTest.java
         if ($LASTEXITCODE) {throw 'Smoke compilation failed'}
         & "$jdk\java.exe" -cp "$classes;$gsonJar" ferron.PdiJsonTest
         if ($LASTEXITCODE) {throw 'PDI decoder test failed'}
         & "$jdk\java.exe" -cp "$classes;$gsonJar" ferron.DirectRowsTest
         if ($LASTEXITCODE) {throw 'Direct row tests failed'}
+        & "$jdk\java.exe" -cp "$classes;$gsonJar;$libs" ferron.ColumnSampleTest "$plugin\ferron-worker.exe" $build
+        if ($LASTEXITCODE) {throw 'Column discovery failed'}
         $smoke = Join-Path $build 'test'
         New-Item -ItemType Directory -Force $smoke | Out-Null
         Copy-Item "$classes\Smoke*.class" $smoke -Force

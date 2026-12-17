@@ -1,0 +1,153 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<transformation>
+  <info><name>Ferron Customers Copy</name><trans_type>Normal</trans_type><size_rowset>1000</size_rowset></info>
+  <connection>
+    <name>Ferron PostgreSQL</name><type>POSTGRESQL</type><access>Native</access>
+    <server>${FERRON_PG_HOST}</server><port>${FERRON_PG_PORT}</port><database>${FERRON_PG_DATABASE}</database>
+    <username>${FERRON_PG_USER}</username><password>${FERRON_PG_PASSWORD}</password>
+    <attributes></attributes>
+  </connection>
+  <order><hop><from>Ferron CSV Input</from><to>Write customers</to><enabled>Y</enabled></hop></order>
+  <step>
+    <name>Ferron CSV Input</name><type>FerronInput</type><copies>1</copies>
+    <csv_path>${FERRON_CUSTOMERS_CSV}</csv_path>
+    <binary>Y</binary><prefetch>Y</prefetch><profile>N</profile><fail_on_reject>Y</fail_on_reject>
+    <config_json>{
+  "version": 1,
+  "schema": {
+    "entityName": "Customer",
+    "primaryKeys": [
+      "Customer Id"
+    ],
+    "columns": [
+      {
+        "propertyName": "Index",
+        "dataType": "integer",
+        "nullable": false,
+        "isPrimaryKey": false,
+        "isGenerated": false,
+        "updatable": false
+      },
+      {
+        "propertyName": "Customer Id",
+        "dataType": "string",
+        "nullable": false,
+        "isPrimaryKey": true,
+        "isGenerated": false,
+        "updatable": false
+      },
+      {
+        "propertyName": "First Name",
+        "dataType": "string",
+        "nullable": false,
+        "isPrimaryKey": false,
+        "isGenerated": false,
+        "updatable": true
+      },
+      {
+        "propertyName": "Last Name",
+        "dataType": "string",
+        "nullable": false,
+        "isPrimaryKey": false,
+        "isGenerated": false,
+        "updatable": true
+      },
+      {
+        "propertyName": "Company",
+        "dataType": "string",
+        "nullable": false,
+        "isPrimaryKey": false,
+        "isGenerated": false,
+        "updatable": true
+      },
+      {
+        "propertyName": "City",
+        "dataType": "string",
+        "nullable": false,
+        "isPrimaryKey": false,
+        "isGenerated": false,
+        "updatable": true
+      },
+      {
+        "propertyName": "Country",
+        "dataType": "string",
+        "nullable": false,
+        "isPrimaryKey": false,
+        "isGenerated": false,
+        "updatable": true
+      },
+      {
+        "propertyName": "Phone 1",
+        "dataType": "string",
+        "nullable": false,
+        "isPrimaryKey": false,
+        "isGenerated": false,
+        "updatable": true
+      },
+      {
+        "propertyName": "Phone 2",
+        "dataType": "string",
+        "nullable": false,
+        "isPrimaryKey": false,
+        "isGenerated": false,
+        "updatable": true
+      },
+      {
+        "propertyName": "Email",
+        "dataType": "string",
+        "nullable": false,
+        "isPrimaryKey": false,
+        "isGenerated": false,
+        "updatable": true
+      },
+      {
+        "propertyName": "Subscription Date",
+        "dataType": "date",
+        "format": "yyyy-MM-dd",
+        "nullable": false,
+        "isPrimaryKey": false,
+        "isGenerated": false,
+        "updatable": true
+      },
+      {
+        "propertyName": "Website",
+        "dataType": "string",
+        "nullable": false,
+        "isPrimaryKey": false,
+        "isGenerated": false,
+        "updatable": true
+      }
+    ]
+  },
+  "rules": [],
+  "defaultAction": "API",
+  "chunkSize": 500,
+  "csvOptions": {
+    "hasHeaders": true,
+    "delimiter": ",",
+    "quote": "\"",
+    "chunkSize": 500
+  }
+}</config_json>
+    <GUI><xloc>96</xloc><yloc>96</yloc><draw>Y</draw></GUI>
+  </step>
+  <step>
+    <name>Write customers</name><type>PGBulkLoader</type><copies>1</copies>
+    <connection>Ferron PostgreSQL</connection><schema>public</schema><table>ferron_customers_stage</table>
+    <load_action>INSERT</load_action><stop_on_error>Y</stop_on_error>
+    <delimiter>;</delimiter><enclosure>"</enclosure>
+    <mapping><stream_name>source_index</stream_name><field_name>Index</field_name><date_mask>PASS THROUGH</date_mask></mapping>
+    <mapping><stream_name>customer_id</stream_name><field_name>Customer Id</field_name><date_mask>PASS THROUGH</date_mask></mapping>
+    <mapping><stream_name>first_name</stream_name><field_name>First Name</field_name><date_mask>PASS THROUGH</date_mask></mapping>
+    <mapping><stream_name>last_name</stream_name><field_name>Last Name</field_name><date_mask>PASS THROUGH</date_mask></mapping>
+    <mapping><stream_name>company</stream_name><field_name>Company</field_name><date_mask>PASS THROUGH</date_mask></mapping>
+    <mapping><stream_name>city</stream_name><field_name>City</field_name><date_mask>PASS THROUGH</date_mask></mapping>
+    <mapping><stream_name>country</stream_name><field_name>Country</field_name><date_mask>PASS THROUGH</date_mask></mapping>
+    <mapping><stream_name>phone_1</stream_name><field_name>Phone 1</field_name><date_mask>PASS THROUGH</date_mask></mapping>
+    <mapping><stream_name>phone_2</stream_name><field_name>Phone 2</field_name><date_mask>PASS THROUGH</date_mask></mapping>
+    <mapping><stream_name>email</stream_name><field_name>Email</field_name><date_mask>PASS THROUGH</date_mask></mapping>
+    <mapping><stream_name>subscription_date</stream_name><field_name>Subscription Date</field_name><date_mask>DATE</date_mask></mapping>
+    <mapping><stream_name>website</stream_name><field_name>Website</field_name><date_mask>PASS THROUGH</date_mask></mapping>
+    <GUI><xloc>352</xloc><yloc>96</yloc><draw>Y</draw></GUI>
+  </step>
+</transformation>

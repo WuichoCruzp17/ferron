@@ -15,6 +15,7 @@
     <distribute>Y</distribute>
     <csv_path>${Internal.Transformation.Filename.Directory}/customers.csv</csv_path>
     <config_json>{
+  "version": 1,
   "schema": {
     "entityName": "Customer",
     "primaryKeys": [
@@ -67,6 +68,7 @@
     }
   ],
   "defaultAction": "API",
+  "csvOptions": {"hasHeaders": true, "delimiter": ","},
   "chunkSize": 2
 }</config_json>
     <fail_on_reject>N</fail_on_reject>

@@ -1,0 +1,4 @@
+Index,Customer Id,First Name,Last Name,Company,City,Country,Phone 1,Phone 2,Email,Subscription Date,Website
+1,C001,Ada,Lee,"Demo, Inc.",Boston,US,100,200,ada@example.org,2024-02-29,https://example.org/a
+2,C002,José,Pérez,"Norte; Sur",México,MX,101,201,jose@example.org,2023-11-03,https://example.org/b
+3,C003,Hana,Ito,"Studio ""A""",東京,JP,102,202,hana@example.org,2025-01-01,https://example.org/c

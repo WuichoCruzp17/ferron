@@ -73,6 +73,7 @@ public class FerronInputDialog extends BaseStepDialog implements StepDialogInter
         label("Archivo CSV");
         Text csv = new Text(shell, SWT.BORDER);
         csv.setLayoutData(new GridData(SWT.FILL, SWT.CENTER, true, false));
+        csv.setData("id", "csv");
         csv.setText(meta.csv == null ? "" : meta.csv);
         Button browse = button("Examinar…", SWT.PUSH);
         browse.addListener(SWT.Selection, event -> {
@@ -81,12 +82,14 @@ public class FerronInputDialog extends BaseStepDialog implements StepDialogInter
             String file = dialog.open();
             if (file != null) csv.setText(file);
         });
-        label("Configuración de Ferron (JSON)");
-        label("");
+        Button discover = button("Cargar columnas", SWT.PUSH);
+        discover.setData("id", "discover");
+        discover.setToolTipText("Leer hasta 200 registros del CSV sin ejecutar la transformación.");
+        Composite csvSettings = new Composite(shell, SWT.NONE);
+        csvSettings.setLayout(new GridLayout(3, false));
         Button load = button("Importar JSON…", SWT.PUSH);
-        Text config = new Text(shell, SWT.MULTI | SWT.BORDER | SWT.H_SCROLL | SWT.V_SCROLL);
-        config.setLayoutData(new GridData(SWT.FILL, SWT.FILL, true, true, 3, 1));
-        config.setData("id", "config");
+        ColumnEditor editor = new ColumnEditor(shell, csv, transformation, PRETTY, csvSettings, meta.csv == null || meta.csv.isEmpty());
+        Text config = editor.config;
         Group performance = new Group(shell, SWT.NONE);
         performance.setText("Rendimiento");
         performance.setLayout(new GridLayout(2, false));
@@ -139,8 +142,7 @@ public class FerronInputDialog extends BaseStepDialog implements StepDialogInter
         strict.setLayoutData(new GridData(SWT.LEFT, SWT.CENTER, false, false, 3, 1));
         strict.setSelection(meta.strict);
         Label hint = new Label(shell, SWT.WRAP);
-        hint.setText("Para entregar fechas Date, añade \"format\": \"yyyy-MM-dd\" a una columna date. "
-                + "Sin format se entrega texto. Las filas ya entregadas no se revierten.");
+        hint.setText("El tipo date sin formato entrega texto. Revisa los tipos sugeridos antes de aceptar.");
         hint.setLayoutData(new GridData(SWT.FILL, SWT.CENTER, true, false, 3, 1));
         label("");
         Button ok = button("Aceptar", SWT.PUSH);
@@ -155,11 +157,15 @@ public class FerronInputDialog extends BaseStepDialog implements StepDialogInter
                 try { Long.parseLong(value); }
                 catch (NumberFormatException overflow) { valid = false; }
             }
-            ok.setEnabled(valid);
+            ok.setEnabled(valid && discover.getEnabled());
             hint.setText(valid ? dateHint : (size.isEnabled()
                     ? "El tamaño del lote debe ser un entero positivo."
                     : "Revisa la sintaxis del JSON para editar el tamaño del lote."));
         };
+        discover.addListener(SWT.Selection, e -> {
+            editor.load(discover, this::error, validateSize);
+            validateSize.run();
+        });
         size.addModifyListener(e -> validateSize.run());
         validateSize.run();
         stepname = null;
@@ -171,7 +177,14 @@ public class FerronInputDialog extends BaseStepDialog implements StepDialogInter
                 FerronInputMeta edited = new FerronInputMeta();
                 if (size.isEnabled()) applyBatchSize(config, size);
                 edited.config = config.getText();
-                FerronInputMeta.layout(edited.options(), name.getText());
+                JsonObject options = edited.options();
+                if (options.getAsJsonObject("schema").getAsJsonArray("primaryKeys").size() == 0)
+                    throw new IllegalArgumentException("Marca al menos una clave primaria en Columnas.");
+                JsonObject checked = options.deepCopy();
+                ColumnSample.syncKeys(checked);
+                if (!checked.get("schema").equals(options.get("schema")))
+                    throw new IllegalArgumentException("Revisa primaryKeys e isPrimaryKey en el JSON.");
+                FerronInputMeta.layout(options, name.getText());
                 stepname = name.getText().trim();
                 meta.csv = csv.getText().trim();
                 meta.config = edited.config;
@@ -184,7 +197,8 @@ public class FerronInputDialog extends BaseStepDialog implements StepDialogInter
             } catch (Exception e) { error(e); }
         });
         shell.setDefaultButton(ok);
-        shell.setSize(820, 660);
+        org.eclipse.swt.graphics.Rectangle area = shell.getMonitor().getClientArea();
+        shell.setSize(Math.min(940, area.width), Math.min(740, area.height));
         shell.open();
         Display display = shell.getDisplay();
         while (!shell.isDisposed()) {

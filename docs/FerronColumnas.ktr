@@ -1,0 +1,143 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<transformation>
+  <info>
+    <name>Ferron Customers - Columnas</name>
+    <trans_type>Normal</trans_type>
+    <size_rowset>1000</size_rowset>
+  </info>
+  <order>
+    <hop><from>Ferron CSV Input</from><to>Valid rows</to><enabled>Y</enabled></hop>
+  </order>
+  <step>
+    <name>Ferron CSV Input</name>
+    <type>FerronInput</type>
+    <copies>1</copies>
+    <distribute>Y</distribute>
+    <csv_path>${Internal.Transformation.Filename.Directory}/customers.csv</csv_path>
+    <config_json>{
+  "version": 1,
+  "schema": {
+    "entityName": "Customer",
+    "primaryKeys": [
+      "Customer Id"
+    ],
+    "columns": [
+      {
+        "propertyName": "Index",
+        "dataType": "integer",
+        "nullable": false,
+        "isPrimaryKey": false,
+        "isGenerated": false,
+        "updatable": false
+      },
+      {
+        "propertyName": "Customer Id",
+        "dataType": "string",
+        "nullable": false,
+        "isPrimaryKey": true,
+        "isGenerated": false,
+        "updatable": false
+      },
+      {
+        "propertyName": "First Name",
+        "dataType": "string",
+        "nullable": false,
+        "isPrimaryKey": false,
+        "isGenerated": false,
+        "updatable": true
+      },
+      {
+        "propertyName": "Last Name",
+        "dataType": "string",
+        "nullable": false,
+        "isPrimaryKey": false,
+        "isGenerated": false,
+        "updatable": true
+      },
+      {
+        "propertyName": "Company",
+        "dataType": "string",
+        "nullable": false,
+        "isPrimaryKey": false,
+        "isGenerated": false,
+        "updatable": true
+      },
+      {
+        "propertyName": "City",
+        "dataType": "string",
+        "nullable": false,
+        "isPrimaryKey": false,
+        "isGenerated": false,
+        "updatable": true
+      },
+      {
+        "propertyName": "Country",
+        "dataType": "string",
+        "nullable": false,
+        "isPrimaryKey": false,
+        "isGenerated": false,
+        "updatable": true
+      },
+      {
+        "propertyName": "Phone 1",
+        "dataType": "string",
+        "nullable": false,
+        "isPrimaryKey": false,
+        "isGenerated": false,
+        "updatable": true
+      },
+      {
+        "propertyName": "Phone 2",
+        "dataType": "string",
+        "nullable": false,
+        "isPrimaryKey": false,
+        "isGenerated": false,
+        "updatable": true
+      },
+      {
+        "propertyName": "Email",
+        "dataType": "string",
+        "nullable": false,
+        "isPrimaryKey": false,
+        "isGenerated": false,
+        "updatable": true
+      },
+      {
+        "propertyName": "Subscription Date",
+        "dataType": "date",
+        "format": "yyyy-MM-dd",
+        "nullable": false,
+        "isPrimaryKey": false,
+        "isGenerated": false,
+        "updatable": true
+      },
+      {
+        "propertyName": "Website",
+        "dataType": "string",
+        "nullable": false,
+        "isPrimaryKey": false,
+        "isGenerated": false,
+        "updatable": true
+      }
+    ]
+  },
+  "rules": [],
+  "defaultAction": "API",
+  "chunkSize": 500,
+  "csvOptions": {
+    "hasHeaders": true,
+    "delimiter": ",",
+    "quote": "\""
+  }
+}</config_json>
+    <prefetch>Y</prefetch><profile>Y</profile><fail_on_reject>N</fail_on_reject>
+    <GUI><xloc>96</xloc><yloc>96</yloc><draw>Y</draw></GUI>
+  </step>
+  <step>
+    <name>Valid rows</name>
+    <type>Dummy</type>
+    <copies>1</copies>
+    <distribute>Y</distribute>
+    <GUI><xloc>336</xloc><yloc>96</yloc><draw>Y</draw></GUI>
+  </step>
+</transformation>

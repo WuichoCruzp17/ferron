@@ -1,0 +1,123 @@
+import java.io.*;
+import java.nio.file.*;
+import java.security.*;
+import java.sql.*;
+import java.util.Base64;
+import static java.nio.charset.StandardCharsets.UTF_8;
+import org.pentaho.di.core.KettleEnvironment;
+import org.pentaho.di.trans.*;
+
+// Run only against the disposable loopback cluster started by postgres.ps1.
+public class PostgresBench {
+    private static final Path EXAMPLES = Paths.get("pentaho/example/postgres");
+    private static String read(String file) throws IOException {
+        return new String(Files.readAllBytes(EXAMPLES.resolve(file)), UTF_8);
+    }
+
+    private static String digest(Connection db, String table, long expected) throws Exception {
+        MessageDigest sha = MessageDigest.getInstance("SHA-256");
+        DataOutputStream out = new DataOutputStream(new BufferedOutputStream(
+                new DigestOutputStream(new OutputStream() {
+                    public void write(int b) {}
+                    public void write(byte[] b, int off, int len) {}
+                }, sha)));
+        db.setAutoCommit(false);
+        long rows = 0;
+        try (Statement query = db.createStatement()) {
+            query.setFetchSize(4096);
+            try (ResultSet r = query.executeQuery("SELECT * FROM public." + table + " ORDER BY source_index")) {
+                while (r.next()) {
+                    for (int i = 1; i <= 12; i++) {
+                        if (i == 1) out.writeLong(r.getLong(i));
+                        else if (i == 11) out.writeLong(r.getDate(i).getTime());
+                        else out.writeUTF(r.getString(i));
+                    }
+                    rows++;
+                }
+            }
+        }
+        db.commit();
+        out.close();
+        if (rows != expected) throw new AssertionError("Stored rows " + rows);
+        return Base64.getEncoder().encodeToString(sha.digest());
+    }
+
+    static void run(String[] args) throws Exception {
+        String mode = args[0];
+        if (!mode.matches("buffered|duplicate|invaliddate|copy|(?:batch|rewrite)_(?:1000|10000)")) throw new IllegalArgumentException(mode);
+        boolean rollbackTest = mode.equals("duplicate") || mode.equals("invaliddate");
+        boolean buffered = mode.equals("buffered") || rollbackTest;
+        boolean copy = mode.equals("copy") || buffered;
+        boolean rewrite = mode.startsWith("rewrite");
+        String port = System.getenv("FERRON_PG_PORT");
+        String url = "jdbc:postgresql://127.0.0.1:" + port + "/postgres";
+        if (!port.matches("[0-9]{5}") || !"127.0.0.1".equals(System.getenv("FERRON_PG_HOST"))
+                || !"postgres".equals(System.getenv("FERRON_PG_DATABASE"))) throw new AssertionError("Local only");
+        long expected = Long.parseLong(args[1]);
+        String run = args[4];
+        if (!run.matches("[1-9][0-9]*")) throw new IllegalArgumentException("Invalid run");
+        String table = "bench_" + mode + "_" + run;
+        for (String key : new String[]{"FERRON_PG_HOST","FERRON_PG_PORT","FERRON_PG_DATABASE",
+                "FERRON_PG_USER","FERRON_PG_PASSWORD","FERRON_CUSTOMERS_CSV"}) {
+            System.setProperty(key, System.getenv(key));
+        }
+        if (rollbackTest) {
+            // Force at least one flush before the bad final record.
+            Path fixture = Paths.get(args[2], mode + ".csv");
+            try (BufferedWriter out = Files.newBufferedWriter(fixture, UTF_8)) {
+                out.write("Index,Customer Id,First Name,Last Name,Company,City,Country,Phone 1,Phone 2,Email,Subscription Date,Website\n");
+                for (int i = 1; i <= 4001; i++) {
+                    int key = i == 4001 && mode.equals("duplicate") ? 1 : i;
+                    String date = i == 4001 && mode.equals("invaliddate") ? "2025-02-29" : "2024-02-29";
+                    out.write(key + ",C" + i + ",Ada,Lee,Acme,City,MX,111,222,example@example.org," + date + ",example.org\n");
+                }
+            }
+            System.setProperty("FERRON_CUSTOMERS_CSV", fixture.toString());
+        }
+        KettleEnvironment.init();
+        String xml = read(buffered ? "CustomersBufferedCopy.ktr" : copy ? "CustomersCopy.ktr" : "CustomersBatch.ktr")
+                .replace("ferron_customers_stage", table);
+        if (!copy) xml = xml.replace("<attribute>true</attribute>", "<attribute>" + rewrite + "</attribute>")
+                .replace("<commit>10000</commit>", "<commit>" + mode.split("_")[1] + "</commit>");
+        Path file = Files.write(Paths.get(args[2], mode + "_" + run + ".ktr"), xml.getBytes(UTF_8));
+        TransMeta meta = new TransMeta(file.toString());
+        if (meta.nrDatabases() != 1 || meta.nrSteps() != 2 ||
+                !"FerronInput".equals(meta.getStep(0).getStepID()) ||
+                !(buffered ? "UserDefinedJavaClass" : copy ? "PGBulkLoader" : "TableOutput").equals(meta.getStep(1).getStepID()))
+            throw new AssertionError("Unexpected steps");
+        String actual = meta.environmentSubstitute(meta.getDatabase(0).getURL());
+        if (!(actual.equals(url) || actual.startsWith(url + "?")) ||
+                rewrite != actual.contains("reWriteBatchedInserts=true")) throw new AssertionError("Unexpected PostgreSQL endpoint or rewrite setting");
+        try (Connection db = DriverManager.getConnection(url, System.getenv("FERRON_PG_USER"), System.getenv("FERRON_PG_PASSWORD"));
+                Statement stmt = db.createStatement()) {
+            try (ResultSet marker = stmt.executeQuery("SHOW cluster_name")) {
+                if (!marker.next() || !marker.getString(1).equals(args[3])) throw new AssertionError("Wrong cluster");
+            }
+            stmt.execute(read("customers.sql").replace("ferron_customers_stage", table));
+            Trans trans = new Trans(meta);
+            long start = System.nanoTime();
+            trans.execute(null);
+            trans.waitUntilFinished();
+            long elapsed = (System.nanoTime() - start) / 1000000;
+            if (rollbackTest) {
+                if (trans.getErrors() == 0 || trans.findRunThread("Write customers").getLinesRead() < 2000)
+                    throw new AssertionError("Expected failure after sending data");
+                try (ResultSet check = stmt.executeQuery("SELECT count(*) FROM public." + table)) {
+                    if (!check.next() || check.getLong(1) != 0) throw new AssertionError("Partial write");
+                }
+                System.out.println("ROLLBACK " + mode + " stored=0");
+                return;
+            }
+            if (trans.getErrors() != 0 || trans.findRunThread("Write customers").getLinesRead() != expected)
+                throw new AssertionError("Transformation failed");
+            System.out.println("LOADED " + mode + " " + elapsed);
+            String hash = digest(db, table, expected);
+            System.out.println("RESULT " + mode + " " + elapsed + " " + hash);
+        }
+    }
+
+    public static void main(String[] args) {
+        try { run(args); System.exit(0); }
+        catch (Throwable error) { error.printStackTrace(); System.exit(1); }
+    }
+}

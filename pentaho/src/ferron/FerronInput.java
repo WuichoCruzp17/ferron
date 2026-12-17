@@ -37,13 +37,17 @@ public final class FerronInput extends BaseStep implements StepInterface {
         super(meta, data, copy, tm, trans);
     }
 
-    private static Path executable() throws Exception {
+    static Path executable() throws Exception {
         Path jar = Paths.get(FerronInput.class.getProtectionDomain().getCodeSource().getLocation().toURI());
         String filename = java.io.File.separatorChar == '\\' ? "ferron-worker.exe" : "ferron-worker";
         Path binary = jar.resolveSibling(filename);
         if (!Files.isRegularFile(binary) || !Files.isExecutable(binary))
             throw new KettleException("Missing Ferron worker: " + binary);
         return binary;
+    }
+
+    static Path csvPath(String source) {
+        return source.startsWith("file:") ? Paths.get(java.net.URI.create(source.replace(" ", "%20"))) : Paths.get(source);
     }
 
     @Override public void stopRunning(StepMetaInterface meta, StepDataInterface data) throws KettleException {
@@ -71,7 +75,7 @@ public final class FerronInput extends BaseStep implements StepInterface {
                 // Only the local options copy is modified. Keep the format in the KTR.
                 column.remove("format");
             }
-            Path path = source.startsWith("file:") ? Paths.get(java.net.URI.create(source.replace(" ", "%20"))) : Paths.get(source);
+            Path path = csvPath(source);
             boolean profile = input.profileEnabled(this);
             boolean prefetch = input.prefetchEnabled();
             long start = System.nanoTime();

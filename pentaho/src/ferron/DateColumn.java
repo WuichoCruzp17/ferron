@@ -9,7 +9,7 @@ import java.util.*;
 
 /** Pentaho-only date conversion. The worker still reads the original string. */
 final class DateColumn {
-    private static final List<String> FORMATS = Arrays.asList(
+    static final List<String> FORMATS = Arrays.asList(
             "yyyy-MM-dd", "dd/MM/yyyy", "MM/dd/yyyy",
             "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd'T'HH:mm:ss");
 

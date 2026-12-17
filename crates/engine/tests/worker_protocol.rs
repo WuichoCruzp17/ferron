@@ -243,3 +243,24 @@ fn positional_rows_keep_missing_distinct_from_null_and_preserve_composite_keys()
         assert_eq!(report["metrics"], objects[1]["report"]["metrics"]);
     }
 }
+
+#[test]
+fn sampling_uses_csv_settings_and_never_dispatches() {
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    writeln!(file, "id;name").unwrap();
+    for i in 0..205 {
+        writeln!(file, "{i};\"A;B\"").unwrap();
+    }
+    let mut options = config();
+    options["csvOptions"] = json!({"delimiter":";"});
+    let result = exchange_on(file.path(), &[options.clone()], true, &["--sample-v1"]);
+    assert_eq!(result.len(), 1);
+    assert_eq!(result[0]["sample"]["headers"], json!(["id", "name"]));
+    let rows = result[0]["sample"]["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 200);
+    assert_eq!(rows[199], json!(["199", "A;B"]));
+    options["csvOptions"]["hasHeaders"] = json!(false);
+    let result = exchange_on(file.path(), &[options], true, &["--sample-v1"]);
+    assert!(result[0]["sample"]["headers"].is_null());
+    assert_eq!(result[0]["sample"]["rows"][0], json!(["id", "name"]));
+}

@@ -224,11 +224,20 @@ See [how the plugin works](pentaho/README.md#cómo-funciona-ferron-csv-input), t
 Use the optional [date format setting](pentaho/README.md#fechas-para-table-output) to emit typed
 Pentaho dates. Existing date columns without a format continue to emit strings.
 
+Use [Cargar columnas](pentaho/README.md#cargar-columnas-desde-el-csv) to
+sample up to 200 CSV records, preview the first 20 and edit the inferred
+schema in Spoon. Existing JSON configurations remain editable.
+
 The [transfer mode selector](pentaho/README.md#modo-de-transferencia) defaults to
 **Compatible (JSON)** for new and existing steps. **Alto rendimiento (FTB1)**
 decodes binary batches into Java rows. Both modes use the same schema, rules
 and output fields. Deploy the JAR and worker from the same plugin ZIP.
 See the [packaged plugin comparison](pentaho/PERFORMANCE.md#phase-14--packaged-plugin-and-native-csv-input).
+
+The [PostgreSQL examples](pentaho/example/postgres/README.md) include JDBC
+batch inserts and two COPY paths for the same 12 customer fields. The examples
+use a separate staging table and leave existing rows in place. See the
+[write benchmarks](pentaho/PERFORMANCE.md#phase-16--postgresql-writes).
 
 Tested on PDI 8.3.0.0-371 with Java 8 on Windows x64.
 

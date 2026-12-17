@@ -77,9 +77,45 @@ Para hacer una petición HTTP, configura un paso **REST Client** después de Fer
 ## Configurar un archivo propio
 
 Busca **Ferron CSV Input** en la categoría **Input** de Spoon. Coloca una sola copia
-del paso al inicio de la transformación. Selecciona un archivo local con encabezados.
+del paso al inicio de la transformación. Selecciona un archivo local.
 Puedes usar variables de Pentaho en la ruta. Cada equipo que ejecute la transformación
 debe tener instalado el plugin y acceso al archivo.
+
+### Cargar columnas desde el CSV
+
+1. Pulsa **Examinar** y selecciona el CSV. Elige **Separador** y ajusta
+   **Con encabezados**. Puedes elegir coma, punto y coma, tabulador o barra
+   vertical. Para otro separador ASCII usa `csvOptions.delimiter` en **JSON avanzado**.
+2. Pulsa **Cargar columnas**. El mismo lector de Rust que usa la transformación
+   lee una muestra de hasta 200 registros, limitada también por los bytes de
+   un bloque. La muestra se lee en segundo plano sin ejecutar los pasos de salida.
+3. Revisa **Columnas**. Selecciona una fila y usa los controles inferiores
+   para editar **Tipo**, **Formato**, **Admite nulos** y **Clave primaria**.
+   Para el archivo de clientes marca `Customer Id` como clave y revisa que
+   `Subscription Date` tenga tipo `date` y formato `yyyy-MM-dd`.
+4. **Vista previa** muestra hasta 20 registros originales, con un máximo de
+   200 caracteres visibles por celda. El KTR guarda el esquema, sin los registros
+   de la muestra. Pulsa **Aceptar** y guarda la transformación.
+
+En un paso nuevo elige al menos una clave primaria. Puedes marcar varias
+para una clave compuesta. Los nombres vienen del encabezado y son de solo
+lectura en la tabla. Si el CSV no tiene encabezados se reutilizan los nombres
+por posición o se proponen `column_1`, `column_2` y así sucesivamente.
+
+**Long. máx.** muestra la mayor longitud observada en la muestra. No limita
+el tamaño de los valores ni define la longitud de una columna de base de datos.
+Revisa los tipos antes de ejecutar todo el archivo. Los teléfonos y los
+enteros con ceros iniciales se conservan como texto. Las fechas con barras
+pueden ser ambiguas. Selecciona el formato adecuado manualmente.
+Para entregar un campo Date en Pentaho, el tipo `date` necesita un formato.
+
+Al recargar, el paso conserva las propiedades de las columnas del mismo
+nombre y las reglas. Solicita confirmación para quitar columnas ausentes
+y cancela la actualización si falta un campo requerido por una regla.
+**Cancelar** cierra el diálogo sin guardar cambios. Instala juntos el JAR
+y el ejecutable de esta versión para habilitar la lectura de muestras.
+
+### JSON avanzado
 
 Edita el JSON o pulsa **Importar JSON** y elige un archivo como
 [customers.json](example/customers.json). La configuración queda guardada en el KTR o
@@ -173,6 +209,16 @@ Una fecha imposible, una hora inválida o un separador incorrecto causan el rech
 antes de entregarla. El registro muestra `INVALID_DATE`, línea, columna y formato para los primeros
 100 rechazos de fecha. El contador de rechazos del paso suma los de Rust y los de fechas.
 Si activas el modo estricto, cualquiera de estos rechazos hace fallar la transformación al final.
+
+## Escritura en PostgreSQL
+
+Los [ejemplos de carga](example/postgres/README.md) usan una tabla de
+prueba, sin truncado, y el mismo esquema de clientes. Para usar pasos
+estándar, abre [CustomersBatch.ktr](example/postgres/CustomersBatch.ktr).
+Si necesitas una transacción por archivo, revisa
+[CustomersBufferedCopy.ktr](example/postgres/CustomersBufferedCopy.ktr).
+El [comparativo de escritura](PERFORMANCE.md#phase-16--postgresql-writes)
+incluye Table Output, PostgreSQL Bulk Loader y COPY con búfer.
 
 ## Rechazos, errores y cancelación
 

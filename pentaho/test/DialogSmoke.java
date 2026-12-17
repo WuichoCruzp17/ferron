@@ -45,6 +45,49 @@ public class DialogSmoke {
             Button ahead = (Button) find(shell, "prefetch");
             Button profile = (Button) find(shell, "profile");
             Button ok = shell.getDefaultButton();
+            if (pass >= 4) {
+                Table fields = (Table) find(shell, "columns");
+                Table preview = (Table) find(shell, "preview");
+                Button primary = (Button) find(shell, "primary");
+                Combo type = (Combo) find(shell, "fieldType");
+                Combo format = (Combo) find(shell, "fieldFormat");
+                if (pass == 4) {
+                    Text path = (Text) find(shell, "csv");
+                    path.setText("${FERRON_TEST_CSV}");
+                    Button discover = (Button) find(shell, "discover");
+                    discover.notifyListeners(SWT.Selection, new Event());
+                    while (!discover.isDisposed() && !discover.isEnabled()) {
+                        if (!display.readAndDispatch()) display.sleep();
+                    }
+                    if (fields.getItemCount() != 12 || preview.getItemCount() != 3 ||
+                            !"integer".equals(fields.getItem(0).getText(2)) ||
+                            !"Phone 1".equals(fields.getItem(7).getText(1)) ||
+                            !"string".equals(fields.getItem(7).getText(2)) ||
+                            !"yyyy-MM-dd".equals(fields.getItem(10).getText(3)) ||
+                            !"4".equals(fields.getItem(2).getText(4)))
+                        throw new AssertionError("Inferred fields or sample");
+                    fields.setSelection(1);
+                    fields.notifyListeners(SWT.Selection, new Event());
+                    primary.setSelection(true);
+                    primary.notifyListeners(SWT.Selection, new Event());
+                    fields.setSelection(0);
+                    fields.notifyListeners(SWT.Selection, new Event());
+                    type.setText("string");
+                    type.notifyListeners(SWT.Selection, new Event());
+                    fields.setSelection(10);
+                    fields.notifyListeners(SWT.Selection, new Event());
+                    format.setText("dd/MM/yyyy");
+                    format.notifyListeners(SWT.Selection, new Event());
+                } else {
+                    if (fields.getItemCount() != 12 || preview.getItemCount() != 0 ||
+                            !"string".equals(fields.getItem(0).getText(2)) ||
+                            fields.getItem(1).getText(6).isEmpty() ||
+                            !"dd/MM/yyyy".equals(fields.getItem(10).getText(3)) ||
+                            config.getText().contains("example.org")) throw new AssertionError("Saved field edits");
+                }
+                ok.notifyListeners(SWT.Selection, new Event());
+                return;
+            }
             if (pass == 0) {
                 if (!"2".equals(size.getText())) throw new AssertionError("Legacy size");
                 String json = config.getText();
@@ -116,7 +159,9 @@ public class DialogSmoke {
                 if (event.widget instanceof Shell) ((Shell)event.widget).setLocation(-20000, -20000);
             });
             display.timerExec(10000, () -> { if (!parent.isDisposed()) parent.dispose(); });
-            for (int pass = 0; pass < 4; pass++) {
+            trans.setVariable("FERRON_TEST_CSV", Paths.get("pentaho/example/postgres/customers-demo.csv").toAbsolutePath().toString());
+            for (int pass = 0; pass < 6; pass++) {
+                if (pass == 4) input.setDefault();
                 if (pass == 3) {
                     System.setProperty("FERRON_PREFETCH", "true");
                     trans.setVariable("FERRON_PROFILE", "true");
@@ -130,7 +175,7 @@ public class DialogSmoke {
             }
             parent.dispose();
             display.dispose();
-            System.out.println("Spoon dialog, XML and repository round trips passed");
+            System.out.println("Spoon dialog, CSV discovery, field editing, XML and repository round trips passed");
             System.exit(0);
         } catch (Throwable e) {
             e.printStackTrace();

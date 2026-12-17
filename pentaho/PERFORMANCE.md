@@ -8,7 +8,8 @@ The public Java client API is unchanged.
 
 See [phase 14](#phase-14--packaged-plugin-and-native-csv-input) for the
 packaged modes and native CSV File Input and [phase 15](#phase-15--memory-and-garbage-collection)
-for Java allocation and GC measurements. Earlier sections describe the
+for Java allocation and GC measurements. See [phase 16](#phase-16--postgresql-writes)
+for end-to-end PostgreSQL loads. Earlier sections describe the
 implementations available when each experiment ran.
 
 ## Reproduce the measurements
@@ -878,4 +879,89 @@ $fixture = @{Csv='docs/customers.csv'; Config='docs/customers-date.json'; Memory
 .\scripts\pdi\chunks.ps1 @fixture -Sizes 500 -CompareInputs -HeapMiB 256 -Rounds 2 -VerifySize 500
 .\scripts\pdi\chunks.ps1 @fixture -Sizes 500 -CompareInputs -HeapMiB 512
 .\scripts\pdi\chunks.ps1 @fixture -Sizes 250,2000 -Binary -Prefetch -HeapMiB 256 -VerifySize 2000
+```
+
+## Phase 16 — PostgreSQL writes
+
+Each run processed 2,000,000 customer records with PDI 8.3.0.0-371,
+Java 8, a 512 MiB JVM heap limit, pgJDBC 42.2.5 and PostgreSQL 17.11
+on Windows. Ferron read 500 rows per batch with FTB1, prefetch and strict
+validation. The output wrote the same twelve typed fields to a fresh
+logged table with a primary key on source_index. The five diagnostic
+fields stayed in PDI. Neither the original customer table nor its
+connection settings were used.
+
+The elapsed time runs from Trans.execute through waitUntilFinished,
+including input, validation, transfer, writes and completion of the
+output step. Database setup, JVM startup and verification queries are
+outside the timer. Rows/s equals 2,000,000 divided by elapsed seconds.
+
+### Initial screen
+
+| PDI output | JDBC rewrite | Commit rows | Seconds | Rows/s |
+| --- | --- | ---: | ---: | ---: |
+| Table Output | Off | 1,000 | 50.651 | 39,486 |
+| Table Output | Off | 10,000 | 56.155 | 35,616 |
+| Table Output | On | 1,000 | 41.264 | 48,468 |
+| Table Output | On | 10,000 | 34.148 | 58,569 |
+| PostgreSQL Bulk Loader | n/a | One COPY | 64.285 | 31,111 |
+| User Defined Java Class with buffered COPY | n/a | One transaction | 32.000 | 62,500 |
+
+These are individual observations. The first five methods ran on one
+isolated cluster and buffered COPY ran on a second fresh cluster.
+The 10,000-row batch with rewrite saved 32.58% of elapsed time against
+the 1,000-row baseline without rewrite. Increasing the commit interval
+alone did not improve this load. Database cache, checkpoints, other
+machine activity and run order can affect these results.
+
+### Confirmation runs
+
+A separate cluster ran the two fastest candidates in A, B, B, A order.
+Each run used a new table. The following means exclude the initial screen.
+
+| Method | First run (s) | Second run (s) | Mean (s) | Rows/s at mean time |
+| --- | ---: | ---: | ---: | ---: |
+| A. Table Output with rewrite and 10,000-row commits | 36.504 | 34.056 | 35.280 | 56,689 |
+| B. Buffered COPY | 34.592 | 29.886 | 32.239 | 62,037 |
+
+Buffered COPY took 8.62% less time on average in these two pairs.
+Choose Table Output for a standard PDI step with incremental commits.
+Choose buffered COPY for a single transaction on this customer schema.
+The results cover a local server, a fresh table and one index. Remote
+connections, existing rows, triggers and extra indexes can change the ranking.
+
+### Correctness and failure behavior
+
+The harness streamed all stored rows back through JDBC ordered by
+source_index and checked their count. It serialized the index and date as
+64-bit values and the other ten fields with DataOutputStream.writeUTF,
+matching the previous input-only checks. All full loads produced the
+same SHA-256 (Base64) as the CSV reader
+`AAJl1ReRlW073kKTQdBgnSvqQxBkSqajLQCjkUsSQHE=`.
+The digest depends on the JVM time zone because dates use local midnight.
+
+Buffered COPY sends UTF-8 CSV to PostgreSQL at row boundaries once the
+buffer reaches 131,072 Java characters. It checks the COPY row count
+before committing. A duplicate primary key and an invalid date on the
+last of 4,001 input records each caused a failed transformation with
+zero rows stored. These checks apply to the buffered template. Table
+Output can leave earlier commits in place when a later batch fails.
+
+### Reproduce on Windows
+
+The [templates and Spanish guide](example/postgres/README.md) include
+a small fixture. Build the plugin first. The script uses PostgreSQL 17
+binaries, initializes a disposable cluster under target, binds only to
+loopback on a temporary port and generates a random password. Each
+mode gets a new table and JVM. The script stops the cluster and removes
+its data directory after shutdown. The logs remain under target.
+Allow several GiB of free space for full runs. Use the same source
+file and JVM time zone for the reference digest.
+
+```powershell
+.\pentaho\build.ps1 -Test -TestDialog
+.\scripts\pdi\postgres.ps1 -Csv pentaho\example\postgres\customers-demo.csv -Rows 3 -Smoke
+$fixture = @{Csv='docs/customers.csv'; ExpectedDigest='AAJl1ReRlW073kKTQdBgnSvqQxBkSqajLQCjkUsSQHE='}
+.\scripts\pdi\postgres.ps1 @fixture
+.\scripts\pdi\postgres.ps1 @fixture -Finalists
 ```

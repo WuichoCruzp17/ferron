@@ -512,6 +512,7 @@
     </partitioning>
     <csv_path>${Internal.Transformation.Filename.Directory}/customers.csv</csv_path>
     <config_json>{
+  "version": 1,
   "schema": {
     "entityName": "Customer",
     "primaryKeys": [

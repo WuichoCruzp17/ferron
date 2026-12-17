@@ -93,6 +93,44 @@ impl<W: Write> Sender for Binary<'_, W> {
     }
 }
 
+// Inspect a single bounded block using the same CSV reader as a real job.
+// No rules, dispatch, acknowledgements or writes to a destination.
+fn sample(
+    path: std::ffi::OsString,
+    out: &mut impl Sender,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut line = String::new();
+    io::stdin().read_line(&mut line)?;
+    let config: ferron_engine::BatchConfig = serde_json::from_str(&line)?;
+    let mut options = config.csv_reader_options()?;
+    options.chunk_size = 200;
+    let mut reader = ferron_csv::streaming::CsvSession::new(std::fs::File::open(path)?, options)?;
+    let mut rows = Vec::new();
+    if let Some(block) = reader.next_chunk()? {
+        for record in block.records {
+            if !record.is_valid() {
+                return Err(
+                    format!("Invalid CSV record at line {}", record.position.line_start).into(),
+                );
+            }
+            rows.push(record.values);
+        }
+    }
+    #[derive(Serialize)]
+    struct Sample<'a> {
+        headers: Option<&'a [String]>,
+        rows: Vec<Vec<String>>,
+    }
+    out.send(
+        "sample",
+        Sample {
+            headers: reader.headers(),
+            rows,
+        },
+    )?;
+    Ok(())
+}
+
 fn run(out: &mut JsonLines<impl Write>) -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
     let path = args.next().ok_or("Missing CSV path")?;
@@ -104,6 +142,7 @@ fn run(out: &mut JsonLines<impl Write>) -> Result<(), Box<dyn std::error::Error>
         out.0.get_mut().stats = Some(Default::default());
     }
     let (use_rows, prefetch) = match format {
+        Some(flag) if flag == "--sample-v1" => return sample(path, out),
         Some(flag) if flag == "--typed-v1" || flag == "--typed-v1-prefetch" => {
             let mut binary = Binary {
                 out: out.0.get_mut(),

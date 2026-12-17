@@ -1,0 +1,87 @@
+param(
+    [Parameter(Mandatory)] [string]$Csv,
+    [ValidateRange(1,2147483647)] [int]$Rows = 2000000,
+    [string]$PgBin = 'C:\Program Files\PostgreSQL\17\bin',
+    [string]$PdiHome = 'C:\data-integration',
+    [string]$JdkHome = $env:JAVA_HOME,
+    [string]$ExpectedDigest,
+    [switch]$Smoke,
+    [switch]$Finalists
+)
+$ErrorActionPreference = 'Stop'
+$csvPath = (Resolve-Path -LiteralPath $Csv).Path
+Push-Location "$PSScriptRoot\..\.."
+$marker = 'ferron_' + [guid]::NewGuid().ToString('N')
+$dir = "$pwd\target\$marker"
+$data = "$dir\data"
+$started = $false
+$previous = @{}
+try {
+    $libs = "$PdiHome\lib\*;$PdiHome\libswt\win64\*"
+    New-Item -ItemType Directory -Path "$dir\plugins" | Out-Null
+    Copy-Item -LiteralPath target\pentaho\plugins\ferron-input -Destination "$dir\plugins" -Recurse
+    & "$JdkHome\bin\javac.exe" -encoding UTF-8 -cp $libs -d $dir "$PSScriptRoot\PostgresBench.java"
+    if ($LASTEXITCODE) { throw 'Compilation failed' }
+    $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
+    $listener.Start()
+    $port = $listener.LocalEndpoint.Port
+    $listener.Stop()
+    if ($port -lt 10000) { throw 'Unexpected ephemeral port' }
+    $password = [guid]::NewGuid().ToString('N')
+    $settings = @{FERRON_PG_HOST='127.0.0.1'; FERRON_PG_PORT="$port"; FERRON_PG_DATABASE='postgres'
+        FERRON_PG_USER='ferron_bench'; FERRON_PG_PASSWORD=$password; FERRON_CUSTOMERS_CSV=$csvPath}
+    foreach ($key in $settings.Keys) {
+        $previous[$key] = [Environment]::GetEnvironmentVariable($key)
+        [Environment]::SetEnvironmentVariable($key,$settings[$key])
+    }
+    Write-Output "Isolated run $dir port $port"
+    $pw = "$dir\pw"
+    [IO.File]::WriteAllText($pw,$password)
+    try {
+        & "$PgBin\initdb.exe" -D $data -U ferron_bench -A scram-sha-256 "--pwfile=$pw" --locale=C -E UTF8 > "$dir\init.log"
+        if ($LASTEXITCODE) { throw 'initdb failed' }
+    } finally { [IO.File]::WriteAllText($pw,'') }
+    & "$PgBin\pg_ctl.exe" -D $data -l "$dir\server.log" -o "-h 127.0.0.1 -p $port -c cluster_name=$marker" -w start
+    if ($LASTEXITCODE) { throw 'Server start failed' }
+    $started = $true
+    $modes = @('buffered','copy','rewrite_1000','rewrite_10000','batch_1000','batch_10000')
+    if ($Smoke) { $modes = @('buffered','copy','rewrite_10000','batch_1000') }
+    if ($Finalists) { $modes = @('rewrite_10000','buffered','buffered','rewrite_10000') }
+    $modes += @('duplicate','invaliddate')
+    $run = 0
+    foreach ($mode in $modes) {
+        $run++
+        $log = "$dir\$mode-$run.log"
+        $opts = @('-Xmx512m',"-DKETTLE_HOME=$dir","-DKETTLE_PLUGIN_BASE_FOLDERS=$dir\plugins",'-cp',"$dir;$libs",
+            'PostgresBench',$mode,$Rows,$dir,$marker,$run) | ForEach-Object { '"' + $_ + '"' }
+        $java = Start-Process -FilePath "$JdkHome\bin\java.exe" -WindowStyle Hidden -PassThru -Wait -ArgumentList $opts -RedirectStandardOutput $log -RedirectStandardError "$log.err"
+        if ($mode -in 'duplicate','invaliddate') {
+            $check = Select-String -Path $log -Pattern "^ROLLBACK $mode stored=0"
+            if ($java.ExitCode -or !$check) {Get-Content "$log.err" -Tail 8; throw "Failed rollback test in $log"}
+            Write-Output $check.Line
+            continue
+        }
+        $line = (Select-String -Path $log -Pattern "^RESULT $mode ").Line
+        if ($java.ExitCode -or !$line) {
+            Get-Content "$log.err" -Tail 15
+            Get-Content $log -Tail 12
+            throw "Failed $mode"
+        }
+        $hash = $line.Split(' ')[3]
+        if ($ExpectedDigest -and $hash -cne $ExpectedDigest) {throw "Digest mismatch for $mode"}
+        $ExpectedDigest = $hash
+        Write-Output $line
+    }
+} finally {
+    foreach ($key in $previous.Keys) { [Environment]::SetEnvironmentVariable($key,$previous[$key]) }
+    if ($started) {
+        & "$PgBin\pg_ctl.exe" -D $data -m fast -w stop
+        if (!$LASTEXITCODE) {
+            $resolved = (Resolve-Path -LiteralPath $data).Path
+            if ($resolved -eq "$pwd\target\$marker\data" -and !(Test-Path "$resolved\postmaster.pid")) {
+                Remove-Item -LiteralPath $resolved -Recurse -Force
+            }
+        }
+    }
+    Pop-Location
+}
