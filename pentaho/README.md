@@ -89,9 +89,9 @@ debe tener instalado el plugin y acceso al archivo.
 2. Pulsa **Cargar columnas**. El mismo lector de Rust que usa la transformación
    lee una muestra de hasta 200 registros, limitada también por los bytes de
    un bloque. La muestra se lee en segundo plano sin ejecutar los pasos de salida.
-3. Revisa **Columnas**. Selecciona una fila y usa los controles inferiores
-   para editar **Tipo**, **Formato**, **Admite nulos** y **Clave primaria**.
-   Para el archivo de clientes marca `Customer Id` como clave y revisa que
+3. Revisa **Columnas**. Haz clic en la celda `Tipo` o, para fechas, en `Formato`
+   y elige un valor de la lista. Usa los controles inferiores para editar
+   `Admite nulos` y `Clave primaria`. Para el archivo de clientes marca `Customer Id` como clave y revisa que
    `Subscription Date` tenga tipo `date` y formato `yyyy-MM-dd`.
 4. **Vista previa** muestra hasta 20 registros originales, con un máximo de
    200 caracteres visibles por celda. El KTR guarda el esquema, sin los registros

@@ -4,6 +4,7 @@ import com.google.gson.*;
 import java.util.*;
 import java.nio.file.Path;
 import org.eclipse.swt.SWT;
+import org.eclipse.swt.custom.TableEditor;
 import org.eclipse.swt.layout.*;
 import org.eclipse.swt.widgets.*;
 import org.pentaho.di.trans.TransMeta;
@@ -13,6 +14,7 @@ final class ColumnEditor {
     private final TabFolder tabs;
     private final Table grid, preview;
     private final Combo type, format;
+    private final TableEditor typeCell, formatCell;
     private final Button nullable, primary;
     private final Label status;
     final Text config;
@@ -44,12 +46,12 @@ final class ColumnEditor {
         String[] labels = {"#", "Nombre", "Tipo", "Formato", "Long. máx.", "Nulos", "Clave"};
         int[] widths = {44, 195, 95, 180, 98, 68, 68};
         for (int i = 0; i < labels.length; i++) column(grid, labels[i], widths[i]);
-        new Label(page, SWT.NONE).setText("Tipo");
-        type = new Combo(page, SWT.READ_ONLY);
+        type = new Combo(grid, SWT.READ_ONLY);
+        typeCell = cell();
         type.setData("id", "fieldType");
         type.setItems(TYPES);
-        new Label(page, SWT.NONE).setText("Formato");
-        format = new Combo(page, SWT.READ_ONLY);
+        format = new Combo(grid, SWT.READ_ONLY);
+        formatCell = cell();
         format.setData("id", "fieldFormat");
         format.add("Sin formato (texto)");
         for (String value : DateColumn.FORMATS) format.add(value);
@@ -63,6 +65,24 @@ final class ColumnEditor {
         config.setData("id", "config");
         tab("JSON avanzado", config);
         grid.addListener(SWT.Selection, e -> select());
+        grid.addListener(SWT.MouseDown, e -> {
+            if (e.button != 1) return;
+            org.eclipse.swt.graphics.Point point = new org.eclipse.swt.graphics.Point(e.x, e.y);
+            TableItem row = grid.getItem(point);
+            if (row == null) return;
+            Combo target = row.getBounds(2).contains(point) ? type :
+                    row.getBounds(3).contains(point) ? format : null;
+            if (target == null) return;
+            grid.setSelection(row);
+            select();
+            grid.getDisplay().asyncExec(() -> {
+                if (!row.isDisposed() && grid.getSelectionIndex() == grid.indexOf(row)
+                        && target.isVisible() && target.isEnabled()) {
+                    target.setFocus();
+                    target.setListVisible(true);
+                }
+            });
+        });
         for (Control field : new Control[]{type, format, nullable, primary})
             field.addListener(SWT.Selection, e -> change((Control)e.widget));
         new Label(csvSettings, SWT.NONE).setText("Separador");
@@ -79,6 +99,14 @@ final class ColumnEditor {
             Process running = process;
             if (running != null) running.destroyForcibly();
         });
+    }
+
+    private TableEditor cell() {
+        TableEditor editor = new TableEditor(grid);
+        editor.grabHorizontal = true;
+        editor.minimumHeight = grid.getItemHeight();
+        grid.addDisposeListener(e -> editor.dispose());
+        return editor;
     }
 
     private void tab(String title, Control content) {
@@ -186,14 +214,21 @@ final class ColumnEditor {
     private void select() {
         int i = grid.getSelectionIndex();
         boolean enabled = i >= 0 && options != null;
+        type.setVisible(enabled);
+        format.setVisible(false);
         type.setEnabled(enabled);
         primary.setEnabled(enabled);
         format.setEnabled(false);
         nullable.setEnabled(false);
         if (!enabled) return;
         JsonObject field = at(i);
+        typeCell.setEditor(type, grid.getItem(i), 2);
         type.setText(field.get("dataType").getAsString());
         format.setEnabled(type.getText().equals("date"));
+        if (format.isEnabled()) {
+            formatCell.setEditor(format, grid.getItem(i), 3);
+            format.setVisible(true);
+        }
         format.select(0);
         if (field.has("format")) format.setText(field.get("format").getAsString());
         nullable.setSelection(field.get("nullable").getAsBoolean());

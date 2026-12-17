@@ -72,10 +72,16 @@ public class DialogSmoke {
                     primary.notifyListeners(SWT.Selection, new Event());
                     fields.setSelection(0);
                     fields.notifyListeners(SWT.Selection, new Event());
+                    if (type.getParent() != fields || format.getVisible() ||
+                            !type.getBounds().intersects(fields.getItem(0).getBounds(2)))
+                        throw new AssertionError("Inline type editor");
                     type.setText("string");
                     type.notifyListeners(SWT.Selection, new Event());
                     fields.setSelection(10);
                     fields.notifyListeners(SWT.Selection, new Event());
+                    if (format.getParent() != fields || !format.getVisible() ||
+                            !format.getBounds().intersects(fields.getItem(10).getBounds(3)))
+                        throw new AssertionError("Inline format editor");
                     format.setText("dd/MM/yyyy");
                     format.notifyListeners(SWT.Selection, new Event());
                 } else {
