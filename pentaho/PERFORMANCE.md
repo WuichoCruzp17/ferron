@@ -6,6 +6,8 @@ and null values to PDI null and keep five diagnostic fields. Existing
 transformations need no changes. Use the JAR and worker from the same build.
 The public Java client API is unchanged.
 
+See the [Spoon comparison and controlled trials](#spoon-comparison-with-postgresql) for the two-million-row customer load.
+
 See [phase 14](#phase-14--packaged-plugin-and-native-csv-input) for the
 packaged modes and native CSV File Input and [phase 15](#phase-15--memory-and-garbage-collection)
 for Java allocation and GC measurements. See [phase 16](#phase-16--postgresql-writes)
@@ -965,3 +967,128 @@ $fixture = @{Csv='docs/customers.csv'; ExpectedDigest='AAJl1ReRlW073kKTQdBgnSvqQ
 .\scripts\pdi\postgres.ps1 @fixture
 .\scripts\pdi\postgres.ps1 @fixture -Finalists
 ```
+
+## Spoon comparison with PostgreSQL
+
+These are **single observed runs**, reported from Spoon screenshots for
+2,000,000 customer rows. Both transformations used a reader, Valid rows and
+Table output. See the [three paired rounds](#results-from-three-paired-rounds) below for the controlled comparison.
+
+| Spoon metric | Native CSV file input | Ferron CSV Input | Difference for Ferron |
+| --- | ---: | ---: | ---: |
+| Execute a transformation (ms) | 76,604 | 53,843 | 22,761 ms less (29.71%) |
+| Reader step (rows/s) | 26,163 | 37,238 | +42.33% |
+| Valid rows (rows/s) | 26,147 | 37,210 | +11,063 |
+| Table output (rows/s) | 26,125 | 37,176 | +11,051 (+42.30%) |
+| PostgreSQL connection (ms) | 42 | 39 | 3 ms less |
+| Table output rows | 2,000,000 | 2,000,000 | 0 |
+| Rejected rows / errors | 0 / 0 | 0 / 0 | 0 / 0 |
+
+```text
+Elapsed seconds (lower is better)
+Native  ##############################  76.604
+Ferron  #####################           53.843
+
+Table output rows/s (higher is better)
+Native  #####################           26,125
+Ferron  ##############################  37,176
+```
+
+Time saved (%) = 100 ? (native ms ? Ferron ms) / native ms.
+Throughput gain (%) = 100 ? (Ferron rows/s ? native rows/s) / native rows/s.
+Elapsed time comes from **Metrics ? Execute a transformation**. Rates are
+Spoon's **Step Metrics ? Speed** for each step. The steps run concurrently
+and downstream work can stall the reader. These rates describe the full
+pipeline under load. They do not isolate CSV parsing or database performance.
+
+The earlier runs took 72,181 ms for Ferron and 71,027 ms for native CSV
+(27,728 and 28,223 Table output rows/s respectively). Keep them separate
+from the new trials. The saved FerronColumnas template enables pgJDBC
+`reWriteBatchedInserts`. The original native KTR and the earlier local
+Ferron copy omit the option. The screenshots do not establish which JDBC
+settings were active. The observed gap cannot be attributed to Ferron alone.
+
+### Results from three paired rounds
+
+The native CSV pipeline finished first in all three rounds. Its median
+elapsed time was 52.672 s versus 58.129 s for Ferron.
+Relative to native CSV, Ferron took 10.36% longer and its median
+Table output rate was 9.39% lower. These measurements cover the full
+transformation including PostgreSQL. Three runs per reader give limited
+evidence about other workloads or the cost of parsing alone.
+
+| Round | First reader | Native (s) | Ferron (s) | Extra time for Ferron (s) | Native output (rows/s) | Ferron output (rows/s) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | Ferron | 52.447 | 53.338 | 0.891 | 38,169 | 37,529 |
+| 2 | Native | 56.940 | 58.698 | 1.758 | 35,223 | 34,171 |
+| 3 | Ferron | 52.672 | 58.129 | 5.457 | 38,003 | 34,433 |
+
+The difference between the two medians was 5.457 s. The median of the three
+within-round differences was 1.758 s. The latter keeps each pair together.
+
+| Statistic | Native (s) | Ferron (s) | Native output (rows/s) | Ferron output (rows/s) |
+| --- | ---: | ---: | ---: | ---: |
+| Minimum | 52.447 | 53.338 | 35,223 | 34,171 |
+| Median | 52.672 | 58.129 | 38,003 | 34,433 |
+| Mean | 54.020 | 56.722 | 37,132 | 35,378 |
+| Maximum | 56.940 | 58.698 | 38,169 | 37,529 |
+
+```text
+Median elapsed time in seconds (lower is better)
+Native  ###################################      52.672
+Ferron  #######################################  58.129
+
+Median Table output in rows/s (higher is better)
+Native  ######################################   38,003
+Ferron  ##################################       34,433
+```
+
+Spoon reported 2,000,000 output rows, zero rejects and zero errors in
+each run. Independent PostgreSQL counts and unique IDs were unavailable.
+Their fields remain blank in the [six measurements](../docs/benchmark/results.csv).
+The earlier single-run comparison used different or unconfirmed settings
+and is excluded from these statistics.
+
+### Controlled trials in Spoon
+
+1. Use the [benchmark folder](../docs/benchmark/) and the same
+   `docs/customers.csv` on the same machine. The portable files read
+   `FERRON_PG_HOST`, `FERRON_PG_PORT`, `FERRON_PG_DATABASE`,
+   `FERRON_PG_USER` and `FERRON_PG_PASSWORD`. Local copies prepared under
+   `target/pentaho/local/benchmark/` use the existing local connection.
+   Keep those files private and outside version control.
+2. In a test schema with an existing `customers` table, run
+   [00-Setup](../docs/benchmark/00-Setup.ktr) **once**. It creates an empty
+   `ferron_bench_customers` using `LIKE customers INCLUDING INDEXES`.
+   Setup deliberately fails if the name exists. Check ownership and schema
+   before reusing an existing benchmark table. It copies columns and indexes,
+   without reproducing triggers or foreign keys.
+3. **Each reader run truncates ferron_bench_customers before inserting.**
+   Reserve that table for these tests. Use the same search path throughout.
+   Both use UTF-8 input with headers, the same 12 mapped columns, one copy
+   per step, a 1,000-row rowset, batch inserts, commit size 1,000, and
+   `reWriteBatchedInserts=true`. Ferron uses positional JSON, prefetch,
+   500-row chunks and profiling off. Native CSV uses eager conversion.
+4. Warm up [01-Ferron](../docs/benchmark/01-Ferron.ktr) and
+   [02-Native](../docs/benchmark/02-Native.ktr) once each. Exclude warm-ups.
+   Keep Spoon, logging, JVM, JDBC driver and database load stable. Run one
+   transformation at a time. Alternate the starting reader between rounds.
+5. Fill in a fresh copy of the [run sheet](../docs/benchmark/results.csv) before starting
+   the next run. Record the exact elapsed milliseconds, both step rates,
+   rows written, rejects and errors. Verify the destination after each run.
+
+```sql
+SELECT count(*) AS rows_loaded, count(DISTINCT customer_id) AS unique_ids
+FROM ferron_bench_customers;
+```
+
+| Round | First | Second |
+| --- | --- | --- |
+| 1 | Ferron | Native |
+| 2 | Native | Ferron |
+| 3 | Ferron | Native |
+
+Expect 2,000,000 rows and unique IDs, zero rejects and zero errors.
+Investigate any mismatch and repeat that pair. Compare the median elapsed
+time and median Table output rate for each reader using the formulas above.
+Report the min and max alongside each median to show variation.

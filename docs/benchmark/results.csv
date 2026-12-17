@@ -1,0 +1,7 @@
+round,position,reader,elapsed_ms,reader_rows_s,output_rows_s,output_rows,db_rows,unique_ids,rejected,errors,notes
+1,1,Ferron,53338,37583,37529,2000000,,,0,0,Spoon Metrics and Step Metrics
+1,2,Native,52447,38223,38169,2000000,,,0,0,Spoon Metrics and Step Metrics
+2,1,Native,56940,35275,35223,2000000,,,0,0,Spoon Metrics and Step Metrics
+2,2,Ferron,58698,34225,34171,2000000,,,0,0,Spoon Metrics and Step Metrics
+3,1,Ferron,58129,34478,34433,2000000,,,0,0,Spoon Metrics and Step Metrics
+3,2,Native,52672,38064,38003,2000000,,,0,0,Spoon Metrics and Step Metrics

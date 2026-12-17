@@ -496,7 +496,7 @@
     <hop>
       <from>Valid rows</from>
       <to>Table output</to>
-      <enabled>N</enabled>
+      <enabled>Y</enabled>
     </hop>
   </order>
   <step>
@@ -628,6 +628,7 @@
   }
 }</config_json>
     <fail_on_reject>N</fail_on_reject>
+    <binary>N</binary>
     <prefetch>Y</prefetch>
     <profile>Y</profile>
     <attributes/>
