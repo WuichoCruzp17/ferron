@@ -396,3 +396,39 @@ The fixture uses 16 numbers per valid vector. Preallocation shifts
 storage from growth to the initial allocation. The final array still
 needs space for all 16 values. Other vector widths and input formats
 can produce different results.
+
+## Phase 19.3 - Direct JSON encoding in FTB1
+
+The worker writes JSON objects, vectors and batch metadata into the
+bounded FTB1 frame. It reserves four bytes before each value and fills
+in the big-endian byte length after serialization. This removes temporary
+byte buffers. JSON parsing, validation and the public API are unchanged.
+
+### Mixed orders with prefetch
+
+[Five alternating pairs](../docs/benchmark/phase19-3-paired.csv) used
+the phase 19.1 procedure with the phase 19.2 release saved as
+target/phase19-3/before.exe. Every run processed 2,000,000 orders
+with a batch size of 650, delivered 1,840,000 rows and rejected
+160,000. The SHA-256 digest of the ordered data frames matched across
+all ten runs. Tests also cover escaped text, Unicode, large values and
+the 64 MiB frame limit.
+
+| Median metric | Phase 19.2 | Phase 19.3 |
+| --- | ---: | ---: |
+| Elapsed time including consumer and hashing (ms) | 8,358 | 8,356 |
+| Encoding allocations | 3,701,539 | 18,462 |
+| Encoding allocation bytes excluding growth | 473,482,031 | 2,048,175 |
+| Encoding growth bytes | 261,888 | 261,888 |
+| Peak tracked heap (bytes) | 2,167,365 | 2,167,365 |
+| JSON parsing allocations | 11,940,000 | 11,940,000 |
+
+The new worker finished first in 1 of five pairs.
+The median elapsed time changed by -0.02%.
+These local runs exclude Spoon and PostgreSQL.
+
+Allocation metrics use three separate diagnostic runs per version
+([19.2](../docs/benchmark/phase19-2-memory.csv), [19.3](../docs/benchmark/phase19-3-memory.csv)).
+Cumulative allocation bytes count short-lived buffers throughout the
+run. Peak heap measures simultaneously live storage. The allocation
+counter itself adds overhead, so timing uses ordinary release builds.

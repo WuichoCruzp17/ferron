@@ -29,6 +29,18 @@ fn bytes(out: &mut Frame, data: &[u8]) -> io::Result<()> {
     out.write_all(data)
 }
 
+// Stream into the bounded frame and fill in the byte length once known.
+// LIMIT is below u32::MAX, including for escaped and multibyte strings.
+fn json_bytes(out: &mut Frame, value: &Value) -> io::Result<()> {
+    let prefix = out.0.len();
+    out.write_all(&[0; 4])?;
+    let start = out.0.len();
+    serde_json::to_writer(&mut *out, value)?;
+    let len = (out.0.len() - start) as u32;
+    out.0[prefix..start].copy_from_slice(&len.to_be_bytes());
+    Ok(())
+}
+
 fn cell(out: &mut Frame, value: &Value) -> io::Result<()> {
     match value {
         Value::Null => out.write_all(&[0]),
@@ -47,7 +59,7 @@ fn cell(out: &mut Frame, value: &Value) -> io::Result<()> {
         }
         _ => {
             out.write_all(&[6])?;
-            bytes(out, &serde_json::to_vec(value)?)
+            json_bytes(out, value)
         }
     }
 }
@@ -58,11 +70,11 @@ pub(super) fn encode(
     width: usize,
 ) -> io::Result<()> {
     out.write_all(&[1])?;
-    bytes(
+    json_bytes(
         out,
-        &serde_json::to_vec(&serde_json::json!({
+        &serde_json::json!({
             "chunkId": work.chunk_id, "sequence": work.sequence, "action": work.action
-        }))?,
+        }),
     )?;
     out.write_all(&(width as u32).to_be_bytes())?;
     out.write_all(&(work.items.len() as u32).to_be_bytes())?;
@@ -78,4 +90,36 @@ pub(super) fn encode(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_cells_match_length_prefixed_encoding() {
+        let mut frame = Frame(vec![42]);
+        let mut expected = Frame(vec![42]);
+        for value in [
+            serde_json::json!({"nested":[null, true, "A\n\"\u{00f1}", -0.5]}),
+            serde_json::json!([1, 2, 3]),
+            serde_json::json!(u64::MAX),
+            serde_json::json!({"large":"x".repeat(65536)}),
+        ] {
+            cell(&mut frame, &value).unwrap();
+            expected.write_all(&[6]).unwrap();
+            bytes(&mut expected, &serde_json::to_vec(&value).unwrap()).unwrap();
+        }
+        assert_eq!(frame.0, expected.0);
+    }
+
+    #[test]
+    fn json_bytes_respects_frame_limit() {
+        let mut frame = Frame(vec![0; LIMIT - 6]);
+        json_bytes(&mut frame, &serde_json::json!([])).unwrap();
+        assert_eq!(frame.0.len(), LIMIT);
+        frame.0.truncate(LIMIT - 5);
+        assert!(json_bytes(&mut frame, &serde_json::json!([])).is_err());
+        assert!(frame.0.len() <= LIMIT);
+    }
 }
