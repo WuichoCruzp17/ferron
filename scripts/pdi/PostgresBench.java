@@ -77,6 +77,12 @@ public class PostgresBench {
         KettleEnvironment.init();
         String xml = read(buffered ? "CustomersBufferedCopy.ktr" : copy ? "CustomersCopy.ktr" : "CustomersBatch.ktr")
                 .replace("ferron_customers_stage", table);
+        if (Boolean.getBoolean("bench.phase21")) {
+            xml = xml.replace("\"chunkSize\": 500", "\"chunkSize\": 650");
+            if (!xml.contains("\"chunkSize\": 650") || !xml.contains("<binary>Y</binary>")
+                    || !xml.contains("<prefetch>Y</prefetch>"))
+                throw new AssertionError("Expected FTB1, prefetch and chunks of 650");
+        }
         if (!copy) xml = xml.replace("<attribute>true</attribute>", "<attribute>" + rewrite + "</attribute>")
                 .replace("<commit>10000</commit>", "<commit>" + mode.split("_")[1] + "</commit>");
         Path file = Files.write(Paths.get(args[2], mode + "_" + run + ".ktr"), xml.getBytes(UTF_8));

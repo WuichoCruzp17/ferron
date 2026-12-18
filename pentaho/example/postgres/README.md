@@ -69,3 +69,20 @@ consulta el destino antes de reintentar.
 
 Para comparar los métodos sin usar tu servidor habitual, consulta las
 [pruebas de la fase 16](../../PERFORMANCE.md#phase-16--postgresql-writes).
+
+## Fase 21 en Spoon
+
+La [comparación de PostgreSQL](../../PERFORMANCE.md#phase-21---postgresql-write-paths)
+usa lotes de 650 en Ferron. El exportador genera una carpeta con las tres
+variantes probadas. Conserva la ruta absoluta del archivo y las variables
+de conexión de Pentaho.
+
+1. En una base de pruebas, ejecuta una sola vez `00-setup.sql`. Crea tres
+   tablas vacías en `public`. Si alguna existe, la transacción falla.
+2. Abre `03-buffered.ktr` para cargar los clientes en `ferron_p21_buffered`
+   en una sola transacción. Revisa la conexión y la ruta antes de ejecutar.
+3. Para comparar commits parciales, abre `01-rewrite_1000.ktr` o
+   `02-rewrite_10000.ktr`. Cada variante usa su propia tabla.
+4. Comprueba el recuento en la tabla correspondiente. Las tres variantes
+   insertan sin vaciar las tablas. Repetir la carga en una tabla poblada
+   puede causar claves duplicadas.

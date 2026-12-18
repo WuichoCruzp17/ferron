@@ -6,9 +6,11 @@ param(
     [string]$JdkHome = $env:JAVA_HOME,
     [string]$ExpectedDigest,
     [switch]$Smoke,
-    [switch]$Finalists
+    [switch]$Finalists,
+    [switch]$Phase21
 )
 $ErrorActionPreference = 'Stop'
+if ($Phase21 -and ($Smoke -or $Finalists)) {throw 'Choose one benchmark suite'}
 $csvPath = (Resolve-Path -LiteralPath $Csv).Path
 Push-Location "$PSScriptRoot\..\.."
 $marker = 'ferron_' + [guid]::NewGuid().ToString('N')
@@ -47,12 +49,20 @@ try {
     $modes = @('buffered','copy','rewrite_1000','rewrite_10000','batch_1000','batch_10000')
     if ($Smoke) { $modes = @('buffered','copy','rewrite_10000','batch_1000') }
     if ($Finalists) { $modes = @('rewrite_10000','buffered','buffered','rewrite_10000') }
+    $heap = '-Xmx512m'
+    if ($Phase21) {
+        $heap = '-Xmx2048m'
+        $modes = @('rewrite_1000','rewrite_10000','buffered',
+                   'rewrite_10000','buffered','rewrite_1000',
+                   'buffered','rewrite_1000','rewrite_10000')
+        'round,position,mode,rows,elapsed_ms,sha256_base64' | Set-Content -Encoding Ascii "$dir/results.csv"
+    }
     $modes += @('duplicate','invaliddate')
     $run = 0
     foreach ($mode in $modes) {
         $run++
         $log = "$dir\$mode-$run.log"
-        $opts = @('-Xmx512m',"-DKETTLE_HOME=$dir","-DKETTLE_PLUGIN_BASE_FOLDERS=$dir\plugins",'-cp',"$dir;$libs",
+        $opts = @($heap,"-Dbench.phase21=$Phase21","-DKETTLE_HOME=$dir","-DKETTLE_PLUGIN_BASE_FOLDERS=$dir\plugins",'-cp',"$dir;$libs",
             'PostgresBench',$mode,$Rows,$dir,$marker,$run) | ForEach-Object { '"' + $_ + '"' }
         $java = Start-Process -FilePath "$JdkHome\bin\java.exe" -WindowStyle Hidden -PassThru -Wait -ArgumentList $opts -RedirectStandardOutput $log -RedirectStandardError "$log.err"
         if ($mode -in 'duplicate','invaliddate') {
@@ -70,6 +80,11 @@ try {
         $hash = $line.Split(' ')[3]
         if ($ExpectedDigest -and $hash -cne $ExpectedDigest) {throw "Digest mismatch for $mode"}
         $ExpectedDigest = $hash
+        if ($Phase21) {
+            $round = 1 + [Math]::Floor(($run-1)/3)
+            $position = 1 + (($run-1)%3)
+            "$round,$position,$mode,$Rows,$($line.Split(' ')[2]),$hash" | Add-Content -Encoding Ascii "$dir/results.csv"
+        }
         Write-Output $line
     }
 } finally {

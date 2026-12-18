@@ -1361,3 +1361,52 @@ $cp = "$dir;C:\data-integration\lib\*;C:\data-integration\libswt\win64\*"
 & "$env:JAVA_HOME\bin\javac.exe" -encoding UTF-8 -cp $cp -d $dir scripts/pdi/Phase20Bench.java
 & "$env:JAVA_HOME\bin\java.exe" -Xmx2048m "-DKETTLE_PLUGIN_BASE_FOLDERS=C:\data-integration\plugins" -cp $cp Phase20Bench $dir
 ```
+
+## Phase 21 - PostgreSQL write paths
+
+[Raw results](../docs/benchmark/phase21-postgres.csv) cover three rounds
+of two million customer rows per writer on PostgreSQL 17, PDI 8.3 and
+Java 8. Each writer ran once in each position with a fresh JVM (2 GiB
+heap limit) and an empty logged table with a primary key on source_index.
+The disposable loopback cluster was shared across runs. The same Ferron
+worker, FTB1, prefetch, 650-row batches and 1,000-row PDI rowset were
+used throughout. The JDBC variants enabled reWriteBatchedInserts.
+
+| Writer | Round 1 (ms) | Round 2 (ms) | Round 3 (ms) | Median (ms) | Rows/s | Time vs JDBC 1,000 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| JDBC 1,000 | 37,938 | 36,964 | 36,020 | 36,964 | 54,107 | +0.00% |
+| JDBC 10,000 | 50,702 | 35,522 | 36,871 | 36,871 | 54,243 | -0.25% |
+| Buffered COPY | 31,541 | 32,315 | 38,173 | 32,315 | 61,891 | -12.58% |
+
+Buffered COPY had the lowest median and won the first two rounds.
+JDBC with a 1,000-row commit won round three.
+
+The timer covers transformation execution including reading, validation
+and writing. It excludes JVM startup, destination creation and readback.
+Use the within-run JDBC baseline. Phase 20 used a different PostgreSQL
+instance, table definition and transformation layout. Three rounds show
+local variability and cannot establish a universal ranking.
+
+All nine readbacks matched the phase 20 input SHA-256 digest across the
+12 typed fields ordered by source_index. Buffered COPY uses one transaction
+and flushes at row boundaries after 131,072 Java characters. Separate
+duplicate-key and invalid-date fixtures each failed after processing more
+than 2,000 rows and left zero stored rows. JDBC commits can persist partial
+loads. Select the transaction behavior that fits the recovery procedure.
+
+### Reproduce and export
+
+Use the Windows prerequisites for the PostgreSQL benchmarks, freshly built plugin and the same
+JVM time zone. The script creates an isolated cluster, removes its data
+after shutdown, and leaves the logs and generated templates under target.
+Replace the example directory below with the printed run directory.
+
+```powershell
+.\scripts\pdi\postgres.ps1 -Phase21 -Csv docs/customers.csv -ExpectedDigest 'AAJl1ReRlW073kKTQdBgnSvqQxBkSqajLQCjkUsSQHE='
+py -3 scripts/pdi/export_phase21.py target/ferron_RUN_ID docs/customers.csv
+```
+
+The exporter generates three standalone Spoon transformations with
+distinct public.ferron_p21_* destinations and one setup script. It embeds
+the absolute local CSV path and keeps PostgreSQL credentials in PDI
+variables. See the [Spoon guide](example/postgres/README.md).
