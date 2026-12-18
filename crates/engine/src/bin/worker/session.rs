@@ -1,3 +1,5 @@
+#[cfg(feature = "alloc-profile")]
+use ferron_engine::allocations::{Stage, enter};
 mod ordered;
 mod positional;
 use ferron_engine::engine::{ClassifiedBatchChunk, Engine, RecordPayload};
@@ -84,7 +86,11 @@ fn drive<P: RecordPayload, S: Sender>(
         match next {
             BatchNextWork::Work { work } => {
                 let start = enabled.then(Instant::now);
-                send_work(out, &work)?;
+                {
+                    #[cfg(feature = "alloc-profile")]
+                    let _scope = enter(Stage::Encode);
+                    send_work(out, &work)?;
+                }
                 if let Some(t) = start {
                     send += t.elapsed();
                 }
@@ -99,13 +105,19 @@ fn drive<P: RecordPayload, S: Sender>(
                     complete += t.elapsed();
                 }
                 let start = enabled.then(Instant::now);
-                drop(work);
+                {
+                    #[cfg(feature = "alloc-profile")]
+                    let _scope = enter(Stage::Release);
+                    drop(work);
+                }
                 if let Some(t) = start {
                     release += t.elapsed();
                 }
             }
             BatchNextWork::Complete => {
                 let elapsed = loop_start.map(|start| start.elapsed());
+                #[cfg(feature = "alloc-profile")]
+                let memory = enabled.then(ferron_engine::allocations::snapshot);
                 let report = engine.report();
                 if let (
                     Some(mut profile),
@@ -114,6 +126,10 @@ fn drive<P: RecordPayload, S: Sender>(
                     Some(elapsed),
                 ) = (engine.profile_snapshot(), initial, out.io_stats(), elapsed)
                 {
+                    #[cfg(feature = "alloc-profile")]
+                    if let Some(stats) = memory {
+                        profile["allocations"] = stats;
+                    }
                     let pipe = writes - base;
                     profile["workerLoopMs"] = serde_json::json!(elapsed.as_millis());
                     profile["nextWorkMs"] = serde_json::json!(next_work.as_millis());

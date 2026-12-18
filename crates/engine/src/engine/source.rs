@@ -1,4 +1,6 @@
 use super::profile::{InputFile, ReaderStats};
+#[cfg(feature = "alloc-profile")]
+use crate::allocations::{Stage, enter};
 use ferron_csv::contracts::CsvChunk;
 use ferron_csv::streaming::{CsvCancellationToken, CsvSession};
 use std::sync::Arc;
@@ -10,6 +12,8 @@ type Block = Result<Option<CsvChunk>, (u64, String)>;
 
 fn read(session: &mut CsvSession<InputFile>, stats: Option<&ReaderStats>) -> Block {
     let start = stats.map(|_| std::time::Instant::now());
+    #[cfg(feature = "alloc-profile")]
+    let _scope = enter(Stage::Csv);
     let result = session
         .next_chunk()
         .map_err(|err| (session.statistics().records_read, err.to_string()));

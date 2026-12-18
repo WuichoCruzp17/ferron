@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+alloc-profile = []
+
 [dependencies]
 ferron-csv = { path = "../csv" }
 serde = { version = "1.0.229", features = ["derive"] }

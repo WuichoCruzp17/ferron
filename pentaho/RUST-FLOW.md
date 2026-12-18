@@ -227,3 +227,92 @@ and allocations, with matching input and delivered counts.
 Modes rotate within rounds. Use the off mode for throughput comparisons.
 The difference estimates instrumentation cost on this build, not the
 impact of code changes against an older binary.
+
+## Phase 18 - Allocation traffic and peak live bytes
+
+[Raw profiles](../docs/benchmark/phase18.csv) cover 12 allocation runs
+and three ordinary release controls. Each used 2 million synthetic orders,
+a fresh FTB1 worker with prefetch, 650-row batches, the same lightweight
+Python sink and basic timing enabled. No Java, database or per-field timers.
+All 15 runs passed the row and batch count checks. The consumer reads
+frame metadata and acknowledges rows without validating each cell.
+
+### Reproduction
+
+Run from the repository root on Windows with the Rust toolchain and Python 3.
+
+```powershell
+cargo build --release -p ferron-engine --bin ferron-worker
+cargo build --release -p ferron-engine --bin ferron-worker --features alloc-profile --target-dir target/phase18
+py -3.12 scripts/pdi/orders_stress.py target/phase18/release/ferron-worker.exe 2000000 --memory
+```
+
+Use the diagnostic executable only for measurement. The feature installs
+a counting wrapper around System in the worker binary. It always counts
+when compiled in and exports rustProfile.allocations with --profile.
+Ordinary builds omit it. The snapshot covers Rust global allocator activity
+from process startup to the end of the worker loop before report creation.
+Thread-local scopes attribute operations to the executing stage. A CSV
+string may be allocated during parsing and freed during batch release.
+Other includes startup, scheduling and unlabelled operations. Counts are
+process-wide and the CSV reader runs concurrently.
+
+### Results
+
+Medians of three runs per row. Requested traffic sums new layout sizes
+and positive realloc growth. Reallocations are counted separately, with
+no assumption about whether the buffer moved. Peak tracks outstanding
+requested bytes, excluding allocator overhead, stacks and OS caches.
+It is neither process RSS nor a leak measurement.
+
+| Case | Allocations | Reallocations | Requested GiB | Peak MiB | Drop frees | Drop ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| control | 59,892,534 | 4,027,735 | 6.782 | 2.46 | 38,006,154 | 1,765 |
+| rules | 58,125,327 | 4,027,742 | 6.538 | 2.50 | 37,246,154 | 1,733 |
+| invalid | 58,183,740 | 4,107,740 | 6.527 | 2.46 | 35,726,154 | 1,616 |
+| mixed | 58,263,593 | 4,107,742 | 6.523 | 2.43 | 34,966,154 | 1,620 |
+
+### Control fixture by stage
+
+Each row has 12 fields, one integer primary key named id, one nested
+JSON object and a 16-number vector. Bytes per order include positive
+reallocation growth. Release refers to dropping the entire acknowledged
+batch. These counters do not attribute destructor time to individual fields.
+
+| Stage | Allocations | Reallocations | Requested bytes/order | Freed MiB |
+| --- | ---: | ---: | ---: | ---: |
+| json | 12,000,000 | 0 | 781.00 | 0.00 |
+| keyInsert | 2,000,000 | 0 | 632.00 | 0.00 |
+| csv | 26,003,077 | 4 | 599.67 | 0.01 |
+| vector | 2,000,000 | 4,000,000 | 512.00 | 0.00 |
+| other | 9,867,918 | 27,721 | 473.18 | 1161.69 |
+| payload | 2,000,000 | 0 | 384.00 | 0.00 |
+| encode | 4,021,539 | 10 | 257.35 | 490.61 |
+| keyClone | 2,000,000 | 0 | 2.00 | 0.00 |
+| boolean | 0 | 0 | 0.00 | 0.00 |
+| date | 0 | 0 | 0.00 | 0.00 |
+| float | 0 | 0 | 0.00 | 0.00 |
+| integer | 0 | 0 | 0.00 | 0.00 |
+| release | 0 | 0 | 0.00 | 5292.47 |
+| store | 0 | 0 | 0.00 | 0.00 |
+| string | 0 | 0 | 0.00 | 0.00 |
+
+String conversion moves existing CSV storage. Zero allocations in that
+scope do not mean strings are free. Date fields were absent. Key cloning
+covers both name and value. Insertion measures creation of the first
+BTreeMap node. These costs depend on platform, schema and data.
+
+### Measurement overhead and next experiment
+
+Mixed workload median elapsed time was 10,362 ms with allocation
+tracking and 8,811 ms with the ordinary release worker, a
+17.60% change. Both runs used --profile.
+Atomic counting also affects the measured drop duration. Use ordinary
+builds for speed comparisons.
+
+Test a compact representation of a single primary key first. Preserve
+composite keys and the public contract. Compare against a separate
+experiment that preallocates vector storage. Measure the same ordered
+payloads, key values, rejection reasons, peak bytes and elapsed time.
+The observed traffic is an upper bound on what could be avoided at each
+site, not a prediction of savings.

@@ -1,3 +1,5 @@
+#[cfg(feature = "alloc-profile")]
+use crate::allocations::{Stage, enter};
 mod profile;
 mod source;
 mod validation;
@@ -714,7 +716,11 @@ impl<P: RecordPayload> Engine<P> {
             p.rules += t.elapsed();
         }
         let fields = profile.as_ref().map(|_| Instant::now());
-        let mut payload = P::with_width(column_indices.len());
+        let mut payload = {
+            #[cfg(feature = "alloc-profile")]
+            let _scope = enter(Stage::Payload);
+            P::with_width(column_indices.len())
+        };
         let mut identifier = BTreeMap::new();
         let mut issues = Vec::new();
         for (slot, (column, index)) in config.schema.columns.iter().zip(column_indices).enumerate()
@@ -751,8 +757,17 @@ impl<P: RecordPayload> Engine<P> {
                 Ok(value) => {
                     // Config validation guarantees that these flags match primaryKeys.
                     if column.is_primary_key {
-                        identifier.insert(column.property_name.clone(), value.clone());
+                        let pair = {
+                            #[cfg(feature = "alloc-profile")]
+                            let _scope = enter(Stage::KeyClone);
+                            (column.property_name.clone(), value.clone())
+                        };
+                        #[cfg(feature = "alloc-profile")]
+                        let _scope = enter(Stage::KeyInsert);
+                        identifier.insert(pair.0, pair.1);
                     }
+                    #[cfg(feature = "alloc-profile")]
+                    let _scope = enter(Stage::Store);
                     payload.set(slot, &column.property_name, value);
                 }
                 Err(message) => issues.push(field_error(
@@ -950,6 +965,8 @@ fn field_error(property_name: &str, code: &str, detail: &str) -> BatchStructured
 }
 
 fn convert_value(column: &BatchEntityColumn, value: &mut String) -> Result<Value, String> {
+    #[cfg(feature = "alloc-profile")]
+    let _scope = enter(Stage::field(&column.data_type));
     match column.data_type.as_str() {
         "integer" => {
             let number = value

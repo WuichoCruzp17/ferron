@@ -3,7 +3,12 @@ import os
 import csv, hashlib, io, json, struct, subprocess, sys, tempfile, time
 from pathlib import Path
 
+memory = "--memory" in sys.argv
+if memory:
+    sys.argv.remove("--memory")
 sweep = "--fields" in sys.argv
+if memory and sweep:
+    raise ValueError("Use one diagnostic mode at a time")
 if sweep:
     sys.argv.remove("--fields")
 worker = Path(sys.argv[1] if len(sys.argv)>1 else "target/release/ferron-worker.exe").resolve()
@@ -48,7 +53,8 @@ def run(path, active, expected, mode):
                 schema=dict(entityName="Orders",primaryKeys=["id"],columns=columns),
                 rules=rules if active else [])
     start=time.perf_counter()
-    args = [worker, path, "--typed-v1-prefetch"]
+    binary = Path("target/release/ferron-worker.exe").resolve() if mode == "baseline" else worker
+    args = [binary, path, "--typed-v1-prefetch"]
     if mode != "off":
         args.append("--profile")
     env = dict(os.environ, FERRON_PROFILE_FIELDS="1" if mode == "fields" else "0")
@@ -87,6 +93,17 @@ def run(path, active, expected, mode):
         raise ValueError(m)
     elapsed = round((time.perf_counter()-start)*1000)
     stats = report.get("rustProfile", {})
+    allocations = stats.pop("allocations", None)
+    if memory and (allocations is not None) != (mode == "memory"):
+        raise ValueError("Use an alloc-profile worker and a separate normal release baseline")
+    if allocations is not None:
+        stages = allocations["stages"]
+        live = sum(v["bytes"] + v["growth"] - v["freed"] - v["shrink"] for v in stages.values())
+        if live != allocations["liveBytes"] or not 0 <= live <= allocations["peakBytes"]:
+            raise ValueError("Inconsistent heap counters")
+        stats["peakBytes"] = allocations["peakBytes"]
+        stats["liveBytes"] = live
+        stats.update({f"{k}_{metric}": v for k,counts in stages.items() for metric,v in counts.items()})
     detail = stats.pop("conversionByType", None)
     if (detail is not None) != (mode == "fields") or bool(stats) != (mode != "off"):
         raise ValueError("Unexpected profiling mode")
@@ -115,12 +132,16 @@ with tempfile.TemporaryDirectory(dir=root) as tmp:
         names = list(cases)
         for name in names[rnd:] + names[:rnd]:
             modes = ["basic"]
-            if sweep:
+            if memory:
+                modes = ["memory", "baseline"] if name == "mixed" else ["memory"]
+                if rnd % 2:
+                    modes.reverse()
+            elif sweep:
                 modes = ["fields", "basic", "off"] if name == "mixed" else ["fields"]
                 modes = modes[rnd:] + modes[:rnd]
             for mode in modes:
                 record = dict(round=rnd+1, case=name, **run(*cases[name], mode))
-                if sweep:
+                if sweep or memory:
                     record["mode"] = mode
                 results.append(record)
                 print(rnd+1, name, mode, record["elapsedMs"], record["rejected"], flush=True)

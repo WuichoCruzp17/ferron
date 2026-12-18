@@ -168,6 +168,10 @@ fn run(out: &mut JsonLines<impl Write>) -> Result<(), Box<dyn std::error::Error>
     session::run(path, use_rows, prefetch, out)
 }
 
+#[cfg(feature = "alloc-profile")]
+#[global_allocator]
+static ALLOC: ferron_engine::allocations::Tracked = ferron_engine::allocations::Tracked;
+
 fn main() {
     let mut out = JsonLines(io::BufWriter::new(Output {
         inner: io::stdout().lock(),

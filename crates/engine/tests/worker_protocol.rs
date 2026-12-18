@@ -189,6 +189,27 @@ fn worker_profiling_is_opt_in_and_preserves_payloads_and_reports() {
             assert!(stats[name].is_u64(), "{name}: {stats}");
         }
         assert!(stats.get("conversionByType").is_none());
+        #[cfg(not(feature = "alloc-profile"))]
+        assert!(stats.get("allocations").is_none());
+        #[cfg(feature = "alloc-profile")]
+        {
+            let memory = &stats["allocations"];
+            let stages = memory["stages"].as_object().unwrap();
+            let live: i128 = stages
+                .values()
+                .map(|s| {
+                    let n = |key: &str| s[key].as_u64().unwrap() as i128;
+                    n("bytes") + n("growth") - n("freed") - n("shrink")
+                })
+                .sum();
+            assert_eq!(live, memory["liveBytes"].as_u64().unwrap() as i128);
+            assert!(live > 0 && live <= memory["peakBytes"].as_u64().unwrap() as i128);
+            for stage in ["csv", "payload", "keyClone", "keyInsert"] {
+                assert!(stages[stage]["allocs"].as_u64().unwrap() > 0, "{stage}");
+            }
+            assert!(stages["release"]["frees"].as_u64().unwrap() > 0);
+            assert_eq!(stages["integer"]["allocs"], 0);
+        }
         assert_eq!(stats["rulesMs"], 0);
         assert_eq!(
             stats["fileBytes"],
