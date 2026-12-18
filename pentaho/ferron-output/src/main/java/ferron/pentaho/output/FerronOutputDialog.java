@@ -1,6 +1,7 @@
 package ferron.pentaho.output;
 
 import java.sql.ResultSet;
+import ferron.database.jdbc.WriteSelection.Mode;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -21,7 +22,7 @@ public final class FerronOutputDialog extends BaseStepDialog implements StepDial
     private final String original;
     private String result;
     private CCombo connection;
-    private Combo schema, table;
+    private Combo schema, table, mode;
     private Text name, batch;
     private Table mapping;
     private final List<TableEditor> editors = new ArrayList<>();
@@ -144,6 +145,7 @@ public final class FerronOutputDialog extends BaseStepDialog implements StepDial
             dst.add(mapping.getItem(i).getText(0));
         }
         if (src.isEmpty()) { message("Map at least one field."); return; }
+        model.mode = Mode.valueOf(mode.getText());
         model.setDatabaseMeta(db);
         model.setSchemaName(schema.getText());
         model.setTableName(table.getText());
@@ -172,6 +174,10 @@ public final class FerronOutputDialog extends BaseStepDialog implements StepDial
         button(shell, "Schemas", () -> inspect("schemas"));
         field("Table", table = new Combo(shell, SWT.DROP_DOWN), model.getTableName());
         button(shell, "Tables", () -> inspect("tables"));
+        mode = new Combo(shell, SWT.READ_ONLY);
+        for (Mode value : Mode.values()) mode.add(value.name());
+        field("Write mode", mode, model.mode.name());
+        new Label(shell, SWT.NONE);
         field("Batch size", batch = new Text(shell, SWT.BORDER), model.getCommitSize());
         button(shell, "Get fields", () -> inspect("fields"));
         Label hint = new Label(shell, SWT.NONE);

@@ -38,6 +38,8 @@ public class OutputIntegrationTest {
         db.getAttributes().setProperty(GenericDatabaseMeta.ATRRIBUTE_CUSTOM_DRIVER_CLASS, "org.h2.Driver");
         meta.addDatabase(db);
         TableOutputMeta step = (TableOutputMeta)meta.findStep("Valid rows").getStepMetaInterface();
+        if (!step.getXML().contains("<ferron_write_mode>BATCH</ferron_write_mode>"))
+            throw new AssertionError("Legacy mode changed");
         step.setDefault();
         step.setDatabaseMeta(db);
         step.setSchemaName("PUBLIC");
@@ -52,6 +54,9 @@ public class OutputIntegrationTest {
                 || !"2".equals(loaded.getCommitSize()) || !"LABEL".equals(loaded.getFieldDatabase()[0]))
             throw new AssertionError("KTR mapping lost");
         if (ferron && Boolean.getBoolean("test.ui")) dialog(saved, loaded);
+        if (!loaded.getXML().contains("<ferron_write_mode>" +
+                (ferron && Boolean.getBoolean("test.ui") ? "JDBC" : "AUTO") + "</ferron_write_mode>"))
+            throw new AssertionError("Write mode lost");
         sql.execute("DELETE FROM ITEMS");
         Trans t = new Trans(saved);
         t.execute(null);
@@ -95,6 +100,10 @@ public class OutputIntegrationTest {
         display.timerExec(10000, parent::dispose);
         display.asyncExec(() -> {
             Shell shell = parent.getShells()[0];
+            for (Control c : shell.getChildren()) if (c instanceof Combo) {
+                Combo combo = (Combo)c;
+                if (combo.indexOf("JDBC") >= 0) combo.setText("JDBC");
+            }
             button(shell, "Get fields").notifyListeners(SWT.Selection, null);
             for (Control c : shell.getChildren()) if (c instanceof Table) {
                 Table grid = (Table)c;

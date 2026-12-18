@@ -16,9 +16,15 @@ import static ferron.database.core.WriteFailure.Reason.*;
 public final class JdbcBatchWriter implements WriteStrategy {
     private final Connection connection;
     private final int batchSize;
+    private final boolean batch;
     private final JdbcBindings bindings;
 
     public JdbcBatchWriter(Connection connection, int batchSize, int... sqlTypes) {
+        this(connection, batchSize, true, sqlTypes);
+    }
+
+    JdbcBatchWriter(Connection connection, int batchSize, boolean batch, int[] sqlTypes) {
+        this.batch = batch;
         this.connection = Objects.requireNonNull(connection, "connection");
         if (batchSize < 1 || sqlTypes.length == 0)
             throw new IllegalArgumentException("Expected a positive batch size and target SQL types");
@@ -52,7 +58,7 @@ public final class JdbcBatchWriter implements WriteStrategy {
         String sql;
         try {
             DatabaseMetaData meta = connection.getMetaData();
-            if (!supports(plan) || !meta.supportsBatchUpdates() || !meta.supportsTransactions()
+            if (!supports(plan) || (batch && !meta.supportsBatchUpdates()) || !meta.supportsTransactions()
                     || connection.getAutoCommit() != own)
                 throw new WriteFailure(UNSUPPORTED, unsent, null);
             sql = InsertSql.build(plan, meta.getIdentifierQuoteString());
@@ -77,6 +83,14 @@ public final class JdbcBatchWriter implements WriteStrategy {
                 for (Object[] row : rows) {
                     checkCancelled(cancelled);
                     bindings.bind(statement, row);
+                    if (!batch) {
+                        checkCancelled(cancelled);
+                        sent++;
+                        if (statement.executeUpdate() != 1)
+                            throw new SQLException("Unexpected INSERT update count");
+                        acknowledged = sent;
+                        continue;
+                    }
                     statement.addBatch();
                     queued++;
                     if (queued == batchSize || sent + queued == total) {

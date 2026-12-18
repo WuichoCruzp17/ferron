@@ -1,7 +1,8 @@
 package ferron.pentaho.output;
 
 import ferron.database.core.*;
-import ferron.database.jdbc.JdbcBatchWriter;
+import ferron.database.jdbc.*;
+import java.util.*;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.List;
@@ -16,7 +17,9 @@ import org.pentaho.di.trans.Trans;
 /** One session per step copy. The step must propagate failures to PDI. */
 public final class PdiWriteSession implements AutoCloseable, WriteStrategy {
     private final Database database;
-    private final JdbcBatchWriter writer;
+    private WriteStrategy writer;
+    private int[] sqlTypes;
+    private int batchSize;
     private final WritePlan.Transaction transaction;
     private boolean closed;
     private boolean failed;
@@ -74,7 +77,10 @@ public final class PdiWriteSession implements AutoCloseable, WriteStrategy {
             if (connection == null || connection.getAutoCommit() == shared)
                 throw new SQLException("Unexpected transaction mode");
             if (targets != null) types = Destination.types(connection, schema, table, targets);
-            return new PdiWriteSession(db, new JdbcBatchWriter(connection, batchSize, types), shared);
+            PdiWriteSession session = new PdiWriteSession(db, new JdbcBatchWriter(connection, batchSize, types), shared);
+            session.sqlTypes = types.clone();
+            session.batchSize = batchSize;
+            return session;
         } catch (Exception | LinkageError error) {
             // Kettle exceptions can contain connection strings or credentials.
             KettleException failure = new KettleException(driverMissing(error)
@@ -100,6 +106,22 @@ public final class PdiWriteSession implements AutoCloseable, WriteStrategy {
             if (e instanceof ClassNotFoundException || e instanceof LinkageError) return true;
         }
         return false;
+    }
+
+    WriteSelection.Mode select(WritePlan plan, WriteSelection.Mode mode) throws KettleException {
+        try {
+            List<WriteSelection.BulkProvider<?>> providers = new ArrayList<>();
+            if (mode == WriteSelection.Mode.AUTO || mode == WriteSelection.Mode.BULK)
+                for (WriteSelection.BulkProvider<?> provider : ServiceLoader.load(
+                        WriteSelection.BulkProvider.class, PdiWriteSession.class.getClassLoader()))
+                    providers.add(provider);
+            WriteSelection choice = WriteSelection.select(database.getConnection(), plan, sqlTypes,
+                    batchSize, mode, providers);
+            writer = choice.strategy;
+            return choice.mode;
+        } catch (SQLException | ServiceConfigurationError | LinkageError error) {
+            throw new KettleException("Cannot select " + mode + ". Check transaction, driver and installed adapters.");
+        }
     }
 
     public WritePlan.Transaction transaction() { return transaction; }

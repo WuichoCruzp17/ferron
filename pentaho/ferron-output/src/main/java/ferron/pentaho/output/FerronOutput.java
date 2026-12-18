@@ -41,6 +41,7 @@ public final class FerronOutput extends BaseStep implements StepInterface {
                 m.getDatabaseMeta().getName(), size, schema, table, target);
         plan = new WritePlan(schema == null || schema.isEmpty() ? null : schema,
                 table, columns, session.transaction());
+        logBasic("Ferron INSERT requested=" + m.mode + " selected=" + session.select(plan, m.mode));
     }
 
     private void flush() throws KettleException {
