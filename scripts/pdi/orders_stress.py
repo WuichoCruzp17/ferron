@@ -3,6 +3,9 @@ import os
 import csv, hashlib, io, json, struct, subprocess, sys, tempfile, time
 from pathlib import Path
 
+vary_json = "--vary-json" in sys.argv
+if vary_json:
+    sys.argv.remove("--vary-json")
 compare = "--compare" in sys.argv
 if compare:
     sys.argv.remove("--compare")
@@ -38,6 +41,8 @@ def generate(path, dirty):
               'Env\u00edo, "urgente"\n' + "zona "*(1+i%32),
               '{"channel":"store","items":[1,2],"gift":false}',
               '[1.2,0.5,1,2,0.9,4,5,6,7,8,9,10,11,12,13,14]']
+        if vary_json:
+            data[9] = data[9].replace("store", f"s{i:04d}")
         if dirty and 2<=k<=7:
             index,value=[(0,""),(2,"1x"),(3,"NaN"),(5,"yes"),(9,"{"),(10,'[1,"x"]')][k-2]
             data[index]=value

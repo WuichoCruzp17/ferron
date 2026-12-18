@@ -432,3 +432,55 @@ Allocation metrics use three separate diagnostic runs per version
 Cumulative allocation bytes count short-lived buffers throughout the
 run. Peak heap measures simultaneously live storage. The allocation
 counter itself adds overhead, so timing uses ordinary release builds.
+
+## Phase 19.4 - Reuse repeated JSON values
+
+Each validation thread in the positional and FTB1 worker keeps the most
+recent successfully parsed eligible document for this import. An exact
+text match shares the immutable parsed tree. A mismatch still goes
+through serde_json and allocates a reference-counted cell. Invalid
+documents produce the usual field error and leave the entry unchanged.
+
+Only non-key JSON objects and arrays starting with `{` or `[` and using
+an input string capacity of at most 4 KiB qualify. This bounds retained
+input per entry. Parsed trees may occupy more space. The named Rust API
+keeps owned values. There is no configuration change.
+
+### Mixed orders with prefetch
+
+Each series used five alternating pairs of ordinary release workers,
+two million rows per run and 650 rows per batch. The varying fixture
+changes the channel on each valid document in a repeating 1,000-row
+block while keeping its byte length constant. Each run delivered
+1,840,000 rows and rejected 160,000. All ten runs within each series
+had matching SHA-256 digests of ordered FTB1 data frames.
+
+| Fixture | 19.3 median ms | 19.4 median ms | Time change | 19.4 wins |
+| --- | ---: | ---: | ---: | ---: |
+| [repeated](../docs/benchmark/phase19-4-repeated.csv) | 9,041 | 8,269 | -8.54% | 5/5 |
+| [varying](../docs/benchmark/phase19-4-varying.csv) | 11,210 | 8,717 | -22.24% | 5/5 |
+
+The local times include hashing and the Python consumer. These runs
+exclude Spoon and PostgreSQL. Reuse depends on input order and can
+add overhead for constantly changing documents. The varying case has
+no expected hits. Its large timing spread prevents attributing the
+observed difference to cache reuse.
+
+### Repeated JSON allocation diagnostics
+
+Medians across three separate mixed diagnostic runs per version
+([19.3](../docs/benchmark/phase19-3-memory.csv), [19.4](../docs/benchmark/phase19-4-memory.csv)).
+
+| Metric | Phase 19.3 | Phase 19.4 |
+| --- | ---: | ---: |
+| JSON parsing allocations | 11,940,000 | 60,007 |
+| Cumulative JSON allocation bytes excluding growth | 1,548,380,000 | 2,000,829 |
+| Peak tracked heap (bytes) | 2,167,365 | 1,696,306 |
+
+Use the phase 19.1 build procedure with the phase 19.3 binary saved as
+`target/phase19-4/before.exe`. Run both comparisons separately.
+
+```powershell
+py -3 scripts/pdi/orders_stress.py --compare target/phase19-4/before.exe
+py -3 scripts/pdi/orders_stress.py --compare --vary-json target/phase19-4/before.exe
+```

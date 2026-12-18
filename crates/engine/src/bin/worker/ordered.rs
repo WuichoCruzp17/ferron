@@ -2,12 +2,40 @@ use super::positional::RowValues;
 use ferron_engine::config::BatchEntityColumn;
 use ferron_engine::engine::RecordPayload;
 use serde_json::Value;
+use std::sync::Arc;
+
+pub(crate) enum Cell {
+    Owned(Value),
+    Shared(Arc<Value>),
+}
+
+impl std::ops::Deref for Cell {
+    type Target = Value;
+    fn deref(&self) -> &Value {
+        match self {
+            Self::Owned(value) => value,
+            Self::Shared(value) => value,
+        }
+    }
+}
+
+impl serde::Serialize for Cell {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        (**self).serialize(serializer)
+    }
+}
 
 // None is an absent property. Some(Value::Null) is an explicit JSON null.
 #[derive(Default)]
-pub(crate) struct Ordered(pub(crate) Vec<Option<Value>>);
+pub(crate) struct Ordered(pub(crate) Vec<Option<Cell>>);
 
 impl RecordPayload for Ordered {
+    const SHARE_JSON: bool = true;
+
+    fn set_shared_json(&mut self, index: usize, _: &str, value: Arc<Value>) {
+        self.0[index] = Some(Cell::Shared(value));
+    }
+
     const BORROW_SINGLE_KEY: bool = true;
 
     fn single_key<'a>(&'a self, columns: &'a [BatchEntityColumn]) -> Option<(&'a str, &'a Value)> {
@@ -22,12 +50,12 @@ impl RecordPayload for Ordered {
     }
 
     fn set(&mut self, index: usize, _: &str, value: Value) {
-        self.0[index] = Some(value);
+        self.0[index] = Some(Cell::Owned(value));
     }
 }
 
 impl RowValues for Ordered {
-    type Cells<'a> = &'a [Option<Value>];
+    type Cells<'a> = &'a [Option<Cell>];
     fn cells<'a>(&'a self, _: &[BatchEntityColumn]) -> (Self::Cells<'a>, Vec<usize>) {
         let missing = self
             .0

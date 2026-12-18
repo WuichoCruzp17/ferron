@@ -199,6 +199,13 @@ pub trait RecordPayload: Default {
         None
     }
 
+    // Only payloads with immutable shared cells opt in. Primary keys always
+    // use the owned conversion path to preserve identifier construction.
+    const SHARE_JSON: bool = false;
+    fn set_shared_json(&mut self, index: usize, name: &str, value: Arc<Value>) {
+        self.set(index, name, (*value).clone());
+    }
+
     fn with_width(width: usize) -> Self;
     fn set(&mut self, index: usize, name: &str, value: Value);
 }
@@ -214,7 +221,29 @@ impl RecordPayload for BTreeMap<String, Value> {
 
 pub type BatchEngine = Engine<BTreeMap<String, Value>>;
 
+// One entry per validation thread, scoped to this import. Consecutive
+// equal documents can share their tree even across chunk boundaries.
+#[derive(Default)]
+struct JsonCache(Option<(String, Arc<Value>)>);
+
+impl JsonCache {
+    fn parse(&mut self, raw: &mut String) -> Result<Arc<Value>, String> {
+        #[cfg(feature = "alloc-profile")]
+        let _scope = enter(Stage::field("json"));
+        if let Some((text, value)) = &self.0 {
+            if text == raw {
+                return Ok(Arc::clone(value));
+            }
+        }
+        let value =
+            Arc::new(serde_json::from_str(raw).map_err(|_| "Expected valid JSON.".to_owned())?);
+        self.0 = Some((std::mem::take(raw), Arc::clone(&value)));
+        Ok(value)
+    }
+}
+
 pub struct Engine<P> {
+    json_cache: JsonCache,
     validators: Vec<validation::Worker<P>>,
     profile: Option<Profile>,
     config: BatchConfig,
@@ -312,6 +341,7 @@ impl<P: RecordPayload> Engine<P> {
             .collect();
         Ok(Self {
             validators: Vec::new(),
+            json_cache: JsonCache::default(),
             profile,
             rule_indices,
             config,
@@ -601,6 +631,7 @@ impl<P: RecordPayload> Engine<P> {
                 &self.rule_indices,
                 &mut self.profile,
                 &mut self.metrics.valid_count,
+                &mut self.json_cache,
                 record,
             );
             if let (Some(p), Some(t)) = (&mut self.profile, classify) {
@@ -682,6 +713,7 @@ impl<P: RecordPayload> Engine<P> {
         rule_indices: &[Option<usize>],
         profile: &mut Option<Profile>,
         valid: &mut u64,
+        json_cache: &mut JsonCache,
         mut record: RawBatchRecord,
     ) -> (Option<ClassifiedBatchItem<P>>, Vec<BatchStructuredError>) {
         let record_index = record.position.record_number;
@@ -764,6 +796,29 @@ impl<P: RecordPayload> Engine<P> {
                     "MISSING_REQUIRED_FIELD",
                     "Required field is empty.",
                 ));
+                continue;
+            }
+            // Bound retained input and avoid wrapping scalars and large documents.
+            if P::SHARE_JSON
+                && !column.is_primary_key
+                && column.data_type == "json"
+                && raw_value.capacity() <= 4096
+                && raw_value.starts_with(['{', '['])
+            {
+                let stats = profile.as_mut().and_then(|p| p.conversions.as_deref_mut());
+                let start = stats.as_ref().map(|_| Instant::now());
+                let result = json_cache.parse(raw_value);
+                if let (Some(stats), Some(start)) = (stats, start) {
+                    stats.record("json", result.is_err(), start.elapsed());
+                }
+                match result {
+                    Ok(value) => payload.set_shared_json(slot, &column.property_name, value),
+                    Err(message) => issues.push(field_error(
+                        &column.property_name,
+                        "INVALID_FIELD_TYPE",
+                        &message,
+                    )),
+                }
                 continue;
             }
             let converted =

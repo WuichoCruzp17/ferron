@@ -34,13 +34,20 @@ impl<P: RecordPayload + Send + 'static> Engine<P> {
             let handle = thread::Builder::new()
                 .name(format!("ferron-validation-{i}"))
                 .spawn(move || {
+                    let mut json_cache = JsonCache::default();
                     while let Ok(records) = jobs.recv() {
                         let mut valid = 0;
                         let rows = records
                             .into_iter()
                             .map(|record| {
                                 Self::classify_record(
-                                    &config, &columns, &rules, &mut None, &mut valid, record,
+                                    &config,
+                                    &columns,
+                                    &rules,
+                                    &mut None,
+                                    &mut valid,
+                                    &mut json_cache,
+                                    record,
                                 )
                             })
                             .collect();

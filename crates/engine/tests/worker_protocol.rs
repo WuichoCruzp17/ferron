@@ -374,3 +374,50 @@ fn conversion_profile_counts_attempts_and_preserves_rows() {
         .remove("durationMs");
     assert_eq!(plain, detailed);
 }
+
+#[test]
+fn shared_json_preserves_order_values_and_invalid_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("shared.csv");
+    let mut csv = String::from("id,name,note\n");
+    let large = format!("[{}0]", "1,".repeat(2200));
+    for (i, text) in [
+        r#"{"k":1}"#,
+        r#"{"k":1}"#,
+        "{",
+        r#"{"k":2}"#,
+        "[3]",
+        "[3]",
+        "null",
+        &large,
+    ]
+    .iter()
+    .enumerate()
+    {
+        csv.push_str(&format!("{},A,\"{}\"\n", i + 1, text.replace('"', "\"\"")));
+    }
+    std::fs::write(&path, csv).unwrap();
+    let mut request = config();
+    request["reportMode"] = json!("full");
+    request["chunkSize"] = json!(10);
+    request["schema"]["columns"][2]["dataType"] = json!("json");
+    let input = [
+        request,
+        json!({"chunkId":"chunk-1","started":true,"succeeded":true,"affectedRows":7}),
+    ];
+    let named = exchange_on(&path, &input, true, &[]);
+    assert_eq!(named[1]["report"]["metrics"]["rejectedCount"], 1);
+    for flag in ["--positional-v1", "--positional-v1-prefetch"] {
+        let output = exchange_on(&path, &input, true, &[flag]);
+        let rows = output[1]["work"]["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 7);
+        for (i, row) in rows.iter().enumerate() {
+            assert_eq!(row[5][2], named[0]["work"]["items"][i]["payload"]["note"]);
+        }
+        assert_eq!(output[2]["report"]["items"], named[1]["report"]["items"]);
+        assert_eq!(
+            output[2]["report"]["metrics"],
+            named[1]["report"]["metrics"]
+        );
+    }
+}

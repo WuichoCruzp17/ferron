@@ -86,7 +86,7 @@ pub(super) fn encode(
             out.write_all(&u32::MAX.to_be_bytes())?;
         }
         for value in &item.payload.0 {
-            cell(out, value.as_ref().unwrap_or(&Value::Null))?;
+            cell(out, value.as_deref().unwrap_or(&Value::Null))?;
         }
     }
     Ok(())
