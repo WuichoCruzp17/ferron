@@ -354,4 +354,45 @@ cargo build --release -p ferron-engine --bin ferron-worker --features alloc-prof
 py -3 scripts/pdi/orders_stress.py --memory target/phase19-diag/release/ferron-worker.exe
 ```
 
-Measure vector preallocation separately to isolate its contribution.
+## Phase 19.2 - Preallocate numeric vectors
+
+The shared Rust converter estimates the number of elements from commas
+in the first 256 bytes of each vector. It reserves space once for typical
+flat arrays. Longer arrays can grow as needed. Serde still parses each
+value and the engine checks for finite numbers. Generic JSON fields
+keep their existing parser.
+
+### Mixed orders with FTB1 and prefetch
+
+The [five alternating pairs](../docs/benchmark/phase19-2-paired.csv)
+used the phase 19.1 procedure above with the phase 19.1 release saved
+as target/phase19-2/before.exe. Both workers processed the same two
+million rows in batches of up to 650. All runs delivered 1,840,000
+rows and rejected 160,000. The ordered FTB1 data frames had the same
+SHA-256 digest in all ten runs.
+
+Median elapsed time fell from 8,559 ms to 8,104 ms (5.32%).
+The new worker finished first in all five pairs. Use the paired
+baseline within this series because machine load varies between
+sessions. This measures the worker and Python consumer including
+hashing, without Spoon or a database.
+
+### Allocation diagnostics
+
+The table compares medians from three instrumented runs per case
+in [phase 19.1](../docs/benchmark/phase19-1-memory.csv) and
+[phase 19.2](../docs/benchmark/phase19-2-memory.csv).
+Resizes count reallocations during vector conversion. Peak bytes
+cover the tracked worker heap across all stages.
+
+| Case | Resizes before | Resizes after | Peak bytes before | Peak bytes after |
+| --- | ---: | ---: | ---: | ---: |
+| control | 4,000,000 | 0 | 2,172,279 | 2,172,052 |
+| rules | 4,000,000 | 0 | 2,222,178 | 2,221,828 |
+| invalid | 3,960,000 | 0 | 2,190,727 | 2,190,727 |
+| mixed | 3,960,000 | 0 | 2,167,365 | 2,167,365 |
+
+The fixture uses 16 numbers per valid vector. Preallocation shifts
+storage from growth to the initial allocation. The final array still
+needs space for all 16 values. Other vector widths and input formats
+can produce different results.

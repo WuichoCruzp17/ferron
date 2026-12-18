@@ -993,6 +993,53 @@ fn field_error(property_name: &str, code: &str, detail: &str) -> BatchStructured
     }
 }
 
+// A valid vector is flat. Count separators in a bounded prefix so malformed
+// or very large inputs cannot trigger an oversized initial allocation.
+struct VectorVisitor(usize);
+
+impl<'de> serde::de::Visitor<'de> for VectorVisitor {
+    type Value = Value;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a JSON array")
+    }
+
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
+        let mut values = Vec::with_capacity(self.0);
+        while let Some(item) = seq.next_element::<Value>()? {
+            values.push(item);
+        }
+        Ok(Value::Array(values))
+    }
+}
+
+fn parse_vector(input: &str) -> Result<Value, String> {
+    let invalid = |_| "Expected valid JSON.".to_owned();
+    let parsed: Value = if input.trim_start().starts_with('[') {
+        let width = 1 + input
+            .as_bytes()
+            .iter()
+            .take(256)
+            .filter(|&&b| b == b',')
+            .count();
+        let mut decoder = serde_json::Deserializer::from_str(input);
+        let result = serde::Deserializer::deserialize_seq(&mut decoder, VectorVisitor(width))
+            .map_err(invalid)?;
+        decoder.end().map_err(invalid)?;
+        result
+    } else {
+        serde_json::from_str(input).map_err(invalid)?
+    };
+    if !parsed.as_array().is_some_and(|values| {
+        values
+            .iter()
+            .all(|item| item.as_f64().is_some_and(f64::is_finite))
+    }) {
+        return Err("Expected a JSON array of finite numbers.".to_owned());
+    }
+    Ok(parsed)
+}
+
 fn convert_value(column: &BatchEntityColumn, value: &mut String) -> Result<Value, String> {
     #[cfg(feature = "alloc-profile")]
     let _scope = enter(Stage::field(&column.data_type));
@@ -1019,20 +1066,8 @@ fn convert_value(column: &BatchEntityColumn, value: &mut String) -> Result<Value
             "false" => Ok(Value::Bool(false)),
             _ => Err("Expected exactly \"true\" or \"false\".".to_owned()),
         },
-        "json" | "vector" => {
-            let parsed: Value =
-                serde_json::from_str(value).map_err(|_| "Expected valid JSON.".to_owned())?;
-            if column.data_type == "vector"
-                && !parsed.as_array().is_some_and(|values| {
-                    values
-                        .iter()
-                        .all(|item| item.as_f64().is_some_and(f64::is_finite))
-                })
-            {
-                return Err("Expected a JSON array of finite numbers.".to_owned());
-            }
-            Ok(parsed)
-        }
+        "json" => serde_json::from_str(value).map_err(|_| "Expected valid JSON.".to_owned()),
+        "vector" => parse_vector(value),
         _ => Ok(Value::String(std::mem::take(value))),
     }
 }
@@ -1041,6 +1076,25 @@ fn convert_value(column: &BatchEntityColumn, value: &mut String) -> Result<Value
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn vector_capacity_preserves_json_numbers_and_validation() {
+        let wide = serde_json::to_string(&(0..500).collect::<Vec<_>>()).unwrap();
+        for input in ["[]", " [1, -0.0, 1e-8, 18446744073709551615] ", &wide] {
+            let expected: Value = serde_json::from_str(input).unwrap();
+            let actual = parse_vector(input).unwrap();
+            assert_eq!(actual.to_string(), expected.to_string());
+        }
+        for input in ["[1,]", "[", "[2] 3", "[1e999]", "[false,"] {
+            assert_eq!(parse_vector(input).unwrap_err(), "Expected valid JSON.");
+        }
+        for input in ["false", "{}", "[[1]]", "[null]", r#"[1,"x"]"#] {
+            assert_eq!(
+                parse_vector(input).unwrap_err(),
+                "Expected a JSON array of finite numbers."
+            );
+        }
+    }
 
     fn config_json() -> &'static str {
         r#"{
