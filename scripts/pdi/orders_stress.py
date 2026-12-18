@@ -3,6 +3,13 @@ import os
 import csv, hashlib, io, json, struct, subprocess, sys, tempfile, time
 from pathlib import Path
 
+compare_memory = "--compare-memory" in sys.argv
+if compare_memory:
+    index = sys.argv.index("--compare-memory")
+    if len(sys.argv) <= index + 1 or "--compare" in sys.argv:
+        raise ValueError("Use --compare-memory AFTER_WORKER BEFORE_WORKER")
+    diagnostic = Path(sys.argv.pop(index + 1)).resolve()
+    sys.argv[index] = "--compare"
 customers = "--customers" in sys.argv
 if customers:
     sys.argv.remove("--customers")
@@ -148,19 +155,23 @@ with tempfile.TemporaryDirectory(dir=root) as tmp:
             path = Path(tmp)/"dirty.csv"
             generate(path, True)
         versions = [("before", worker), ("after", Path("target/release/ferron-worker.exe").resolve())]
+        if compare_memory:
+            memory = True
+            versions[1] = ("after", diagnostic)
         reference = None
         with (root/"paired.csv").open("w", newline="") as out:
             writer = csv.writer(out)
-            writer.writerow(["round","version","elapsedMs","delivered","rejected","sha256"])
-            for rnd in range(5):
+            extra = ["csv_allocs", "csv_bytes", "csv_growth", "peakBytes"] if compare_memory else []
+            writer.writerow(["round","version","elapsedMs","delivered","rejected","sha256",*extra])
+            for rnd in range(3 if compare_memory else 5):
                 for label, worker in (versions[::-1] if rnd % 2 else versions):
                     digest = hashlib.sha256()
-                    result = run(path, True, 0 if customers else rows*8//100, "off", digest)
+                    result = run(path, True, 0 if customers else rows*8//100, "memory" if compare_memory else "off", digest)
                     current = digest.hexdigest()
                     if reference is not None and current != reference:
                         raise ValueError("FTB1 data frames differ")
                     reference = current
-                    writer.writerow([rnd+1,label,result["elapsedMs"],result["delivered"],result["rejected"],current])
+                    writer.writerow([rnd+1,label,result["elapsedMs"],result["delivered"],result["rejected"],current,*(result[key] for key in extra)])
                     out.flush()
                     print(rnd+1,label,result["elapsedMs"],flush=True)
         sys.exit(0)

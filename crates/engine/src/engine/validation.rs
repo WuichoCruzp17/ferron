@@ -39,7 +39,7 @@ impl<P: RecordPayload + Send + 'static> Engine<P> {
                         let mut valid = 0;
                         let rows = records
                             .into_iter()
-                            .map(|record| {
+                            .map(|mut record| {
                                 Self::classify_record(
                                     &config,
                                     &columns,
@@ -47,7 +47,7 @@ impl<P: RecordPayload + Send + 'static> Engine<P> {
                                     &mut None,
                                     &mut valid,
                                     &mut json_cache,
-                                    record,
+                                    &mut record,
                                 )
                             })
                             .collect();

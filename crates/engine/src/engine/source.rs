@@ -5,7 +5,7 @@ use ferron_csv::contracts::CsvChunk;
 use ferron_csv::streaming::{CsvCancellationToken, CsvSession};
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::mpsc::{Receiver, sync_channel};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::thread::{self, JoinHandle};
 
 type Block = Result<Option<CsvChunk>, (u64, String)>;
@@ -41,10 +41,14 @@ impl Source {
         let cancel = session.cancellation_token();
         // Rendezvous: the reader cannot start another block until this one is consumed.
         let (tx, rx) = sync_channel(0);
+        let (recycle, returned) = sync_channel(1);
         let thread = thread::Builder::new()
             .name("ferron-csv".into())
             .spawn(move || {
                 loop {
+                    if let Ok(fields) = returned.try_recv() {
+                        session.recycle_fields(fields);
+                    }
                     let block = read(&mut session, stats.as_deref());
                     let done = !matches!(block, Ok(Some(_)));
                     if tx.send(block).is_err() || done {
@@ -54,10 +58,25 @@ impl Source {
                 session.close();
             })?;
         Ok(Self::Prefetch(Mutex::new(Prefetch {
+            recycle,
             rx: Some(rx),
             thread: Some(thread),
             cancel,
         })))
+    }
+
+    pub(super) fn recycle(&mut self, fields: Vec<Vec<String>>) {
+        match self {
+            Self::Inline(session) => session.recycle_fields(fields),
+            Self::Prefetch(source) => {
+                // Never wait for the reader, including during cancellation.
+                let _ = source
+                    .get_mut()
+                    .expect("exclusive receiver")
+                    .recycle
+                    .try_send(fields);
+            }
+        }
     }
 
     pub(super) fn next_chunk(&mut self, stats: Option<&ReaderStats>) -> Block {
@@ -76,6 +95,7 @@ impl Source {
 }
 
 pub(super) struct Prefetch {
+    recycle: SyncSender<Vec<Vec<String>>>,
     rx: Option<Receiver<Block>>,
     thread: Option<JoinHandle<()>>,
     cancel: CsvCancellationToken,

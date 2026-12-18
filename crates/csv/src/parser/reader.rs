@@ -20,6 +20,7 @@ pub struct CsvReader<R: Read> {
     options: CsvReaderOptions,
     headers: Option<CsvHeaders>,
     buffer: StringRecord,
+    pub(crate) recycled: Vec<Vec<String>>,
     expected_columns: Option<usize>,
     records_read: u64,
     next_line: u64,
@@ -62,6 +63,7 @@ impl<R: Read> CsvReader<R> {
             options,
             headers: None,
             buffer: StringRecord::new(),
+            recycled: Vec::new(),
             expected_columns: None,
             records_read: 0,
             next_line: 1,
@@ -159,8 +161,12 @@ impl<R: Read> CsvReader<R> {
         self.records_read += 1;
 
         let expected = *self.expected_columns.get_or_insert(self.buffer.len());
-        let (values, anomalies) =
-            CsvRecordValidator::materialize(&self.buffer, Some(expected), &self.options);
+        let (values, anomalies) = CsvRecordValidator::materialize(
+            &self.buffer,
+            Some(expected),
+            &self.options,
+            self.recycled.pop().unwrap_or_default(),
+        );
 
         let record = RawBatchRecord {
             position: CsvPosition {

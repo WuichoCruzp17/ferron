@@ -519,3 +519,57 @@ Save the phase 19.4 release worker before rebuilding as in phase 19.1.
 py -3 scripts/pdi/orders_stress.py --compare --customers target/phase19-5/before.exe
 py -3 scripts/pdi/orders_stress.py --compare target/phase19-5/before.exe
 ```
+
+## Phase 19.6 - Reuse CSV row storage
+
+The engine transfers discarded row vectors and remaining string buffers
+back to the CSV reader after classification. Strings moved into pending
+work are owned by that work. The reader replaces every field and truncates
+surplus slots before returning a row. The validation helpers discard their
+own rows. Only the main validation lane returns storage.
+
+Each returned batch holds up to 1,024 rows and 1 MiB of combined field
+vector and string capacity, excluding the outer container. Inline reading
+uses the buffers on the next read. Prefetch uses a nonblocking return
+channel with room for one batch. The reader can hold another batch while
+the channel is full. Cancellation never waits for a buffer return.
+
+### Results with two million rows per run
+
+Five alternating pairs of ordinary release builds used FTB1, prefetch
+and batches of 650. Times include the Python consumer and hashing.
+The orders comparison was repeated after concurrent builds finished.
+Neither Spoon nor PostgreSQL was involved.
+
+| Dataset | 19.5 median ms | 19.6 median ms | Time change | 19.6 wins | Delivered | Rejected |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| [customers](../docs/benchmark/phase19-6-customers.csv) | 4,661 | 4,052 | -13.07% | 5/5 | 2,000,000 | 0 |
+| [orders](../docs/benchmark/phase19-6-orders.csv) | 6,751 | 6,415 | -4.98% | 5/5 | 1,840,000 | 160,000 |
+
+
+Three separate pairs with allocation tracking measured the CSV read
+stage and peak live bytes across the worker. Values are medians.
+CSV bytes include growth and exclude allocations in other stages,
+including the outer return vector created during classification.
+Reuse lowers cumulative allocation traffic while increasing peak
+live memory because the reader retains spare capacity.
+
+| Dataset | Metric | 19.5 | 19.6 | Change |
+| --- | --- | ---: | ---: | ---: |
+| [customers](../docs/benchmark/phase19-6-customers-memory.csv) | csv_allocs | 26,003,077 | 22,005,677 | -15.37% |
+| [customers](../docs/benchmark/phase19-6-customers-memory.csv) | csv_bytes | 1,058,092,929 | 479,963,516 | -54.64% |
+| [customers](../docs/benchmark/phase19-6-customers-memory.csv) | peakBytes | 1,310,957 | 1,542,494 | +17.66% |
+| [orders](../docs/benchmark/phase19-6-orders-memory.csv) | csv_allocs | 25,983,077 | 9,993,478 | -61.54% |
+| [orders](../docs/benchmark/phase19-6-orders-memory.csv) | csv_bytes | 1,197,505,344 | 424,415,021 | -64.56% |
+| [orders](../docs/benchmark/phase19-6-orders-memory.csv) | peakBytes | 1,698,078 | 2,010,731 | +18.41% |
+
+The SHA-256 digest of ordered FTB1 data frames matched across all 16
+runs for each dataset. Use the phase 19.5 commands with the previous
+release saved as `target/phase19-6/before.exe`. For memory tests, build
+both revisions with `--features alloc-profile` and supply the new worker
+first. The customer test requires the local CSV and schema from phase 19.5.
+
+```powershell
+py -3 scripts/pdi/orders_stress.py --compare-memory after.exe before.exe
+py -3 scripts/pdi/orders_stress.py --compare-memory after.exe before.exe --customers
+```

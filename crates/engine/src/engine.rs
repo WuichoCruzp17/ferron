@@ -623,7 +623,12 @@ impl<P: RecordPayload> Engine<P> {
             self.validators[i - 1].submit(records.split_off(count * i / lanes))?;
         }
         self.metrics.total_read += count as u64;
-        for record in records {
+        // Only reclaim storage still owned by the input after conversion.
+        // Strings moved to pending work are empty here. Bound each return
+        // batch by row count and total field capacity, even for wide CSVs.
+        let mut recycled = Vec::with_capacity(records.len().min(1024));
+        let mut remaining = 1024 * 1024usize;
+        for mut record in records {
             let classify = self.profile.as_ref().map(|_| Instant::now());
             let result = Self::classify_record(
                 &self.config,
@@ -632,12 +637,23 @@ impl<P: RecordPayload> Engine<P> {
                 &mut self.profile,
                 &mut self.metrics.valid_count,
                 &mut self.json_cache,
-                record,
+                &mut record,
             );
             if let (Some(p), Some(t)) = (&mut self.profile, classify) {
                 p.classify += t.elapsed();
             }
             self.collect_record(&mut groups, result);
+            if recycled.len() < 1024 && remaining > 0 {
+                let bytes = record.values.capacity() * std::mem::size_of::<String>()
+                    + record.values.iter().map(String::capacity).sum::<usize>();
+                if bytes <= remaining {
+                    remaining -= bytes;
+                    recycled.push(record.values);
+                }
+            }
+        }
+        if let Some(source) = self.source.as_mut() {
+            source.recycle(recycled);
         }
         // Merge by input range, never by completion time.
         for i in 1..lanes {
@@ -714,7 +730,7 @@ impl<P: RecordPayload> Engine<P> {
         profile: &mut Option<Profile>,
         valid: &mut u64,
         json_cache: &mut JsonCache,
-        mut record: RawBatchRecord,
+        record: &mut RawBatchRecord,
     ) -> (Option<ClassifiedBatchItem<P>>, Vec<BatchStructuredError>) {
         let record_index = record.position.record_number;
         let source_position = BatchSourcePosition {
@@ -726,7 +742,7 @@ impl<P: RecordPayload> Engine<P> {
         if !record.is_valid() {
             let errors = record
                 .anomalies
-                .into_iter()
+                .drain(..)
                 .filter(|anomaly| {
                     matches!(
                         anomaly.severity,

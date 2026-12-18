@@ -31,17 +31,24 @@ impl CsvRecordValidator {
         row: &csv::StringRecord,
         expected: Option<usize>,
         options: &CsvReaderOptions,
+        mut values: Vec<String>,
     ) -> (Vec<String>, Vec<CsvAnomaly>) {
         let mut anomalies = Vec::new();
         Self::validate_column_count(row.len(), expected, options, &mut anomalies);
         // StringRecord stores unescaped fields contiguously without separators.
         Self::validate_record_size(row.as_slice().len(), options, &mut anomalies);
         let trim = options.trim.trims_fields();
-        let mut values = Vec::with_capacity(row.len());
+        values.truncate(row.len());
+        values.reserve_exact(row.len() - values.len());
         for (index, field) in row.iter().enumerate() {
             Self::validate_field_size(index, field, options, &mut anomalies);
             Self::validate_characters(index, field, &mut anomalies);
-            values.push(if trim { field.trim() } else { field }.to_owned());
+            let text = if trim { field.trim() } else { field };
+            if let Some(slot) = values.get_mut(index) {
+                text.clone_into(slot);
+            } else {
+                values.push(text.to_owned());
+            }
         }
         (values, anomalies)
     }
