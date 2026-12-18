@@ -15,8 +15,6 @@ use super::syntax_reader::{StrictSyntaxReader, SyntaxReaderConfig};
 
 use crate::encoding::CsvDecodedReader;
 
-use crate::normalization::CsvNormalizer;
-
 pub struct CsvReader<R: Read> {
     reader: Reader<StrictSyntaxReader<CsvDecodedReader<R>>>,
     options: CsvReaderOptions,
@@ -149,28 +147,22 @@ impl<R: Read> CsvReader<R> {
             .map(|value| value.byte_start)
             .unwrap_or_else(|| position.byte());
 
-        let embedded_line_breaks = Self::count_embedded_line_breaks(&self.buffer);
-
         let line_start = syntax_position
             .map(|value| value.line_start)
             .unwrap_or(self.next_line);
 
         let line_end = syntax_position
             .map(|value| value.line_end)
-            .unwrap_or(line_start + embedded_line_breaks);
+            .unwrap_or_else(|| line_start + Self::count_embedded_line_breaks(&self.buffer));
         self.next_line = line_end.saturating_add(1);
 
         self.records_read += 1;
 
-        let values: Vec<String> = self.buffer.iter().map(str::to_owned).collect();
+        let expected = *self.expected_columns.get_or_insert(self.buffer.len());
+        let (values, anomalies) =
+            CsvRecordValidator::materialize(&self.buffer, Some(expected), &self.options);
 
-        if self.expected_columns.is_none() {
-            self.expected_columns = Some(values.len());
-        }
-
-        let anomalies = CsvRecordValidator::validate(&values, self.expected_columns, &self.options);
-
-        let mut record = RawBatchRecord {
+        let record = RawBatchRecord {
             position: CsvPosition {
                 record_number: self.records_read,
                 line_start,
@@ -182,8 +174,6 @@ impl<R: Read> CsvReader<R> {
         };
 
         CsvAnomalyPolicy::evaluate(&record, self.options.error_policy)?;
-
-        CsvNormalizer::normalize_fields(&mut record.values, self.options.trim);
 
         Ok(record)
     }

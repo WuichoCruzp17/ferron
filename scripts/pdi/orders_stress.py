@@ -3,6 +3,9 @@ import os
 import csv, hashlib, io, json, struct, subprocess, sys, tempfile, time
 from pathlib import Path
 
+customers = "--customers" in sys.argv
+if customers:
+    sys.argv.remove("--customers")
 vary_json = "--vary-json" in sys.argv
 if vary_json:
     sys.argv.remove("--vary-json")
@@ -13,6 +16,8 @@ memory = "--memory" in sys.argv
 if memory:
     sys.argv.remove("--memory")
 sweep = "--fields" in sys.argv
+if customers and (not compare or vary_json):
+    raise ValueError("--customers requires --compare without --vary-json")
 if sum((memory, sweep, compare)) > 1:
     raise ValueError("Use one diagnostic mode at a time")
 if sweep:
@@ -60,6 +65,9 @@ def run(path, active, expected, mode, digest=None):
                 errorPolicy="FAIL_FAST",chunkSize=650,csvOptions=dict(hasHeaders=True,chunkSize=50000),
                 schema=dict(entityName="Orders",primaryKeys=["id"],columns=columns),
                 rules=rules if active else [])
+    if customers:
+        config["schema"] = json.loads(Path("docs/customers.json").read_text(encoding="utf-8-sig"))["schema"]
+        config["rules"] = []
     start=time.perf_counter()
     binary = Path("target/release/ferron-worker.exe").resolve() if mode == "baseline" else worker
     args = [binary, path, "--typed-v1-prefetch"]
@@ -88,7 +96,7 @@ def run(path, active, expected, mode, digest=None):
                 end=5+int.from_bytes(b[1:5],"big")
                 meta=json.loads(b[5:end])
                 width,n=struct.unpack_from(">II",b,end)
-                if b[0]!=1 or width!=len(fields) or not 0<n<=650:raise ValueError("Bad frame")
+                if b[0]!=1 or width!=len(config["schema"]["columns"]) or not 0<n<=650:raise ValueError("Bad frame")
                 if digest is not None:
                     digest.update(b)
                 count+=n
@@ -134,8 +142,11 @@ root=Path(tempfile.mkdtemp(prefix="orders-",dir="target"))
 print(root,hashlib.sha256(worker.read_bytes()).hexdigest(),flush=True)
 with tempfile.TemporaryDirectory(dir=root) as tmp:
     if compare:
-        path = Path(tmp)/"dirty.csv"
-        generate(path, True)
+        if customers:
+            path = Path("docs/customers.csv").resolve()
+        else:
+            path = Path(tmp)/"dirty.csv"
+            generate(path, True)
         versions = [("before", worker), ("after", Path("target/release/ferron-worker.exe").resolve())]
         reference = None
         with (root/"paired.csv").open("w", newline="") as out:
@@ -144,7 +155,7 @@ with tempfile.TemporaryDirectory(dir=root) as tmp:
             for rnd in range(5):
                 for label, worker in (versions[::-1] if rnd % 2 else versions):
                     digest = hashlib.sha256()
-                    result = run(path, True, rows*8//100, "off", digest)
+                    result = run(path, True, 0 if customers else rows*8//100, "off", digest)
                     current = digest.hexdigest()
                     if reference is not None and current != reference:
                         raise ValueError("FTB1 data frames differ")

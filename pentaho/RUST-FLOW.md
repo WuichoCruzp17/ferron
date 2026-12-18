@@ -484,3 +484,38 @@ Use the phase 19.1 build procedure with the phase 19.3 binary saved as
 py -3 scripts/pdi/orders_stress.py --compare target/phase19-4/before.exe
 py -3 scripts/pdi/orders_stress.py --compare --vary-json target/phase19-4/before.exe
 ```
+
+## Phase 19.5 - CSV validation and field normalization
+
+The shared CSV reader checks the unescaped record length directly in
+the parser buffer. It validates field sizes and characters on the raw
+slices, then copies the retained text once. When trimming is enabled,
+whitespace-only fields need no string allocation. Nonempty fields still
+own their storage. Printable ASCII skips Unicode character classification.
+The reader counts embedded line breaks only when syntax positions are
+unavailable. The public record layout is unchanged.
+
+### Local FTB1 measurements
+
+Five alternating pairs per dataset used prefetch, batches of 650 and
+2,000,000 input rows per run. Elapsed time includes the Python consumer
+and SHA-256 hashing. Spoon and PostgreSQL were outside the measurement.
+Both fixtures used default trimming (off), so these timings measure
+the combined reader changes without testing savings from trimming.
+
+| Dataset | 19.4 median ms | 19.5 median ms | Time change | 19.5 wins | Delivered per run | Rejected per run |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| [customers](../docs/benchmark/phase19-5-customers.csv) | 5,347 | 4,660 | -12.85% | 5/5 | 2,000,000 | 0 |
+| [orders](../docs/benchmark/phase19-5-orders.csv) | 8,530 | 7,347 | -13.87% | 5/5 | 1,840,000 | 160,000 |
+
+Ordered FTB1 data frames matched byte-for-byte by digest within each
+dataset. The orders series was rerun after the test build finished to
+avoid measuring concurrent compilation. The customer series requires
+local files `docs/customers.csv` and `docs/customers.json`. The benchmark
+uses only the schema from that JSON file and applies no business rules.
+Save the phase 19.4 release worker before rebuilding as in phase 19.1.
+
+```powershell
+py -3 scripts/pdi/orders_stress.py --compare --customers target/phase19-5/before.exe
+py -3 scripts/pdi/orders_stress.py --compare target/phase19-5/before.exe
+```

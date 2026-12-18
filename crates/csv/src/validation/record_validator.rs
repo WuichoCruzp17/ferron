@@ -10,9 +10,12 @@ impl CsvRecordValidator {
     ) -> Vec<CsvAnomaly> {
         let mut anomalies = Vec::new();
 
-        Self::validate_column_count(values, expected_columns, options, &mut anomalies);
+        Self::validate_column_count(values.len(), expected_columns, options, &mut anomalies);
 
-        Self::validate_record_size(values, options, &mut anomalies);
+        let total = values
+            .iter()
+            .fold(0usize, |sum, value| sum.saturating_add(value.len()));
+        Self::validate_record_size(total, options, &mut anomalies);
 
         for (index, value) in values.iter().enumerate() {
             Self::validate_field_size(index, value, options, &mut anomalies);
@@ -23,14 +26,32 @@ impl CsvRecordValidator {
         anomalies
     }
 
+    /// Validate raw field sizes and characters before trimming borrowed slices.
+    pub(crate) fn materialize(
+        row: &csv::StringRecord,
+        expected: Option<usize>,
+        options: &CsvReaderOptions,
+    ) -> (Vec<String>, Vec<CsvAnomaly>) {
+        let mut anomalies = Vec::new();
+        Self::validate_column_count(row.len(), expected, options, &mut anomalies);
+        // StringRecord stores unescaped fields contiguously without separators.
+        Self::validate_record_size(row.as_slice().len(), options, &mut anomalies);
+        let trim = options.trim.trims_fields();
+        let mut values = Vec::with_capacity(row.len());
+        for (index, field) in row.iter().enumerate() {
+            Self::validate_field_size(index, field, options, &mut anomalies);
+            Self::validate_characters(index, field, &mut anomalies);
+            values.push(if trim { field.trim() } else { field }.to_owned());
+        }
+        (values, anomalies)
+    }
+
     fn validate_column_count(
-        values: &[String],
+        actual: usize,
         expected_columns: Option<usize>,
         options: &CsvReaderOptions,
         anomalies: &mut Vec<CsvAnomaly>,
     ) {
-        let actual = values.len();
-
         if actual > options.max_columns {
             anomalies.push(CsvAnomaly {
                 code: CsvAnomalyCode::TooManyColumns,
@@ -76,14 +97,10 @@ impl CsvRecordValidator {
     }
 
     fn validate_record_size(
-        values: &[String],
+        total_bytes: usize,
         options: &CsvReaderOptions,
         anomalies: &mut Vec<CsvAnomaly>,
     ) {
-        let total_bytes = values
-            .iter()
-            .fold(0usize, |total, value| total.saturating_add(value.len()));
-
         if total_bytes > options.max_record_bytes {
             anomalies.push(CsvAnomaly {
                 code: CsvAnomalyCode::RecordTooLarge,
@@ -119,6 +136,10 @@ impl CsvRecordValidator {
     }
 
     fn validate_characters(index: usize, value: &str, anomalies: &mut Vec<CsvAnomaly>) {
+        // Printable ASCII cannot contain any of the flagged characters.
+        if value.bytes().all(|byte| (0x20..=0x7e).contains(&byte)) {
+            return;
+        }
         let mut has_null = false;
         let mut has_control = false;
         let mut has_suspicious = false;
