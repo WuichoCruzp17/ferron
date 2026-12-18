@@ -257,7 +257,7 @@ impl<P: RecordPayload> Engine<P> {
         let reader_options = config
             .csv_reader_options()
             .map_err(BatchEngineError::InvalidConfiguration)?;
-        let profile = enabled.then(Profile::default);
+        let profile = enabled.then(Profile::enabled);
         let stats = profile.as_ref().map(|p| p.reader.clone());
         let file = std::fs::File::open(path)
             .map_err(ferron_csv::errors::CsvError::from)
@@ -737,7 +737,17 @@ impl<P: RecordPayload> Engine<P> {
                 ));
                 continue;
             }
-            match convert_value(column, raw_value) {
+            let converted =
+                if let Some(stats) = profile.as_mut().and_then(|p| p.conversions.as_deref_mut()) {
+                    let start = Instant::now();
+                    let result = convert_value(column, raw_value);
+                    let elapsed = start.elapsed();
+                    stats.record(&column.data_type, result.is_err(), elapsed);
+                    result
+                } else {
+                    convert_value(column, raw_value)
+                };
+            match converted {
                 Ok(value) => {
                     // Config validation guarantees that these flags match primaryKeys.
                     if column.is_primary_key {

@@ -167,3 +167,63 @@ rule overhead. Field conversion and payload construction are the largest
 measured main-thread substage here. Next, isolate scalar conversion, JSON
 and vector parsing, key cloning and payload allocation with matched input
 and output counts. Repeat with a real PDI consumer to evaluate backpressure.
+
+## Phase 17 - Conversion timing by type
+
+Run `py -3.12 scripts/pdi/orders_stress.py --fields` from the project root
+after `cargo build --release -p ferron-engine --bin ferron-worker`.
+The script uses the synthetic orders above, one worker per run and the
+same light Python acknowledgement sink. It sets FERRON_PROFILE_FIELDS=1
+only in detailed child processes. For manual use, set that variable on
+the worker and pass `--profile`. Either switch alone leaves the new
+counters disabled. Use single-thread validation as in this benchmark.
+
+[Raw measurements](../docs/benchmark/phase17.csv) cover 12 detailed runs
+plus six control runs on the mixed fixture. The script checks expected
+conversion counts, rejected rows, dispatch counts and completed batches.
+Each mode processes 2 million rows per run. No Java or database writes.
+
+### What the timers measure
+
+The optional `rustProfile.conversionByType` object reports `ok`, `okNs`,
+`errors` and `errorNs` per observed type. Durations are cumulative elapsed
+nanoseconds around convert_value. This includes conversion failures but
+excludes missing-field checks, error object creation, identifier cloning
+and payload insertion. These timings are inside validateConvertMs.
+Dates pass through Rust as strings. PDI date masks execute in Java.
+The orders fixture does not include a date field.
+
+### Mixed orders
+
+| Type | Successes | Failed attempts | Success ms | Failure ms | Mean ns per success |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| vector | 1,980,000 | 20,000 | 1,746.36 | 7.46 | 882 |
+| json | 1,980,000 | 20,000 | 1,175.16 | 7.30 | 594 |
+| string | 9,980,000 | 0 | 573.50 | 0.00 | 57 |
+| float | 3,980,000 | 20,000 | 234.18 | 2.62 | 59 |
+| integer | 3,980,000 | 20,000 | 198.16 | 2.51 | 50 |
+| boolean | 1,980,000 | 20,000 | 84.68 | 1.92 | 43 |
+
+Counts are per run. Time columns are medians across three runs. The last
+column divides median success time by successful calls. Of 24 million
+fields, 20,000 missing required strings skipped conversion, 100,000
+conversions failed and 23,880,000 succeeded. Another 40,000 valid orders
+were rejected by business rules. Each mixed run delivered 1,840,000 orders.
+
+JSON and vector conversion together accounted for 72.8% of the sum
+of median conversion times. This share is specific to the fixture and
+instrumentation. Clock overhead can dominate short scalar operations.
+The next investigation should separate JSON parsing, vector validation
+and allocations, with matching input and delivered counts.
+
+### Observer cost
+
+| Mixed mode | Round 1 ms | Round 2 ms | Round 3 ms | Median ms | Change vs off |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| off | 8484 | 9099 | 7798 | 8484 | +0.00% |
+| basic | 9288 | 9227 | 8162 | 9227 | +8.76% |
+| fields | 11352 | 10894 | 10110 | 10894 | +28.41% |
+
+Modes rotate within rounds. Use the off mode for throughput comparisons.
+The difference estimates instrumentation cost on this build, not the
+impact of code changes against an older binary.

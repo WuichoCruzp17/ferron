@@ -1,7 +1,11 @@
 """Run from repo root with Python 3 and a release ferron-worker."""
+import os
 import csv, hashlib, io, json, struct, subprocess, sys, tempfile, time
 from pathlib import Path
 
+sweep = "--fields" in sys.argv
+if sweep:
+    sys.argv.remove("--fields")
 worker = Path(sys.argv[1] if len(sys.argv)>1 else "target/release/ferron-worker.exe").resolve()
 rows = int(sys.argv[2]) if len(sys.argv)>2 else 2_000_000
 if rows <= 0 or rows % 1000:
@@ -38,13 +42,17 @@ def generate(path, dirty):
         for start in range(0,rows,1000):
             f.write(b''.join(str(start+i+1).encode()+b','+part for i,part in enumerate(tail)))
 
-def run(path, active, expected):
+def run(path, active, expected, mode):
     config=dict(version=1, concurrency=1, defaultAction="API", reportMode="metrics",
                 errorPolicy="FAIL_FAST",chunkSize=650,csvOptions=dict(hasHeaders=True,chunkSize=50000),
                 schema=dict(entityName="Orders",primaryKeys=["id"],columns=columns),
                 rules=rules if active else [])
     start=time.perf_counter()
-    with subprocess.Popen([worker,path,"--typed-v1-prefetch","--profile"],stdin=-1,stdout=-1) as p:
+    args = [worker, path, "--typed-v1-prefetch"]
+    if mode != "off":
+        args.append("--profile")
+    env = dict(os.environ, FERRON_PROFILE_FIELDS="1" if mode == "fields" else "0")
+    with subprocess.Popen(args, env=env, stdin=-1, stdout=-1) as p:
         def send(message):
             p.stdin.write(json.dumps(message).encode()+b"\n")
             p.stdin.flush()
@@ -77,8 +85,23 @@ def run(path, active, expected):
     m=report["metrics"]
     if (m["totalRead"],m["rejectedCount"],m["validCount"],count,m["apiDispatchedCount"],m["chunksSucceeded"],m["chunksFailed"])!=(rows,expected,rows-(rows*6//100 if path.stem=='dirty' else 0),rows-expected,rows-expected,chunks,0):
         raise ValueError(m)
-    return dict(elapsedMs=round((time.perf_counter()-start)*1000),rows=rows,valid=m['validCount'],delivered=count,
-                rejected=expected,chunks=chunks,**report["rustProfile"])
+    elapsed = round((time.perf_counter()-start)*1000)
+    stats = report.get("rustProfile", {})
+    detail = stats.pop("conversionByType", None)
+    if (detail is not None) != (mode == "fields") or bool(stats) != (mode != "off"):
+        raise ValueError("Unexpected profiling mode")
+    if detail is not None:
+        bad = rows//100 if path.stem == "dirty" else 0
+        for kind in set(fields.values()):
+            x = detail[kind]
+            errors = 0 if kind == "string" else bad
+            total = rows * list(fields.values()).count(kind) - (bad if kind == "string" else 0)
+            if x["ok"] + x["errors"] != total or x["errors"] != errors:
+                raise ValueError((kind, x))
+            for key, value in x.items():
+                stats[kind + "_" + key] = value
+    return dict(elapsedMs=elapsed,rows=rows,valid=m['validCount'],delivered=count,
+                rejected=expected,chunks=chunks,**stats)
 
 root=Path(tempfile.mkdtemp(prefix="orders-",dir="target"))
 print(root,hashlib.sha256(worker.read_bytes()).hexdigest(),flush=True)
@@ -87,16 +110,21 @@ with tempfile.TemporaryDirectory(dir=root) as tmp:
     for i,path in enumerate(paths):generate(path,i)
     cases={"control":(paths[0],False,0),"rules":(paths[0],True,rows//50),
            "invalid":(paths[1],False,rows*6//100),"mixed":(paths[1],True,rows*8//100)}
-    with (root/"runs.csv").open("w",newline="") as f:
-        writer=None
-        for rnd in range(3):
-            names=list(cases)
-            for name in names[rnd:]+names[:rnd]:
-                record=dict(round=rnd+1,case=name,**run(*cases[name]))
-                if not writer:
-                    writer=csv.DictWriter(f,fieldnames=list(record))
-                    writer.writeheader()
-                writer.writerow(record)
-                f.flush()
-                print(rnd+1,name,record["elapsedMs"],record["rejected"],flush=True)
-
+    results = []
+    for rnd in range(3):
+        names = list(cases)
+        for name in names[rnd:] + names[:rnd]:
+            modes = ["basic"]
+            if sweep:
+                modes = ["fields", "basic", "off"] if name == "mixed" else ["fields"]
+                modes = modes[rnd:] + modes[:rnd]
+            for mode in modes:
+                record = dict(round=rnd+1, case=name, **run(*cases[name], mode))
+                if sweep:
+                    record["mode"] = mode
+                results.append(record)
+                print(rnd+1, name, mode, record["elapsedMs"], record["rejected"], flush=True)
+    with (root/"runs.csv").open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=list(results[0]))
+        writer.writeheader()
+        writer.writerows(results)

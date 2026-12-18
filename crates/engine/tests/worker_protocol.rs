@@ -22,7 +22,18 @@ fn exchange_on(
     success: bool,
     args: &[&str],
 ) -> Vec<Value> {
+    exchange_fields(path, messages, success, args, false)
+}
+
+fn exchange_fields(
+    path: &std::path::Path,
+    messages: &[Value],
+    success: bool,
+    args: &[&str],
+    fields: bool,
+) -> Vec<Value> {
     let mut child = Command::new(env!("CARGO_BIN_EXE_ferron-worker"))
+        .env("FERRON_PROFILE_FIELDS", if fields { "1" } else { "0" })
         .arg(path)
         .args(args)
         .stdin(Stdio::piped())
@@ -177,6 +188,7 @@ fn worker_profiling_is_opt_in_and_preserves_payloads_and_reports() {
         ] {
             assert!(stats[name].is_u64(), "{name}: {stats}");
         }
+        assert!(stats.get("conversionByType").is_none());
         assert_eq!(stats["rulesMs"], 0);
         assert_eq!(
             stats["fileBytes"],
@@ -263,4 +275,43 @@ fn sampling_uses_csv_settings_and_never_dispatches() {
     let result = exchange_on(file.path(), &[options], true, &["--sample-v1"]);
     assert!(result[0]["sample"]["headers"].is_null());
     assert_eq!(result[0]["sample"]["rows"][0], json!(["id", "name"]));
+}
+
+#[test]
+fn conversion_profile_counts_attempts_and_preserves_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("profile.csv");
+    std::fs::write(
+        &path,
+        "id,name,note\n1,one,2026-01-01\n2,two,2026-01-02\nbad,,2026-01-03\n",
+    )
+    .unwrap();
+    let mut request = config();
+    request["schema"]["columns"][2]["dataType"] = json!("date");
+    let input = [
+        request,
+        json!({"chunkId":"chunk-1","started":true,"succeeded":true,"affectedRows":2}),
+    ];
+    let mut plain = exchange_fields(&path, &input, true, &["--positional-v1"], true);
+    let mut detailed =
+        exchange_fields(&path, &input, true, &["--positional-v1", "--profile"], true);
+    let report = detailed.last_mut().unwrap()["report"]
+        .as_object_mut()
+        .unwrap();
+    let stats = report.remove("rustProfile").unwrap();
+    let types = &stats["conversionByType"];
+    assert_eq!(types["integer"]["ok"], 2);
+    assert_eq!(types["integer"]["errors"], 1);
+    assert!(types["integer"]["errorNs"].is_u64());
+    assert_eq!(types["string"]["ok"], 2);
+    assert_eq!(types["string"]["errors"], 0);
+    assert_eq!(types["date"]["ok"], 3);
+    assert!(types["date"]["okNs"].is_u64());
+    assert!(types.get("vector").is_none());
+    report.remove("durationMs");
+    plain.last_mut().unwrap()["report"]
+        .as_object_mut()
+        .unwrap()
+        .remove("durationMs");
+    assert_eq!(plain, detailed);
 }
