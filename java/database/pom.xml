@@ -7,6 +7,7 @@
   <modules>
     <module>core</module>
     <module>jdbc</module>
+    <module>adapters/postgresql</module>
   </modules>
   <properties>
     <maven.compiler.release>8</maven.compiler.release>

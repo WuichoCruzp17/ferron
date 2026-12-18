@@ -7,9 +7,11 @@ param(
     [string]$ExpectedDigest,
     [switch]$Smoke,
     [switch]$Finalists,
-    [switch]$Phase21
+    [switch]$Phase21,
+    [switch]$Phase26
 )
 $ErrorActionPreference = 'Stop'
+if ($Phase26) { $Phase21 = $true }
 if ($Phase21 -and ($Smoke -or $Finalists)) {throw 'Choose one benchmark suite'}
 $csvPath = (Resolve-Path -LiteralPath $Csv).Path
 Push-Location "$PSScriptRoot\..\.."
@@ -22,6 +24,9 @@ try {
     $libs = "$PdiHome\lib\*;$PdiHome\libswt\win64\*"
     New-Item -ItemType Directory -Path "$dir\plugins" | Out-Null
     Copy-Item -LiteralPath target\pentaho\plugins\ferron-input -Destination "$dir\plugins" -Recurse
+    if ($Phase26) {
+        Expand-Archive -LiteralPath target/pdi-output/ferron-output.zip -DestinationPath "$dir\plugins"
+    }
     & "$JdkHome\bin\javac.exe" -encoding UTF-8 -cp $libs -d $dir "$PSScriptRoot\PostgresBench.java"
     if ($LASTEXITCODE) { throw 'Compilation failed' }
     $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
@@ -57,14 +62,23 @@ try {
                    'buffered','rewrite_1000','rewrite_10000')
         'round,position,mode,rows,elapsed_ms,sha256_base64' | Set-Content -Encoding Ascii "$dir/results.csv"
     }
+    if ($Phase26) {
+        $modes = @('bulk_10000','ferron_10000','rewrite_10000',
+                   'ferron_10000','rewrite_10000','bulk_10000',
+                   'rewrite_10000','bulk_10000','ferron_10000')
+    }
     $modes += @('duplicate','invaliddate')
     $run = 0
     foreach ($mode in $modes) {
         $run++
         $log = "$dir\$mode-$run.log"
-        $opts = @($heap,"-Dbench.phase21=$Phase21","-DKETTLE_HOME=$dir","-DKETTLE_PLUGIN_BASE_FOLDERS=$dir\plugins",'-cp',"$dir;$libs",
+        $opts = @($heap,"-Dbench.phase26=$Phase26","-Dbench.phase21=$Phase21","-DKETTLE_HOME=$dir","-DKETTLE_PLUGIN_BASE_FOLDERS=$dir\plugins",'-cp',"$dir;$libs",
             'PostgresBench',$mode,$Rows,$dir,$marker,$run) | ForEach-Object { '"' + $_ + '"' }
         $java = Start-Process -FilePath "$JdkHome\bin\java.exe" -WindowStyle Hidden -PassThru -Wait -ArgumentList $opts -RedirectStandardOutput $log -RedirectStandardError "$log.err"
+        if ($Phase26 -and $mode -notlike 'rewrite*') {
+            $selected = if ($mode -like 'ferron*') { 'BATCH' } else { 'BULK' }
+            if (!(Select-String -Path $log -Pattern "selected=$selected")) { Get-Content $log -Tail 15; throw "Expected $selected" }
+        }
         if ($mode -in 'duplicate','invaliddate') {
             $check = Select-String -Path $log -Pattern "^ROLLBACK $mode stored=0"
             if ($java.ExitCode -or !$check) {Get-Content "$log.err" -Tail 8; throw "Failed rollback test in $log"}

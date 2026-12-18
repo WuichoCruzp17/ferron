@@ -1410,3 +1410,23 @@ The exporter generates three standalone Spoon transformations with
 distinct public.ferron_p21_* destinations and one setup script. It embeds
 the absolute local CSV path and keeps PostgreSQL credentials in PDI
 variables. See the [Spoon guide](example/postgres/README.md).
+
+## Phase 22.6 - Ferron Database Output
+
+[Raw measurements](../docs/benchmark/phase22-6-postgres.csv) cover three rotations on Windows with Java 8u202, PDI 8.3, pgJDBC 42.2.5 and an isolated PostgreSQL 17.11 cluster. Each transformation loaded 2,000,000 customers into a fresh logged table with a primary key. All runs used Ferron Input with FTB1, prefetch, chunks of 650, a 1,000-row PDI rowset and a fresh JVM limited to 2 GiB. Both JDBC writers enabled reWriteBatchedInserts. AUTO selected BULK for COPY. All writers committed every 10,000 rows.
+
+| Writer | Round 1 (ms) | Round 2 (ms) | Round 3 (ms) | Median (ms) | Rows/s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Ferron BATCH | 39,525 | 35,029 | 32,941 | 35,029 | 57,096 |
+| Native Table Output | 35,826 | 39,720 | 34,734 | 35,826 | 55,825 |
+| Ferron COPY | 98,302 | 97,229 | 97,922 | 97,922 | 20,424 |
+
+Elapsed time covers transformation execution. Verification runs separately. Throughput equals 2,000,000 divided by median seconds. All nine runs matched the phase 21 SHA-256 across the 12 columns ordered by source_index. The 797 ms difference between JDBC medians is smaller than their run-to-run variation. Prefer BATCH for this workload. The phase 21 buffered writer used a single transaction. This plugin issues 200 COPY commands per run. These measurements do not isolate the reason for the slowdown.
+
+Two separate BULK runs sent 4,001 rows each in one batch. PostgreSQL rejected a duplicate key and an invalid leap date. Both tables retained zero rows. The date test passed the date as text to reach PostgreSQL.
+
+After Maven verification and packaging with scripts/pdi/test_output.py, build Ferron Input under target/pentaho/plugins and run the following from the repository root on Windows with the original customers.csv.
+
+```powershell
+./scripts/pdi/postgres.ps1 -Phase26 -Csv docs/customers.csv -ExpectedDigest 'AAJl1ReRlW073kKTQdBgnSvqQxBkSqajLQCjkUsSQHE='
+```

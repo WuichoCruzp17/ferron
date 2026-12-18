@@ -44,11 +44,13 @@ public class PostgresBench {
 
     static void run(String[] args) throws Exception {
         String mode = args[0];
-        if (!mode.matches("buffered|duplicate|invaliddate|copy|(?:batch|rewrite)_(?:1000|10000)")) throw new IllegalArgumentException(mode);
+        if (!mode.matches("buffered|duplicate|invaliddate|copy|(?:batch|rewrite|bulk|ferron)_(?:1000|10000)")) throw new IllegalArgumentException(mode);
         boolean rollbackTest = mode.equals("duplicate") || mode.equals("invaliddate");
-        boolean buffered = mode.equals("buffered") || rollbackTest;
+        boolean phase26 = Boolean.getBoolean("bench.phase26");
+        boolean plugin = phase26 && !mode.startsWith("rewrite");
+        boolean buffered = mode.equals("buffered") || (rollbackTest && !phase26);
         boolean copy = mode.equals("copy") || buffered;
-        boolean rewrite = mode.startsWith("rewrite");
+        boolean rewrite = mode.startsWith("rewrite") || mode.startsWith("ferron");
         String port = System.getenv("FERRON_PG_PORT");
         String url = "jdbc:postgresql://127.0.0.1:" + port + "/postgres";
         if (!port.matches("[0-9]{5}") || !"127.0.0.1".equals(System.getenv("FERRON_PG_HOST"))
@@ -83,13 +85,21 @@ public class PostgresBench {
                     || !xml.contains("<prefetch>Y</prefetch>"))
                 throw new AssertionError("Expected FTB1, prefetch and chunks of 650");
         }
+        if (plugin) {
+            String strategy = rollbackTest ? "BULK" : rewrite ? "BATCH" : "AUTO";
+            xml = xml.replace("<type>TableOutput</type>",
+                    "<type>FerronOutput</type><ferron_write_mode>" + strategy + "</ferron_write_mode>");
+            // Let PostgreSQL reject the malformed date, bypassing input date parsing.
+            if (mode.equals("invaliddate")) xml = xml.replace("\"dataType\": \"date\"", "\"dataType\": \"string\"")
+                    .replace("\"format\": \"yyyy-MM-dd\",", "");
+        }
         if (!copy) xml = xml.replace("<attribute>true</attribute>", "<attribute>" + rewrite + "</attribute>")
-                .replace("<commit>10000</commit>", "<commit>" + mode.split("_")[1] + "</commit>");
+                .replace("<commit>10000</commit>", "<commit>" + (rollbackTest ? "10000" : mode.split("_")[1]) + "</commit>");
         Path file = Files.write(Paths.get(args[2], mode + "_" + run + ".ktr"), xml.getBytes(UTF_8));
         TransMeta meta = new TransMeta(file.toString());
         if (meta.nrDatabases() != 1 || meta.nrSteps() != 2 ||
                 !"FerronInput".equals(meta.getStep(0).getStepID()) ||
-                !(buffered ? "UserDefinedJavaClass" : copy ? "PGBulkLoader" : "TableOutput").equals(meta.getStep(1).getStepID()))
+                !(plugin ? "FerronOutput" : buffered ? "UserDefinedJavaClass" : copy ? "PGBulkLoader" : "TableOutput").equals(meta.getStep(1).getStepID()))
             throw new AssertionError("Unexpected steps");
         String actual = meta.environmentSubstitute(meta.getDatabase(0).getURL());
         if (!(actual.equals(url) || actual.startsWith(url + "?")) ||
@@ -106,6 +116,8 @@ public class PostgresBench {
             trans.waitUntilFinished();
             long elapsed = (System.nanoTime() - start) / 1000000;
             if (rollbackTest) {
+                if (phase26 && trans.findRunThread("Write customers").getLinesRead() != 4001)
+                    throw new AssertionError("Bad record did not reach COPY");
                 if (trans.getErrors() == 0 || trans.findRunThread("Write customers").getLinesRead() < 2000)
                     throw new AssertionError("Expected failure after sending data");
                 try (ResultSet check = stmt.executeQuery("SELECT count(*) FROM public." + table)) {
