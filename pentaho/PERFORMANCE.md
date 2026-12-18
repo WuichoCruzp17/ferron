@@ -1312,3 +1312,52 @@ Run [input_sweep.py](../scripts/pdi/input_sweep.py) from the repository root
 using Python 3 on Windows with JAVA_HOME pointing to the JDK and PDI_HOME
 pointing to the Pentaho installation containing Ferron. The script prints
 the output directory. See [raw timings and execution order](../docs/benchmark/input-sweep.csv).
+
+## Phase 20 - Pentaho 8.3 after the Rust optimizations
+
+Java 8 ran the installed Windows plugin through the PDI engine with a
+2 GiB heap limit. Each transformation read 2,000,000 rows from the same
+local customers.csv. Ferron used FTB1, prefetch and batches of 650.
+The reference was PDI's native CSV file input. Each scenario used three
+timed pairs, alternating the first reader. Elapsed time covers the
+transformation, excluding JVM startup and post-run checks.
+
+| Scenario | Ferron median (ms) | Native median (ms) | Ferron time vs native | Ferron rows/s | Native rows/s | Ferron wins |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| [input](../docs/benchmark/phase20-input.csv) | 6,785 | 7,755 | -12.51% | 294,768 | 257,898 | 3/3 |
+| [postgres](../docs/benchmark/phase20-postgres.csv) | 53,758 | 56,840 | -5.42% | 37,204 | 35,186 | 2/3 |
+
+Rates use 2,000,000 divided by median elapsed seconds. Negative time
+changes mean Ferron took less time. These are local observations with
+three pairs per scenario. Database timings include JDBC and PostgreSQL.
+
+The [input sweep](../scripts/pdi/input_sweep.py) used the native and
+650-row cases only, with a separate JVM per run. A verification pass
+before timing produced matching SHA-256 digests over all twelve typed
+fields in row order.
+
+The [PostgreSQL runner](../scripts/pdi/Phase20Bench.java) ran both
+transformations in one JVM. Round zero warmed up both readers and is
+excluded from medians. Table output used JDBC batches and a commit
+size of 1,000. The runner created a uniquely named table from
+public.ferron_bench_customers including indexes. It cleared only the
+generated table between loads and dropped it after the series.
+Every load produced 2,000,000 rows and the same order-independent
+sum of PostgreSQL row hashes. This aggregate is a consistency check,
+and cannot prove exact equality. PDI reported a missing relative
+log4j.xml at startup. Transformation logs and counters remained available.
+
+### Reproduction
+
+Use a local PostgreSQL connection configured through the five
+FERRON_PG variables in kettle.properties. The account needs permission
+to create and drop its own table in public. Run from the project root
+with Java 8, Pentaho 8.3, the installed plugin and docs/customers.csv.
+
+```powershell
+py -3 scripts/pdi/input_sweep.py --phase20
+$dir = (New-Item -ItemType Directory -Path "target/p20-$([guid]::NewGuid())").FullName
+$cp = "$dir;C:\data-integration\lib\*;C:\data-integration\libswt\win64\*"
+& "$env:JAVA_HOME\bin\javac.exe" -encoding UTF-8 -cp $cp -d $dir scripts/pdi/Phase20Bench.java
+& "$env:JAVA_HOME\bin\java.exe" -Xmx2048m "-DKETTLE_PLUGIN_BASE_FOLDERS=C:\data-integration\plugins" -cp $cp Phase20Bench $dir
+```

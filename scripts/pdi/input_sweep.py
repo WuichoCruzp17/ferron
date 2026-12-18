@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import sys
 import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
@@ -23,6 +24,8 @@ subprocess.run([jdk / "javac.exe", "-encoding", "UTF-8", "-cp", cp, "-d", work,
                 "scripts/pdi/TransportBench.java"], check=True)
 orders = [[0, 650, 700, 900, 1000], [650, 700, 900, 1000, 0],
           [1000, 900, 0, 700, 650], [0, 650, 1000, 900, 700]]
+if "--phase20" in sys.argv:
+    orders = [[0, 650], [650, 0], [0, 650], [650, 0]]
 digest = None
 with (work / "results.csv").open("w", newline="") as file:
     writer = csv.writer(file)
