@@ -1,0 +1,118 @@
+package ferron.pentaho.output;
+
+import ferron.database.core.*;
+import ferron.database.jdbc.JdbcBatchWriter;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.util.List;
+import java.util.function.BooleanSupplier;
+import org.pentaho.di.core.database.Database;
+import org.pentaho.di.core.database.DatabaseMeta;
+import org.pentaho.di.core.database.map.DatabaseConnectionMap;
+import org.pentaho.di.core.exception.KettleException;
+import org.pentaho.di.core.variables.VariableSpace;
+import org.pentaho.di.trans.Trans;
+
+/** One session per step copy. The step must propagate failures to PDI. */
+public final class PdiWriteSession implements AutoCloseable, WriteStrategy {
+    private final Database database;
+    private final JdbcBatchWriter writer;
+    private final WritePlan.Transaction transaction;
+    private boolean closed;
+    private boolean failed;
+
+    private PdiWriteSession(Database database, JdbcBatchWriter writer, boolean shared) {
+        this.database = database;
+        this.writer = writer;
+        transaction = shared ? WritePlan.Transaction.CALLER_MANAGED
+                             : WritePlan.Transaction.WRITER_MANAGED;
+    }
+
+    public static PdiWriteSession open(Trans trans, VariableSpace variables, String partition,
+                                       String reference, int batchSize, int... types)
+            throws KettleException {
+        if (batchSize < 1 || types == null || types.length == 0)
+            throw new IllegalArgumentException("Expected a positive batch size and SQL types");
+        boolean shared = trans.getTransMeta().isUsingUniqueConnections();
+        String group = shared ? trans.getTransactionId() : null;
+        if (shared && (group == null || group.trim().isEmpty()))
+            throw new KettleException("PDI transaction ID required for shared connections");
+
+        DatabaseMeta meta = ConnectionResolver.resolve(trans, variables, reference);
+        Database db = new Database(trans, meta);
+        db.shareVariablesWith(variables);
+        try {
+            if (shared) {
+                synchronized (trans) {
+                    try {
+                        db.connect(group, partition);
+                    } catch (KettleException | RuntimeException | LinkageError error) {
+                        // PDI registers a new group before loading the driver.
+                        // Only remove our own empty registration on failure.
+                        DatabaseConnectionMap map = DatabaseConnectionMap.getInstance();
+                        if (db.getConnection() == null && map.getDatabase(group, partition, db) == db)
+                            map.removeConnection(group, partition, db);
+                        throw error;
+                    }
+                }
+            } else {
+                db.connect(partition);
+            }
+            Connection connection = db.getConnection();
+            if (connection == null || connection.getAutoCommit() == shared)
+                throw new SQLException("Unexpected transaction mode");
+            return new PdiWriteSession(db, new JdbcBatchWriter(connection, batchSize, types), shared);
+        } catch (Exception | LinkageError error) {
+            // Kettle exceptions can contain connection strings or credentials.
+            KettleException failure = new KettleException(driverMissing(error)
+                    ? "JDBC driver unavailable" + driverHint(meta) + ". Install the matching driver in Pentaho and restart PDI."
+                    : "Cannot open the PDI database connection. Check variables, driver and transaction settings.");
+            if (!shared && db.getConnection() != null) {
+                try { db.closeConnectionOnly(); }
+                catch (KettleException cleanup) {
+                    failure.addSuppressed(new KettleException("Connection cleanup failed"));
+                }
+            }
+            throw failure;
+        }
+    }
+
+    private static String driverHint(DatabaseMeta meta) {
+        String driver = meta.getDriverClass();
+        return driver != null && driver.matches("[a-zA-Z0-9_.$]+") ? " (" + driver + ")" : "";
+    }
+
+    private static boolean driverMissing(Throwable error) {
+        for (Throwable e = error; e != null; e = e.getCause()) {
+            if (e instanceof ClassNotFoundException || e instanceof LinkageError) return true;
+        }
+        return false;
+    }
+
+    public WritePlan.Transaction transaction() { return transaction; }
+
+    @Override public boolean supports(WritePlan plan) {
+        return !closed && !failed && plan.transaction == transaction && writer.supports(plan);
+    }
+
+    @Override public WriteResult write(WritePlan plan, List<Object[]> rows, BooleanSupplier cancelled)
+            throws WriteFailure {
+        if (!supports(plan))
+            throw new WriteFailure(WriteFailure.Reason.UNSUPPORTED,
+                    new WriteResult(0, 0, 0, 0, rows.size()), null);
+        try {
+            return writer.write(plan, rows, cancelled);
+        } catch (WriteFailure | RuntimeException e) {
+            failed = true;
+            throw e;
+        }
+    }
+
+    @Override public void close() throws KettleException {
+        if (closed) return;
+        closed = true;
+        // PDI owns grouped connections until the transformation finishes.
+        // disconnect() can implicitly commit a non-grouped connection.
+        if (transaction == WritePlan.Transaction.WRITER_MANAGED) database.closeConnectionOnly();
+    }
+}
