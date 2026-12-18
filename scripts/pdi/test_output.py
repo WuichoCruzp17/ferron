@@ -1,5 +1,7 @@
 """Run after mvn -f java/database/pom.xml verify with PDI_HOME and JAVA_HOME set."""
 import os
+import sys
+import shutil
 from pathlib import Path
 import subprocess
 import tempfile
@@ -26,7 +28,9 @@ with tempfile.TemporaryDirectory(dir=out) as tmp:
     tests = work / "test"
     plugins = work / "plugins"
     plugins.mkdir()
-    cp = os.pathsep.join(map(str, [*jars, pdi / "lib/*"]))
+    platform = {"win32": "win64", "darwin": "osx64"}.get(sys.platform, "linux/x86_64")
+    swt = Path(os.environ.get("SWT_JAR", pdi / "libswt" / platform / "swt.jar"))
+    cp = os.pathsep.join(map(str, [swt, *jars, pdi / "lib/*"]))
     for folder in (classes, tests):
         folder.mkdir()
         sources = sorted((src / folder.name / "java").rglob("*.java"))
@@ -36,6 +40,20 @@ with tempfile.TemporaryDirectory(dir=out) as tmp:
     subprocess.run([jdk / "java", f"-DKETTLE_HOME={work}", f"-DKETTLE_PLUGIN_BASE_FOLDERS={plugins}",
                     "-cp", cp, "ferron.pentaho.output.PdiWriteSessionTest", work], cwd=work,
                    check=True, timeout=90)
-    with zipfile.ZipFile(out / "ferron-pdi-bridge.jar", "w", zipfile.ZIP_DEFLATED) as jar:
+    package = plugins / "ferron-output"
+    (package / "lib").mkdir(parents=True)
+    for dependency in jars:
+        shutil.copy2(dependency, package / "lib")
+    with zipfile.ZipFile(package / "ferron-output.jar", "w", zipfile.ZIP_DEFLATED) as jar:
         for file in classes.rglob("*.class"):
             jar.write(file, file.relative_to(classes))
+        jar.write(src / "main/resources/output.svg", "output.svg")
+    if "--integration" in sys.argv:
+        shutil.copytree(pdi / "plugins/ferron-input", plugins / "ferron-input")
+        shutil.copy2(root / "pentaho/example/FerronDemo.ktr", work)
+        (work / "customers.csv").write_text('id,name,balance,active\n1,A,1,true\n2,"Lin, Ana",2,true\n3,C,3,true\n', encoding="utf8")
+        runtime = os.pathsep.join(map(str, [tests, swt, pdi / "lib/*"]))
+        subprocess.run([jdk / "java", "-Dtest.ui=" + str("--ui" in sys.argv), f"-DKETTLE_HOME={work}", f"-DKETTLE_PLUGIN_BASE_FOLDERS={plugins}",
+                        "-cp", runtime, "ferron.pentaho.output.OutputIntegrationTest", work],
+                       cwd=work, check=True, timeout=90)
+    shutil.make_archive(str(out / "ferron-output"), "zip", plugins, "ferron-output")

@@ -1,0 +1,206 @@
+package ferron.pentaho.output;
+
+import java.sql.ResultSet;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import org.eclipse.swt.SWT;
+import org.eclipse.swt.custom.CCombo;
+import org.eclipse.swt.custom.TableEditor;
+import org.eclipse.swt.layout.*;
+import org.eclipse.swt.widgets.*;
+import org.pentaho.di.core.database.*;
+import org.pentaho.di.trans.TransMeta;
+import org.pentaho.di.trans.step.*;
+import org.pentaho.di.ui.trans.step.BaseStepDialog;
+
+public final class FerronOutputDialog extends BaseStepDialog implements StepDialogInterface {
+    private final FerronOutputMeta model;
+    private final TransMeta transformation;
+    private final String original;
+    private String result;
+    private CCombo connection;
+    private Combo schema, table;
+    private Text name, batch;
+    private Table mapping;
+    private final List<TableEditor> editors = new ArrayList<>();
+
+    public FerronOutputDialog(Shell parent, Object input, TransMeta trans, String title) {
+        super(parent, (BaseStepMeta) input, trans, title);
+        model = (FerronOutputMeta) input;
+        transformation = trans;
+        original = title;
+    }
+
+    private void message(String text) {
+        MessageBox box = new MessageBox(shell, SWT.OK);
+        box.setText("Ferron Database Output");
+        box.setMessage(text);
+        box.open();
+    }
+
+    private Button button(Composite parent, String label, Runnable action) {
+        Button b = new Button(parent, SWT.PUSH);
+        b.setText(label);
+        b.addListener(SWT.Selection, e -> action.run());
+        return b;
+    }
+
+    private void field(String label, Control control, String value) {
+        Label l = new Label(shell, SWT.NONE);
+        l.setText(label);
+        l.moveAbove(control);
+        control.setLayoutData(new GridData(SWT.FILL, SWT.CENTER, true, false));
+        if (control instanceof Text) ((Text)control).setText(value == null ? "" : value);
+        else ((Combo)control).setText(value == null ? "" : value);
+    }
+
+    private void addMapping(String target, String source, String[] names) {
+        TableItem item = new TableItem(mapping, SWT.NONE);
+        item.setText(0, target);
+        CCombo combo = new CCombo(mapping, SWT.BORDER);
+        combo.setItems(names);
+        combo.setText(source);
+        TableEditor editor = new TableEditor(mapping);
+        editor.grabHorizontal = true;
+        editor.setEditor(combo, item, 1);
+        editors.add(editor);
+    }
+
+    private String[] inputs() {
+        try { return transformation.getPrevStepFields(original).getFieldNames(); }
+        catch (Exception e) { return new String[0]; }
+    }
+
+    private void inspect(String mode) {
+        DatabaseMeta meta = transformation.findDatabase(connection.getText());
+        if (meta == null) { message("Select a connection."); return; }
+        Database db = new Database(transformation, (DatabaseMeta)meta.clone());
+        db.shareVariablesWith(transformation);
+        try {
+            db.connect();
+            java.sql.Connection c = db.getConnection();
+            String namespace = transformation.environmentSubstitute(schema.getText());
+            if (mode.equals("test")) {
+                message("Connection successful.");
+            } else if (mode.equals("fields")) {
+                Set<String> fields = Destination.columns(c, namespace,
+                        transformation.environmentSubstitute(table.getText())).keySet();
+                String[] names = inputs();
+                if (names.length == 0) { message("Connect an input step with fields first."); return; }
+                for (TableEditor editor : editors) {
+                    editor.getEditor().dispose();
+                    editor.dispose();
+                }
+                editors.clear();
+                mapping.removeAll();
+                for (String target : fields) {
+                    String match = "";
+                    for (String n : names) if (n.equalsIgnoreCase(target)) { match = n; break; }
+                    addMapping(target, match, names);
+                }
+            } else {
+                boolean schemas = mode.equals("schemas");
+                Combo box = schemas ? schema : table;
+                String previous = box.getText();
+                try (ResultSet rs = schemas ? c.getMetaData().getSchemas()
+                        : c.getMetaData().getTables(c.getCatalog(), namespace.isEmpty() ? null : namespace,
+                                "%", new String[]{"TABLE"})) {
+                    box.removeAll();
+                    while (rs.next()) {
+                        if (!schemas && !namespace.isEmpty() && !namespace.equals(rs.getString("TABLE_SCHEM"))) continue;
+                        box.add(rs.getString(schemas ? "TABLE_SCHEM" : "TABLE_NAME"));
+                    }
+                }
+                box.setText(previous);
+                box.setListVisible(true);
+            }
+        } catch (Exception e) {
+            message("Check connection, schema, table name, driver and read permissions.");
+        } finally {
+            db.disconnect();
+        }
+    }
+
+    private void save() {
+        DatabaseMeta db = transformation.findDatabase(connection.getText());
+        if (db == null || name.getText().trim().isEmpty() || table.getText().trim().isEmpty()) {
+            message("Step name, connection and table are required."); return;
+        }
+        try {
+            if (Integer.parseInt(transformation.environmentSubstitute(batch.getText())) <= 0)
+                throw new NumberFormatException();
+        } catch (NumberFormatException e) { message("Enter a positive batch size."); return; }
+        List<String> src = new ArrayList<>(), dst = new ArrayList<>();
+        Set<String> available = new HashSet<>(java.util.Arrays.asList(inputs()));
+        for (int i = 0; i < editors.size(); i++) {
+            String value = ((CCombo)editors.get(i).getEditor()).getText();
+            if (value.isEmpty()) continue;
+            if (!available.isEmpty() && !available.contains(value)) {
+                message("Unknown input field " + value); return;
+            }
+            src.add(value);
+            dst.add(mapping.getItem(i).getText(0));
+        }
+        if (src.isEmpty()) { message("Map at least one field."); return; }
+        model.setDatabaseMeta(db);
+        model.setSchemaName(schema.getText());
+        model.setTableName(table.getText());
+        model.setCommitSize(batch.getText());
+        model.setSpecifyFields(true);
+        model.setFieldStream(src.toArray(new String[0]));
+        model.setFieldDatabase(dst.toArray(new String[0]));
+        model.setChanged();
+        result = name.getText().trim();
+        shell.dispose();
+    }
+
+    @Override public String open() {
+        shell = new Shell(getParent(), SWT.DIALOG_TRIM | SWT.RESIZE | SWT.APPLICATION_MODAL);
+        shell.setText("Ferron Database Output");
+        shell.setLayout(new GridLayout(3, false));
+        field("Step name", name = new Text(shell, SWT.BORDER), original);
+        new Label(shell, SWT.NONE);
+        Composite line = new Composite(shell, SWT.NONE);
+        line.setLayout(new FormLayout());
+        line.setLayoutData(new GridData(SWT.FILL, SWT.CENTER, true, false, 2, 1));
+        connection = addConnectionLine(line, null, 22, 5);
+        if (model.getDatabaseMeta() != null) connection.setText(model.getDatabaseMeta().getName());
+        button(shell, "Test", () -> inspect("test"));
+        field("Schema", schema = new Combo(shell, SWT.DROP_DOWN), model.getSchemaName());
+        button(shell, "Schemas", () -> inspect("schemas"));
+        field("Table", table = new Combo(shell, SWT.DROP_DOWN), model.getTableName());
+        button(shell, "Tables", () -> inspect("tables"));
+        field("Batch size", batch = new Text(shell, SWT.BORDER), model.getCommitSize());
+        button(shell, "Get fields", () -> inspect("fields"));
+        Label hint = new Label(shell, SWT.NONE);
+        hint.setText("Get fields resets mappings. Leave input blank to omit a column.");
+        hint.setLayoutData(new GridData(SWT.FILL, SWT.CENTER, true, false, 3, 1));
+        mapping = new Table(shell, SWT.BORDER | SWT.FULL_SELECTION | SWT.V_SCROLL);
+        mapping.setHeaderVisible(true);
+        mapping.setLinesVisible(true);
+        mapping.setLayoutData(new GridData(SWT.FILL, SWT.FILL, true, true, 3, 1));
+        for (String label : new String[]{"Database column", "Input field"}) {
+            TableColumn col = new TableColumn(mapping, SWT.NONE);
+            col.setText(label);
+            col.setWidth(285);
+        }
+        String[] names = inputs();
+        if (model.getFieldDatabase() != null)
+            for (int i = 0; i < model.getFieldDatabase().length; i++)
+                addMapping(model.getFieldDatabase()[i], model.getFieldStream()[i], names);
+        Composite actions = new Composite(shell, SWT.NONE);
+        actions.setLayoutData(new GridData(SWT.CENTER, SWT.CENTER, true, false, 3, 1));
+        actions.setLayout(new RowLayout());
+        button(actions, "OK", this::save);
+        button(actions, "Cancel", shell::dispose);
+        shell.addListener(SWT.Dispose, e -> editors.forEach(TableEditor::dispose));
+        shell.setSize(720, 540);
+        shell.setMinimumSize(550, 410);
+        Display display = shell.getDisplay();
+        shell.open();
+        while (!shell.isDisposed()) if (!display.readAndDispatch()) display.sleep();
+        return result;
+    }
+}

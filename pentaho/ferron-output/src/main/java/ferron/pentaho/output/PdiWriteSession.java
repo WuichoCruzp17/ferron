@@ -31,6 +31,18 @@ public final class PdiWriteSession implements AutoCloseable, WriteStrategy {
     public static PdiWriteSession open(Trans trans, VariableSpace variables, String partition,
                                        String reference, int batchSize, int... types)
             throws KettleException {
+        return openSession(trans, variables, partition, reference, batchSize, types, null, null, null);
+    }
+
+    static PdiWriteSession openMapped(Trans trans, VariableSpace variables, String partition,
+            String reference, int batchSize, String schema, String table, String[] targets) throws KettleException {
+        return openSession(trans, variables, partition, reference, batchSize, new int[targets.length],
+                schema, table, targets);
+    }
+
+    private static PdiWriteSession openSession(Trans trans, VariableSpace variables, String partition,
+            String reference, int batchSize, int[] types, String schema, String table, String[] targets)
+            throws KettleException {
         if (batchSize < 1 || types == null || types.length == 0)
             throw new IllegalArgumentException("Expected a positive batch size and SQL types");
         boolean shared = trans.getTransMeta().isUsingUniqueConnections();
@@ -61,12 +73,13 @@ public final class PdiWriteSession implements AutoCloseable, WriteStrategy {
             Connection connection = db.getConnection();
             if (connection == null || connection.getAutoCommit() == shared)
                 throw new SQLException("Unexpected transaction mode");
+            if (targets != null) types = Destination.types(connection, schema, table, targets);
             return new PdiWriteSession(db, new JdbcBatchWriter(connection, batchSize, types), shared);
         } catch (Exception | LinkageError error) {
             // Kettle exceptions can contain connection strings or credentials.
             KettleException failure = new KettleException(driverMissing(error)
                     ? "JDBC driver unavailable" + driverHint(meta) + ". Install the matching driver in Pentaho and restart PDI."
-                    : "Cannot open the PDI database connection. Check variables, driver and transaction settings.");
+                    : "Cannot open the PDI database connection. Check variables, driver, transaction settings, target columns and SELECT permission.");
             if (!shared && db.getConnection() != null) {
                 try { db.closeConnectionOnly(); }
                 catch (KettleException cleanup) {

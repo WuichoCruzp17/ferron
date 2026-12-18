@@ -1,0 +1,128 @@
+package ferron.pentaho.output;
+
+import java.nio.file.*;
+import java.sql.*;
+import static java.nio.charset.StandardCharsets.UTF_8;
+import org.pentaho.di.core.KettleEnvironment;
+import org.pentaho.di.core.database.*;
+import org.pentaho.di.trans.*;
+import org.pentaho.di.trans.steps.tableoutput.TableOutputMeta;
+
+import org.eclipse.swt.SWT;
+import org.eclipse.swt.widgets.*;
+import org.pentaho.di.core.plugins.*;
+import org.pentaho.di.trans.step.StepDialogInterface;
+
+public class OutputIntegrationTest {
+    private static final String URL = "jdbc:h2:mem:output";
+
+    private static void run(Path dir, boolean ferron, Statement sql) throws Exception {
+        String xml = new String(Files.readAllBytes(dir.resolve("FerronDemo.ktr")), UTF_8)
+                .replace("<type>Dummy</type>", "<type>FerronOutput</type>");
+        if (!ferron) {
+            String fields = "";
+            for (String name : new String[]{"id","name","balance","active"})
+                fields += "<field><name>" + name + "</name><type>String</type></field>";
+            xml = xml.substring(0, xml.indexOf("<type>FerronInput")) +
+                    "<type>CsvInput</type><copies>1</copies><filename>" +
+                    "${Internal.Transformation.Filename.Directory}/customers.csv</filename>" +
+                    "<buffer_size>50000</buffer_size><header>Y</header><separator>,</separator><enclosure>&quot;</enclosure>" +
+                    "<encoding>UTF-8</encoding><lazy_conversion>Y</lazy_conversion>" +
+                    "<fields>" + fields + "</fields>" + xml.substring(xml.indexOf("<GUI>"));
+        }
+        Path file = dir.resolve("roundtrip.ktr");
+        Files.write(file, xml.getBytes(UTF_8));
+        TransMeta meta = new TransMeta(file.toString());
+        DatabaseMeta db = new DatabaseMeta("Local", "GENERIC", "Native", "", "", "", "sa", "");
+        db.getAttributes().setProperty(GenericDatabaseMeta.ATRRIBUTE_CUSTOM_URL, URL);
+        db.getAttributes().setProperty(GenericDatabaseMeta.ATRRIBUTE_CUSTOM_DRIVER_CLASS, "org.h2.Driver");
+        meta.addDatabase(db);
+        TableOutputMeta step = (TableOutputMeta)meta.findStep("Valid rows").getStepMetaInterface();
+        step.setDefault();
+        step.setDatabaseMeta(db);
+        step.setSchemaName("PUBLIC");
+        step.setTableName("ITEMS");
+        step.setCommitSize(2);
+        step.setFieldStream(new String[]{"name","id"});
+        step.setFieldDatabase(new String[]{"LABEL","ID"});
+        Files.write(file, meta.getXML().getBytes(UTF_8));
+        TransMeta saved = new TransMeta(file.toString());
+        TableOutputMeta loaded = (TableOutputMeta)saved.findStep("Valid rows").getStepMetaInterface();
+        if (!loaded.getClass().getSimpleName().equals("FerronOutputMeta")
+                || !"2".equals(loaded.getCommitSize()) || !"LABEL".equals(loaded.getFieldDatabase()[0]))
+            throw new AssertionError("KTR mapping lost");
+        if (ferron && Boolean.getBoolean("test.ui")) dialog(saved, loaded);
+        sql.execute("DELETE FROM ITEMS");
+        Trans t = new Trans(saved);
+        t.execute(null);
+        t.waitUntilFinished();
+        if (t.getErrors() != 0) throw new AssertionError("Transformation failed");
+        try (ResultSet rs = sql.executeQuery("SELECT ID,LABEL FROM ITEMS ORDER BY ID")) {
+            for (int i = 1; i <= 3; i++)
+                if (!rs.next() || rs.getInt(1) != i || (i == 2 && !"Lin, Ana".equals(rs.getString(2))))
+                    throw new AssertionError("Incorrect data");
+            if (rs.next()) throw new AssertionError("Extra row");
+        }
+        System.out.println((ferron ? "Ferron" : "Native") + " CSV roundtrip passed");
+    }
+
+    private static org.eclipse.swt.widgets.Button button(org.eclipse.swt.widgets.Composite parent, String label) {
+        for (org.eclipse.swt.widgets.Control child : parent.getChildren()) {
+            if (child instanceof org.eclipse.swt.widgets.Button &&
+                    label.equals(((org.eclipse.swt.widgets.Button)child).getText()))
+                return (org.eclipse.swt.widgets.Button)child;
+            if (child instanceof org.eclipse.swt.widgets.Composite) {
+                org.eclipse.swt.widgets.Button b = button((org.eclipse.swt.widgets.Composite)child, label);
+                if (b != null) return b;
+            }
+        }
+        return null;
+    }
+
+    private static void dialog(TransMeta trans, TableOutputMeta input) throws Exception {
+        org.eclipse.swt.widgets.Display display = new org.eclipse.swt.widgets.Display();
+        org.pentaho.di.ui.core.PropsUI.init(display, org.pentaho.di.core.Props.TYPE_PROPERTIES_SPOON);
+        org.eclipse.swt.widgets.Shell parent = new org.eclipse.swt.widgets.Shell(display);
+        display.addFilter(SWT.Show, event -> {
+            if (event.widget instanceof Shell) ((Shell)event.widget).setLocation(-20000, -20000);
+        });
+        PluginRegistry registry = PluginRegistry.getInstance();
+        PluginInterface plugin = registry.getPlugin(StepPluginType.class, input);
+        Class<?> type = (Class<?>)registry.getClass(plugin, input.getDialogClassName());
+        StepDialogInterface dialog = (StepDialogInterface)type
+                .getConstructor(Shell.class, Object.class, TransMeta.class, String.class)
+                .newInstance(parent, input, trans, "Valid rows");
+        display.timerExec(10000, parent::dispose);
+        display.asyncExec(() -> {
+            Shell shell = parent.getShells()[0];
+            button(shell, "Get fields").notifyListeners(SWT.Selection, null);
+            for (Control c : shell.getChildren()) if (c instanceof Table) {
+                Table grid = (Table)c;
+                if (grid.getItemCount() != 2 || !"ID".equals(grid.getItem(0).getText()))
+                    throw new AssertionError("Field lookup failed");
+                ((org.eclipse.swt.custom.CCombo)grid.getChildren()[1]).setText("name");
+            }
+            button(shell, "OK").notifyListeners(SWT.Selection, null);
+        });
+        if (!"Valid rows".equals(dialog.open()) || !"name".equals(input.getFieldStream()[1]))
+            throw new AssertionError("Dialog mapping failed");
+        parent.dispose();
+        display.dispose();
+        System.out.println("SWT dialog passed");
+    }
+
+    public static void main(String[] args) {
+        try {
+            KettleEnvironment.init();
+            try (Connection c = DriverManager.getConnection(URL, "sa", ""); Statement s = c.createStatement()) {
+                s.execute("CREATE TABLE ITEMS(ID INTEGER PRIMARY KEY, LABEL VARCHAR(100))");
+                run(Paths.get(args[0]), false, s);
+                run(Paths.get(args[0]), true, s);
+            }
+            System.exit(0);
+        } catch (Throwable e) {
+            e.printStackTrace();
+            System.exit(1);
+        }
+    }
+}
