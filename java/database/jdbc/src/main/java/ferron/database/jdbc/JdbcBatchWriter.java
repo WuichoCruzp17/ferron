@@ -1,0 +1,123 @@
+package ferron.database.jdbc;
+
+import ferron.database.core.*;
+import java.sql.*;
+import java.util.List;
+import java.util.Objects;
+import java.util.concurrent.CancellationException;
+import java.util.function.BooleanSupplier;
+import static ferron.database.core.WriteFailure.Reason.*;
+
+/**
+ * INSERT on an exclusively borrowed connection. One execute call is one
+ * transaction boundary for writer-managed plans, irrespective of batch size.
+ * The owner must discard connections with uncertain transaction state.
+ */
+public final class JdbcBatchWriter implements WriteStrategy {
+    private final Connection connection;
+    private final int batchSize;
+    private final JdbcBindings bindings;
+
+    public JdbcBatchWriter(Connection connection, int batchSize, int... sqlTypes) {
+        this.connection = Objects.requireNonNull(connection, "connection");
+        if (batchSize < 1 || sqlTypes.length == 0)
+            throw new IllegalArgumentException("Expected a positive batch size and target SQL types");
+        this.batchSize = batchSize;
+        this.bindings = new JdbcBindings(sqlTypes);
+    }
+
+    @Override public boolean supports(WritePlan plan) {
+        return plan.columns.size() == bindings.width();
+    }
+
+    private static void checkCancelled(BooleanSupplier cancelled) {
+        if (cancelled.getAsBoolean()) throw new CancellationException();
+    }
+
+    private static void flush(PreparedStatement statement, int size) throws SQLException {
+        int[] counts = statement.executeBatch();
+        if (counts == null || counts.length != size) throw new SQLException("Unexpected batch length");
+        for (int count : counts) {
+            if (count != 1 && count != Statement.SUCCESS_NO_INFO)
+                throw new SQLException("Unexpected INSERT update count");
+        }
+        statement.clearBatch();
+    }
+
+    @Override public WriteResult write(WritePlan plan, List<Object[]> rows,
+                                       BooleanSupplier cancelled) throws WriteFailure {
+        int total = rows.size();
+        boolean own = plan.transaction == WritePlan.Transaction.WRITER_MANAGED;
+        WriteResult unsent = new WriteResult(0, 0, 0, 0, total);
+        String sql;
+        try {
+            DatabaseMetaData meta = connection.getMetaData();
+            if (!supports(plan) || !meta.supportsBatchUpdates() || !meta.supportsTransactions()
+                    || connection.getAutoCommit() != own)
+                throw new WriteFailure(UNSUPPORTED, unsent, null);
+            sql = InsertSql.build(plan, meta.getIdentifierQuoteString());
+        } catch (SQLException e) {
+            throw new WriteFailure(WRITE, unsent, e);
+        } catch (IllegalArgumentException e) {
+            throw new WriteFailure(UNSUPPORTED, unsent, e);
+        }
+
+        int sent = 0;
+        int acknowledged = 0;
+        boolean started = false;
+        boolean committing = false;
+        try {
+            checkCancelled(cancelled);
+            if (own) {
+                connection.setAutoCommit(false);
+                started = true;
+            }
+            try (PreparedStatement statement = connection.prepareStatement(sql)) {
+                int queued = 0;
+                for (Object[] row : rows) {
+                    checkCancelled(cancelled);
+                    bindings.bind(statement, row);
+                    statement.addBatch();
+                    queued++;
+                    if (queued == batchSize || sent + queued == total) {
+                        checkCancelled(cancelled);
+                        sent += queued;
+                        flush(statement, queued);
+                        acknowledged = sent;
+                        queued = 0;
+                    }
+                }
+            }
+            checkCancelled(cancelled);
+            if (!own) return new WriteResult(0, total, 0, 0, 0);
+            committing = true;
+            connection.commit();
+        } catch (SQLException | RuntimeException failure) {
+            WriteFailure.Reason reason = committing ? COMMIT :
+                    failure instanceof CancellationException ? CANCELLED : WRITE;
+            int pending = own ? 0 : acknowledged;
+            int rolledBack = 0;
+            if (started) {
+                // Switching auto-commit on can commit outstanding work. Only
+                // restore it after a successful rollback, never on rollback failure.
+                try {
+                    connection.rollback();
+                    if (!committing) rolledBack = sent;
+                    connection.setAutoCommit(true);
+                } catch (SQLException | RuntimeException cleanup) {
+                    failure.addSuppressed(cleanup);
+                }
+            }
+            throw new WriteFailure(reason, new WriteResult(0, pending, rolledBack,
+                    sent - pending - rolledBack, total - sent), failure);
+        }
+
+        WriteResult committed = new WriteResult(total, 0, 0, 0, 0);
+        try {
+            connection.setAutoCommit(true);
+        } catch (SQLException | RuntimeException cleanup) {
+            throw new WriteFailure(WRITE, committed, cleanup);
+        }
+        return committed;
+    }
+}

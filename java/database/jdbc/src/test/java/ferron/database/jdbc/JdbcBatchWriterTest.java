@@ -1,0 +1,232 @@
+package ferron.database.jdbc;
+
+import ferron.database.core.*;
+import org.junit.jupiter.api.*;
+import java.lang.reflect.*;
+import java.math.BigDecimal;
+import java.sql.*;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.util.*;
+import java.util.concurrent.atomic.AtomicInteger;
+import static ferron.database.core.WritePlan.Transaction.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+class JdbcBatchWriterTest {
+    private Connection db;
+    private final List<Object[]> rows = Arrays.asList(
+            new Object[]{1, "A"}, new Object[]{2, "B"}, new Object[]{3, "C"});
+
+    @BeforeEach void setup() throws SQLException {
+        db = DriverManager.getConnection("jdbc:h2:mem:");
+        try (Statement s = db.createStatement()) {
+            s.execute("CREATE TABLE PEOPLE(ID INT PRIMARY KEY, NAME VARCHAR(80))");
+        }
+    }
+
+    @AfterEach void close() throws SQLException { db.close(); }
+
+    private WritePlan plan(WritePlan.Transaction mode) {
+        return new WritePlan(null, "PEOPLE", Arrays.asList(
+                new WritePlan.Column(0, "ID"), new WritePlan.Column(1, "NAME")), mode);
+    }
+
+    private WriteExecutor executor(Connection connection) {
+        return new WriteExecutor(new JdbcBatchWriter(connection, 2, Types.INTEGER, Types.VARCHAR));
+    }
+
+    private int count() throws SQLException {
+        try (Statement s = db.createStatement(); ResultSet r = s.executeQuery("SELECT COUNT(*) FROM PEOPLE")) {
+            r.next();
+            return r.getInt(1);
+        }
+    }
+
+    private interface Interceptor {
+        Object invoke(Object target, Method method, Object[] args) throws Throwable;
+    }
+
+    private static <T> T intercept(Class<T> type, T target, Interceptor handler) {
+        return type.cast(Proxy.newProxyInstance(JdbcBatchWriterTest.class.getClassLoader(),
+                new Class<?>[]{type}, (proxy, method, args) -> {
+                    try { return handler.invoke(target, method, args); }
+                    catch (InvocationTargetException error) { throw error.getCause(); }
+                }));
+    }
+
+    private Connection onBatch(Interceptor handler) {
+        return intercept(Connection.class, db, (target, method, args) -> {
+            Object value = method.invoke(target, args);
+            if (!method.getName().equals("prepareStatement")) return value;
+            return intercept(PreparedStatement.class, (PreparedStatement) value, (s, m, a) ->
+                    m.getName().equals("executeBatch") ? handler.invoke(s, m, a) : m.invoke(s, a));
+        });
+    }
+
+    @Test void fullAndPartialBatches() throws Exception {
+        List<Integer> sizes = new ArrayList<>();
+        Connection wrapped = onBatch((s, m, args) -> {
+            int[] result = (int[]) m.invoke(s, args);
+            sizes.add(result.length);
+            Arrays.fill(result, Statement.SUCCESS_NO_INFO);
+            return result;
+        });
+        WriteResult result = executor(wrapped).execute(plan(WRITER_MANAGED), rows, () -> false);
+        assertEquals(Arrays.asList(2, 1), sizes);
+        assertEquals(3, result.committed);
+        assertTrue(db.getAutoCommit());
+        assertEquals(3, count());
+    }
+
+    @Test void typedRoundTripAndLiteralText() throws Exception {
+        try (Statement s = db.createStatement()) {
+            s.execute("CREATE TABLE \"order details\" (D DATE, AMT DECIMAL(18,4), T TIMESTAMP, TXT VARCHAR, B VARBINARY)");
+        }
+        String literal = "O'Brien ?; --";
+        BigDecimal amount = new BigDecimal("123456789.0123");
+        LocalDate day = LocalDate.of(2024, 2, 29);
+        LocalDateTime time = day.atTime(11, 15, 23, 123000000);
+        byte[] bytes = {1, 2, 3};
+        WritePlan target = new WritePlan("PUBLIC", "order details", Arrays.asList(
+                new WritePlan.Column(2, "D"), new WritePlan.Column(1, "AMT"), new WritePlan.Column(3, "T"),
+                new WritePlan.Column(0, "TXT"), new WritePlan.Column(4, "B")), WRITER_MANAGED);
+        JdbcBatchWriter writer = new JdbcBatchWriter(db, 2, Types.DATE, Types.DECIMAL, Types.TIMESTAMP,
+                Types.VARCHAR, Types.VARBINARY);
+        new WriteExecutor(writer).execute(target, Arrays.asList(
+                new Object[]{literal, amount, day, time, bytes}, new Object[5]), () -> false);
+        try (Statement s = db.createStatement();
+             ResultSet r = s.executeQuery("SELECT * FROM \"order details\" ORDER BY D NULLS LAST")) {
+            assertTrue(r.next());
+            assertEquals(day, r.getDate(1).toLocalDate());
+            assertEquals(amount, r.getBigDecimal(2));
+            assertEquals(time, r.getTimestamp(3).toLocalDateTime());
+            assertEquals(literal, r.getString(4));
+            assertArrayEquals(bytes, r.getBytes(5));
+            assertTrue(r.next());
+            for (int i = 1; i <= 5; i++) assertNull(r.getObject(i));
+        }
+    }
+
+    @Test void duplicateInLastBatchRollsBackFirstBatch() throws Exception {
+        rows.get(2)[0] = 1;
+        WriteFailure failure = assertThrows(WriteFailure.class,
+                () -> executor(db).execute(plan(WRITER_MANAGED), rows, () -> false));
+        assertEquals(3, failure.result.rolledBack);
+        assertEquals(0, count());
+        assertTrue(db.getAutoCommit());
+    }
+
+    @Test void cancellationAfterFirstFlush() throws Exception {
+        AtomicInteger batches = new AtomicInteger();
+        Connection wrapped = onBatch((s, m, a) -> {
+            batches.incrementAndGet();
+            return m.invoke(s, a);
+        });
+        WriteFailure e = assertThrows(WriteFailure.class,
+                () -> executor(wrapped).execute(plan(WRITER_MANAGED), rows, () -> batches.get() > 0));
+        assertEquals(WriteFailure.Reason.CANCELLED, e.reason);
+        assertEquals(2, e.result.rolledBack);
+        assertEquals(1, e.result.unsent);
+        assertEquals(0, count());
+    }
+
+    @Test void externalOwnerDecidesRollback() throws Exception {
+        db.setAutoCommit(false);
+        WriteResult result = executor(db).execute(plan(CALLER_MANAGED), rows, () -> false);
+        assertEquals(3, result.pending);
+        assertEquals(3, count());
+        assertFalse(db.getAutoCommit());
+        db.rollback();
+        assertEquals(0, count());
+    }
+
+    @Test void externalErrorPreservesTransaction() throws Exception {
+        db.setAutoCommit(false);
+        rows.get(2)[0] = 1;
+        WriteFailure e = assertThrows(WriteFailure.class,
+                () -> executor(db).execute(plan(CALLER_MANAGED), rows, () -> false));
+        assertEquals(2, e.result.pending);
+        assertEquals(1, e.result.unknown);
+        assertEquals(2, count());
+        db.rollback();
+        assertEquals(0, count());
+    }
+
+    @Test void refusesWrongTransactionOwner() throws Exception {
+        assertThrows(WriteFailure.class, () -> executor(db).execute(plan(CALLER_MANAGED), rows, () -> false));
+        db.setAutoCommit(false);
+        assertThrows(WriteFailure.class, () -> executor(db).execute(plan(WRITER_MANAGED), rows, () -> false));
+        assertFalse(db.getAutoCommit());
+        assertEquals(0, count());
+    }
+
+    @Test void lostCommitResponseRemainsUnknown() throws Exception {
+        Connection wrapped = intercept(Connection.class, db, (target, m, a) -> {
+            Object result = m.invoke(target, a);
+            if (m.getName().equals("commit")) throw new SQLException("Lost response");
+            return result;
+        });
+        WriteFailure e = assertThrows(WriteFailure.class,
+                () -> executor(wrapped).execute(plan(WRITER_MANAGED), rows, () -> false));
+        assertEquals(WriteFailure.Reason.COMMIT, e.reason);
+        assertEquals(3, e.result.unknown);
+        assertEquals(3, count());
+    }
+
+    @Test void rollbackFailureNeverEnablesAutoCommit() throws Exception {
+        rows.get(2)[0] = 1;
+        Connection wrapped = intercept(Connection.class, db, (target, m, a) -> {
+            if (m.getName().equals("rollback")) throw new SQLException("Rollback unavailable");
+            return m.invoke(target, a);
+        });
+        WriteFailure e = assertThrows(WriteFailure.class,
+                () -> executor(wrapped).execute(plan(WRITER_MANAGED), rows, () -> false));
+        assertEquals(3, e.result.unknown);
+        assertFalse(db.getAutoCommit());
+        db.rollback();
+        assertEquals(0, count());
+    }
+
+    @Test void failedUpdateCountCannotCommit() throws Exception {
+        Connection wrapped = onBatch((s, m, a) -> {
+            m.invoke(s, a);
+            return new int[]{1, Statement.EXECUTE_FAILED};
+        });
+        assertThrows(WriteFailure.class, () -> executor(wrapped).execute(plan(WRITER_MANAGED), rows, () -> false));
+        assertEquals(0, count());
+    }
+
+    @Test void rejectsBadConfigurationAndUnsafeIdentifiers() {
+        assertThrows(IllegalArgumentException.class, () -> new JdbcBatchWriter(db, 0, Types.INTEGER));
+        assertFalse(new JdbcBatchWriter(db, 2, Types.INTEGER).supports(plan(WRITER_MANAGED)));
+        WritePlan bad = new WritePlan(null, "X\"; SELECT 1", plan(WRITER_MANAGED).columns, WRITER_MANAGED);
+        assertThrows(IllegalArgumentException.class, () -> InsertSql.build(bad, "\""));
+        assertThrows(IllegalArgumentException.class, () -> InsertSql.build(bad, " "));
+    }
+
+    @Test void cancellationBeforeCommitRevertsAllBatches() throws Exception {
+        AtomicInteger batches = new AtomicInteger();
+        Connection wrapped = onBatch((s, m, a) -> {
+            batches.incrementAndGet();
+            return m.invoke(s, a);
+        });
+        WriteFailure e = assertThrows(WriteFailure.class,
+                () -> executor(wrapped).execute(plan(WRITER_MANAGED), rows, () -> batches.get() == 2));
+        assertEquals(WriteFailure.Reason.CANCELLED, e.reason);
+        assertEquals(3, e.result.rolledBack);
+        assertEquals(0, count());
+    }
+
+    @Test void failedRestoreKeepsConfirmedCount() throws Exception {
+        Connection wrapped = intercept(Connection.class, db, (target, m, a) -> {
+            if (m.getName().equals("setAutoCommit") && Boolean.TRUE.equals(a[0]))
+                throw new SQLException("Cannot restore");
+            return m.invoke(target, a);
+        });
+        WriteFailure e = assertThrows(WriteFailure.class,
+                () -> executor(wrapped).execute(plan(WRITER_MANAGED), rows, () -> false));
+        assertEquals(3, e.result.committed);
+        assertEquals(0, e.result.unknown);
+        assertEquals(3, count());
+    }
+}
