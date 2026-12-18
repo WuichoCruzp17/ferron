@@ -41,6 +41,8 @@ public class FerronInputMeta extends BaseStepMeta implements StepMetaInterface {
                 "FERRON_PROFILE", System.getProperty("FERRON_PROFILE", "false")));
     }
 
+    static final int DEFAULT_CHUNK_SIZE = 800;
+
     public FerronInputMeta() {
         setDefault();
     }
@@ -50,7 +52,7 @@ public class FerronInputMeta extends BaseStepMeta implements StepMetaInterface {
         config = "{\n  \"schema\": {\n    \"entityName\": \"Customer\", \"primaryKeys\": [\"id\"],\n"
             + "    \"columns\": [{\"propertyName\":\"id\", \"dataType\":\"integer\", \"nullable\":false,\n"
             + "      \"isPrimaryKey\":true, \"isGenerated\":false, \"updatable\":false}]\n"
-            + "  },\n  \"rules\": [], \"defaultAction\": \"API\", \"chunkSize\": 1000\n}";
+            + "  },\n  \"rules\": [], \"defaultAction\": \"API\", \"chunkSize\": " + DEFAULT_CHUNK_SIZE + "\n}";
         binary = false;
         strict = false;
         prefetch = profile = null;
@@ -105,7 +107,7 @@ public class FerronInputMeta extends BaseStepMeta implements StepMetaInterface {
         JsonObject result = JsonParser.parseString(config).getAsJsonObject();
         if (result.has("version") && !"1".equals(result.get("version").toString()))
             throw new IllegalArgumentException("Expected Ferron configuration version 1");
-        if (!result.has("chunkSize")) result.addProperty("chunkSize", 1000);
+        if (!result.has("chunkSize")) result.addProperty("chunkSize", DEFAULT_CHUNK_SIZE);
         if (!result.has("defaultAction")) result.addProperty("defaultAction", "API");
         if (!result.get("chunkSize").toString().matches("[1-9][0-9]*"))
             throw new IllegalArgumentException("chunkSize must be a positive integer");

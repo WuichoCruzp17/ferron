@@ -123,7 +123,7 @@ repositorio. Modificar después el archivo JSON externo no cambia la transformac
 
 - Usa `schema.columns` para declarar las columnas y `primaryKeys` para identificar los registros.
   Los nombres de salida siguen el orden de `propertyName`. Se requiere al menos una clave primaria.
-- `chunkSize` admite un entero positivo y toma 1,000 por defecto. Un lote puede ser más pequeño
+- `chunkSize` admite un entero positivo y toma 800 por defecto. Un lote puede ser más pequeño
   por los límites de lectura, las acciones o los rechazos. Ferron agrupa las filas por acción.
   Usa `_ferron_source_line` para consultar la posición original.
 - `csvOptions` controla la lectura. Para archivos delimitados por punto y coma usa
@@ -386,7 +386,7 @@ la transformación. No hace falta modificar `Spoon.bat` ni `spoon.sh`.
 
 | Control | Uso |
 | --- | --- |
-| Tamaño del lote (filas) | Entero positivo. Prueba 500 para el CSV de clientes. El valor predeterminado es 1,000. |
+| Tamaño del lote (filas) | Entero positivo. El valor predeterminado es 800. |
 | Activar lectura anticipada (Prefetch) | Usa un hilo adicional para leer el siguiente bloque mientras se procesa el actual. Conserva el orden habitual de entrega por acción y confirma un lote a la vez. |
 | Activar estadísticas de rendimiento | Escribe una línea `Ferron profile` en el registro básico con filas, modo de lectura y tiempos en milisegundos. Actívalo al diagnosticar y desactívalo para medir velocidad sin instrumentación. |
 
@@ -401,7 +401,7 @@ El tamaño del lote se guarda en `chunkSize` del JSON. Al editar o importar
 JSON, el campo muestra ese valor. Al salir del campo o aceptar un tamaño
 nuevo, el diálogo actualiza el JSON y eleva `csvOptions.chunkSize` si el
 límite de lectura resulta menor. Si editas el JSON directamente, se respeta
-el menor de ambos límites. El valor predeterminado de cada uno es 1,000.
+el menor de ambos límites. El lote de Ferron usa 800 filas por defecto y el lector CSV conserva su límite predeterminado de 1,000. Los valores explícitos se respetan.
 Los límites de bytes, las acciones y los rechazos pueden reducir el lote real.
 
 Cambiar el tamaño afecta a `_ferron_chunk_id` y `_ferron_sequence`. El

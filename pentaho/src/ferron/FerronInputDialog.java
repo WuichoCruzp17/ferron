@@ -17,7 +17,7 @@ public class FerronInputDialog extends BaseStepDialog implements StepDialogInter
     private static final Gson PRETTY = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
 
     private static String batchSize(JsonObject options) {
-        return options.has("chunkSize") ? options.get("chunkSize").toString() : "1000";
+        return options.has("chunkSize") ? options.get("chunkSize").toString() : Integer.toString(FerronInputMeta.DEFAULT_CHUNK_SIZE);
     }
 
     // The JSON remains the only persisted source of the batch size.

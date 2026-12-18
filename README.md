@@ -216,6 +216,8 @@ See [how to read the results](docs/native.md#reading-the-results) and
 
 ## Pentaho Data Integration
 
+**Ferron Database Output** is planned as a separate plugin. See the [phase 22 roadmap and SOLID design](docs/database-output-roadmap.md) (Spanish).
+
 **Ferron CSV Input** is an input step for Spoon and Pan. It reads and validates a local CSV
 through the worker and emits typed PDI rows with batch ID, sequence, action, source line and
 rule ID. Downstream steps control routing, persistence and transactions.

@@ -17,6 +17,15 @@ public final class ColumnSampleTest {
         Path worker = Paths.get(args[0]);
         Path csv = Paths.get(args[1], "fields.csv");
         JsonObject defaults = JsonParser.parseString(new FerronInputMeta().config).getAsJsonObject();
+        check(defaults.get("chunkSize").getAsInt() == 800, "New step batch size");
+        FerronInputMeta meta = new FerronInputMeta();
+        JsonObject saved = defaults.deepCopy();
+        saved.remove("chunkSize");
+        meta.config = saved.toString();
+        check(meta.options().get("chunkSize").getAsInt() == 800, "Missing batch size");
+        saved.addProperty("chunkSize", 650);
+        meta.config = saved.toString();
+        check(meta.options().get("chunkSize").getAsInt() == 650, "Preserve explicit batch size");
         JsonObject config = defaults.deepCopy();
         config.add("csvOptions", JsonParser.parseString("{\"delimiter\":\";\"}"));
         String header = "id;name;Phone 1;amount;active;code;date;optional\n";
