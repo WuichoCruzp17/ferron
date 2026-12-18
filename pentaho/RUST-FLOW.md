@@ -310,9 +310,48 @@ tracking and 8,811 ms with the ordinary release worker, a
 Atomic counting also affects the measured drop duration. Use ordinary
 builds for speed comparisons.
 
-Test a compact representation of a single primary key first. Preserve
-composite keys and the public contract. Compare against a separate
-experiment that preallocates vector storage. Measure the same ordered
-payloads, key values, rejection reasons, peak bytes and elapsed time.
-The observed traffic is an upper bound on what could be avoided at each
-site, not a prediction of savings.
+## Phase 19.1 - Single primary key reuse
+
+Ordered worker rows reuse the converted key cell. Positional JSON serializes
+the identifier directly. The engine creates an owned map for retained
+report items, so full reports can still allocate one map per row.
+Composite keys and the public named engine keep their original storage.
+
+### Mixed orders, FTB1 with prefetch
+
+[Five alternating pairs](../docs/benchmark/phase19-1-paired.csv) used
+the same generated CSV, 2,000,000 orders, 650 rows per batch, metrics
+reports and ordinary release builds without profiling. Each run delivered
+1,840,000 rows and rejected 160,000. SHA-256 over the ordered FTB1 data
+frames matched in all ten runs. This excludes control frames and reports.
+Separate worker tests compare full report items and rejection details
+against the named implementation for UPDATE and UPSERT.
+
+| Metric | Phase 18 | Phase 19.1 | Reduction |
+| --- | ---: | ---: | ---: |
+| Median elapsed time including Python consumer and hashing | 14,162 ms | 13,326 ms | 5.90% |
+| Median peak tracked heap | 2,549,033 B | 2,167,365 B | 14.97% |
+| Key clone and insertion allocations during classification | 4,000,000 | 0 | 100% |
+
+Heap results use three diagnostic runs per case from [phase 18](../docs/benchmark/phase18.csv)
+and [phase 19.1](../docs/benchmark/phase19-1-memory.csv). In the first
+mixed run, cumulative requested bytes including growth fell from
+7,003,939,161 to 5,736,002,561. This counts repeated allocations over
+the whole run. Peak heap measures simultaneous live bytes. Diagnostic
+timings include concurrent build activity and are excluded from the
+speed comparison. These results cover the worker and local consumer
+only. Pentaho and PostgreSQL throughput require separate measurements.
+
+### Reproduction on Windows
+
+Save the previous ordinary release worker as target/phase19/before.exe
+before rebuilding. Run from the repository root.
+
+```powershell
+cargo build --release -p ferron-engine --bin ferron-worker
+py -3 scripts/pdi/orders_stress.py --compare target/phase19/before.exe
+cargo build --release -p ferron-engine --bin ferron-worker --features alloc-profile --target-dir target/phase19-diag
+py -3 scripts/pdi/orders_stress.py --memory target/phase19-diag/release/ferron-worker.exe
+```
+
+Measure vector preallocation separately to isolate its contribution.

@@ -3,11 +3,14 @@ import os
 import csv, hashlib, io, json, struct, subprocess, sys, tempfile, time
 from pathlib import Path
 
+compare = "--compare" in sys.argv
+if compare:
+    sys.argv.remove("--compare")
 memory = "--memory" in sys.argv
 if memory:
     sys.argv.remove("--memory")
 sweep = "--fields" in sys.argv
-if memory and sweep:
+if sum((memory, sweep, compare)) > 1:
     raise ValueError("Use one diagnostic mode at a time")
 if sweep:
     sys.argv.remove("--fields")
@@ -47,7 +50,7 @@ def generate(path, dirty):
         for start in range(0,rows,1000):
             f.write(b''.join(str(start+i+1).encode()+b','+part for i,part in enumerate(tail)))
 
-def run(path, active, expected, mode):
+def run(path, active, expected, mode, digest=None):
     config=dict(version=1, concurrency=1, defaultAction="API", reportMode="metrics",
                 errorPolicy="FAIL_FAST",chunkSize=650,csvOptions=dict(hasHeaders=True,chunkSize=50000),
                 schema=dict(entityName="Orders",primaryKeys=["id"],columns=columns),
@@ -81,6 +84,8 @@ def run(path, active, expected, mode):
                 meta=json.loads(b[5:end])
                 width,n=struct.unpack_from(">II",b,end)
                 if b[0]!=1 or width!=len(fields) or not 0<n<=650:raise ValueError("Bad frame")
+                if digest is not None:
+                    digest.update(b)
                 count+=n
                 chunks+=1
                 send(dict(chunkId=meta["chunkId"],started=True,succeeded=True,resultCount=n))
@@ -123,6 +128,26 @@ def run(path, active, expected, mode):
 root=Path(tempfile.mkdtemp(prefix="orders-",dir="target"))
 print(root,hashlib.sha256(worker.read_bytes()).hexdigest(),flush=True)
 with tempfile.TemporaryDirectory(dir=root) as tmp:
+    if compare:
+        path = Path(tmp)/"dirty.csv"
+        generate(path, True)
+        versions = [("before", worker), ("after", Path("target/release/ferron-worker.exe").resolve())]
+        reference = None
+        with (root/"paired.csv").open("w", newline="") as out:
+            writer = csv.writer(out)
+            writer.writerow(["round","version","elapsedMs","delivered","rejected","sha256"])
+            for rnd in range(5):
+                for label, worker in (versions[::-1] if rnd % 2 else versions):
+                    digest = hashlib.sha256()
+                    result = run(path, True, rows*8//100, "off", digest)
+                    current = digest.hexdigest()
+                    if reference is not None and current != reference:
+                        raise ValueError("FTB1 data frames differ")
+                    reference = current
+                    writer.writerow([rnd+1,label,result["elapsedMs"],result["delivered"],result["rejected"],current])
+                    out.flush()
+                    print(rnd+1,label,result["elapsedMs"],flush=True)
+        sys.exit(0)
     paths=[Path(tmp)/name for name in ("clean.csv","dirty.csv")]
     for i,path in enumerate(paths):generate(path,i)
     cases={"control":(paths[0],False,0),"rules":(paths[0],True,rows//50),

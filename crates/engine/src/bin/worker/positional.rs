@@ -7,7 +7,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 
 // JNI still uses the public named engine. Serialize references without cloning cells.
-pub(crate) trait RowValues {
+pub(crate) trait RowValues: ferron_engine::engine::RecordPayload {
     type Cells<'a>: Serialize
     where
         Self: 'a;
@@ -33,18 +33,34 @@ impl RowValues for BTreeMap<String, Value> {
     }
 }
 
+// Preserve the positional identifier object without allocating a per-row map.
+// An incomplete composite key must stay null even if one component is present.
+struct Identifier<'a, P>(&'a ClassifiedBatchItem<P>, &'a [BatchEntityColumn], bool);
+impl<P: RowValues> Serialize for Identifier<'_, P> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if self.2 {
+            if let Some(pair) = self.0.payload.single_key(self.1) {
+                return serializer.collect_map(std::iter::once(pair));
+            }
+        }
+        self.0.record_identifier.serialize(serializer)
+    }
+}
+
 struct Rows<'a, P>(&'a [ClassifiedBatchItem<P>], &'a [BatchEntityColumn]);
 
 impl<P: RowValues> Serialize for Rows<'_, P> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         // Keep positional-v1 tuple order. Stream rows without a second batch vector.
+        let single =
+            P::BORROW_SINGLE_KEY && self.1.iter().filter(|c| c.is_primary_key).count() == 1;
         serializer.collect_seq(self.0.iter().map(|item| {
             let (values, missing) = item.payload.cells(self.1);
             (
                 item.record_index,
                 item.source_line,
                 &item.source_position,
-                &item.record_identifier,
+                Identifier(item, self.1, single),
                 &item.rule_id,
                 values,
                 missing,

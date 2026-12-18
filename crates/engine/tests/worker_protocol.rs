@@ -204,10 +204,13 @@ fn worker_profiling_is_opt_in_and_preserves_payloads_and_reports() {
                 .sum();
             assert_eq!(live, memory["liveBytes"].as_u64().unwrap() as i128);
             assert!(live > 0 && live <= memory["peakBytes"].as_u64().unwrap() as i128);
-            for stage in ["csv", "payload", "keyClone", "keyInsert"] {
+            for stage in ["csv", "payload"] {
                 assert!(stages[stage]["allocs"].as_u64().unwrap() > 0, "{stage}");
             }
             assert!(stages["release"]["frees"].as_u64().unwrap() > 0);
+            for stage in ["keyClone", "keyInsert"] {
+                assert_eq!(stages[stage]["allocs"], 0, "{stage}");
+            }
             assert_eq!(stages["integer"]["allocs"], 0);
         }
         assert_eq!(stats["rulesMs"], 0);
@@ -236,6 +239,41 @@ fn worker_profiling_is_opt_in_and_preserves_payloads_and_reports() {
             body.remove("durationMs");
         }
         assert_eq!(normal, measured);
+    }
+}
+
+#[test]
+fn positional_single_key_matches_named_work_and_rejections() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("keys.csv");
+    std::fs::write(&path, "name,id,note\n001,1,A\nB,2,B\nC,bad,C\n,4,D\n").unwrap();
+    for action in ["UPDATE", "UPSERT"] {
+        let mut request = config();
+        request["defaultAction"] = json!(action);
+        request["reportMode"] = json!("full");
+        request["schema"]["primaryKeys"] = json!(["name"]);
+        request["schema"]["columns"][0]["isPrimaryKey"] = json!(false);
+        request["schema"]["columns"][0]["updatable"] = json!(true);
+        request["schema"]["columns"][1]["isPrimaryKey"] = json!(true);
+        request["schema"]["columns"][1]["updatable"] = json!(false);
+        let input = [
+            request,
+            json!({"chunkId":"chunk-1","started":true,"succeeded":true,"affectedRows":2}),
+        ];
+        let named = exchange_on(&path, &input, true, &[]);
+        let expected = &named[1]["report"];
+        assert_eq!(expected["metrics"]["rejectedCount"], 2);
+        assert_eq!(expected["items"].as_array().unwrap().len(), 4);
+        for flag in ["--positional-v1", "--positional-v1-prefetch"] {
+            let output = exchange_on(&path, &input, true, &[flag]);
+            let rows = &output[1]["work"]["rows"];
+            assert_eq!(rows[0][3], json!({"name":"001"}));
+            for i in 0..2 {
+                assert_eq!(rows[i][3], named[0]["work"]["items"][i]["recordIdentifier"]);
+            }
+            assert_eq!(output[2]["report"]["items"], expected["items"]);
+            assert_eq!(output[2]["report"]["metrics"], expected["metrics"]);
+        }
     }
 }
 

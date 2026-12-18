@@ -8,6 +8,13 @@ use serde_json::Value;
 pub(crate) struct Ordered(pub(crate) Vec<Option<Value>>);
 
 impl RecordPayload for Ordered {
+    const BORROW_SINGLE_KEY: bool = true;
+
+    fn single_key<'a>(&'a self, columns: &'a [BatchEntityColumn]) -> Option<(&'a str, &'a Value)> {
+        let slot = columns.iter().position(|c| c.is_primary_key)?;
+        Some((&columns[slot].property_name, self.0.get(slot)?.as_ref()?))
+    }
+
     fn with_width(width: usize) -> Self {
         let mut values = Vec::with_capacity(width);
         values.resize_with(width, || None);

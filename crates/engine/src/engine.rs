@@ -188,6 +188,17 @@ struct InFlightChunk {
 
 /// Storage for a validated row. The default engine keeps the named payload API.
 pub trait RecordPayload: Default {
+    /// Ordered workers can borrow a single key from the payload. Named callers
+    /// continue to receive an owned record_identifier on every dispatched item.
+    const BORROW_SINGLE_KEY: bool = false;
+
+    fn single_key<'a>(
+        &'a self,
+        _columns: &'a [crate::config::BatchEntityColumn],
+    ) -> Option<(&'a str, &'a Value)> {
+        None
+    }
+
     fn with_width(width: usize) -> Self;
     fn set(&mut self, index: usize, name: &str, value: Value);
 }
@@ -626,6 +637,14 @@ impl<P: RecordPayload> Engine<P> {
         Ok(())
     }
 
+    fn report_key(&self, payload: &P) -> Option<BTreeMap<String, Value>> {
+        if !P::BORROW_SINGLE_KEY || self.config.schema.primary_keys.len() != 1 {
+            return None;
+        }
+        let (name, value) = payload.single_key(&self.config.schema.columns)?;
+        Some(BTreeMap::from([(name.to_owned(), value.clone())]))
+    }
+
     fn collect_record(
         &mut self,
         groups: &mut Vec<(BatchAction, Vec<ClassifiedBatchItem<P>>)>,
@@ -639,7 +658,9 @@ impl<P: RecordPayload> Engine<P> {
                         record_index: item.record_index,
                         source_line: item.source_line,
                         source_position: item.source_position,
-                        record_identifier: item.record_identifier,
+                        record_identifier: item
+                            .record_identifier
+                            .or_else(|| self.report_key(&item.payload)),
                         action: Some(BatchAction::Reject),
                         status: BatchItemOutcomeStatus::Rejected,
                         errors: validation_errors,
@@ -722,6 +743,8 @@ impl<P: RecordPayload> Engine<P> {
             P::with_width(column_indices.len())
         };
         let mut identifier = BTreeMap::new();
+        let borrow_key = P::BORROW_SINGLE_KEY && config.schema.primary_keys.len() == 1;
+        let mut has_borrowed_key = false;
         let mut issues = Vec::new();
         for (slot, (column, index)) in config.schema.columns.iter().zip(column_indices).enumerate()
         {
@@ -756,7 +779,9 @@ impl<P: RecordPayload> Engine<P> {
             match converted {
                 Ok(value) => {
                     // Config validation guarantees that these flags match primaryKeys.
-                    if column.is_primary_key {
+                    if column.is_primary_key && borrow_key {
+                        has_borrowed_key = true;
+                    } else if column.is_primary_key {
                         let pair = {
                             #[cfg(feature = "alloc-profile")]
                             let _scope = enter(Stage::KeyClone);
@@ -827,6 +852,7 @@ impl<P: RecordPayload> Engine<P> {
         }
 
         if matches!(action, BatchAction::Update | BatchAction::Upsert)
+            && !has_borrowed_key
             && record_identifier.is_none()
         {
             return (
@@ -909,7 +935,10 @@ impl<P: RecordPayload> Engine<P> {
                 record_index: item.record_index,
                 source_line: item.source_line,
                 source_position: item.source_position.clone(),
-                record_identifier: item.record_identifier.clone(),
+                record_identifier: item
+                    .record_identifier
+                    .clone()
+                    .or_else(|| self.report_key(&item.payload)),
                 action: Some(item.action),
                 status: BatchItemOutcomeStatus::Unknown,
                 errors: Vec::new(),
