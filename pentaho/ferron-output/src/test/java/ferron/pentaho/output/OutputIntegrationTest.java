@@ -73,7 +73,16 @@ public class OutputIntegrationTest {
         if (!loaded.getClass().getSimpleName().equals("FerronOutputMeta")
                 || !"2".equals(loaded.getCommitSize()) || !"LABEL".equals(loaded.getFieldDatabase()[0]))
             throw new AssertionError("KTR mapping lost");
-        if (ferron && Boolean.getBoolean("test.ui")) dialog(saved, loaded);
+        if (ferron && Boolean.getBoolean("test.ui")) {
+            loaded.setDatabaseMeta(null);
+            dialog(saved, loaded);
+            Files.write(file, saved.getXML().getBytes(UTF_8));
+            saved = new TransMeta(file.toString());
+            loaded = (TableOutputMeta)saved.findStep("Valid rows").getStepMetaInterface();
+            if (!"Second".equals(loaded.getDatabaseMeta().getName()) ||
+                    loaded.getXML().contains(URL) || loaded.getXML().contains("<password>"))
+                throw new AssertionError("Expected a connection reference only");
+        }
         if (!loaded.getXML().contains("<ferron_write_mode>" +
                 (ferron && Boolean.getBoolean("test.ui") ? "JDBC" : "AUTO") + "</ferron_write_mode>"))
             throw new AssertionError("Write mode lost");
@@ -107,6 +116,24 @@ public class OutputIntegrationTest {
         return null;
     }
 
+    private static org.eclipse.swt.custom.CCombo picker(Composite parent) {
+        for (Control child : parent.getChildren()) {
+            if (child instanceof org.eclipse.swt.custom.CCombo) return (org.eclipse.swt.custom.CCombo)child;
+            if (child instanceof Composite && !(child instanceof Table)) {
+                org.eclipse.swt.custom.CCombo found = picker((Composite)child);
+                if (found != null) return found;
+            }
+        }
+        if (parent instanceof Shell) throw new AssertionError("Native connection selector missing");
+        return null;
+    }
+
+    private static Shell outputWindow(Shell parent) {
+        for (Shell window : parent.getShells())
+            if ("Ferron Database Output".equals(window.getText())) return window;
+        throw new AssertionError("Output dialog missing");
+    }
+
     private static void dialog(TransMeta trans, TableOutputMeta input) throws Exception {
         org.eclipse.swt.widgets.Display display = new org.eclipse.swt.widgets.Display();
         org.pentaho.di.ui.core.PropsUI.init(display, org.pentaho.di.core.Props.TYPE_PROPERTIES_SPOON);
@@ -117,12 +144,60 @@ public class OutputIntegrationTest {
         PluginRegistry registry = PluginRegistry.getInstance();
         PluginInterface plugin = registry.getPlugin(StepPluginType.class, input);
         Class<?> type = (Class<?>)registry.getClass(plugin, input.getDialogClassName());
+        DatabaseMeta second = (DatabaseMeta)trans.findDatabase("Local").clone();
+        second.setName("Second");
+        for (int i = 0; i < 3; i++) {
+            final int pass = i;
+            if (pass == 1) trans.addDatabase(second);
+            if (pass == 2) input.setDatabaseMeta(trans.findDatabase("Local"));
+            TableOutputMeta nativeMeta = new TableOutputMeta();
+            nativeMeta.setDefault();
+            nativeMeta.setDatabaseMeta(input.getDatabaseMeta());
+            org.pentaho.di.ui.trans.steps.tableoutput.TableOutputDialog nativeDialog =
+                    new org.pentaho.di.ui.trans.steps.tableoutput.TableOutputDialog(parent, nativeMeta, trans, "Valid rows");
+            java.util.List<String> expected = new java.util.ArrayList<>();
+            display.asyncExec(() -> {
+                for (Shell window : parent.getShells()) {
+                    if (!window.isVisible() || window.getChildren().length == 0) continue;
+                    org.eclipse.swt.custom.CCombo nativePicker = picker(window);
+                    expected.add(nativePicker.getText());
+                    expected.addAll(java.util.Arrays.asList(nativePicker.getItems()));
+                    window.close();
+                    return;
+                }
+                throw new AssertionError("Table Output dialog missing");
+            });
+            nativeDialog.open();
+            StepDialogInterface preview = (StepDialogInterface)type
+                    .getConstructor(Shell.class, Object.class, TransMeta.class, String.class)
+                    .newInstance(parent, input, trans, "Valid rows");
+            display.asyncExec(() -> {
+                Shell window = outputWindow(parent);
+                org.eclipse.swt.custom.CCombo picker = picker(window);
+                if (!expected.get(0).equals(picker.getText()) ||
+                        !expected.subList(1, expected.size()).equals(java.util.Arrays.asList(picker.getItems())))
+                    throw new AssertionError("Connection list differs from Table Output");
+                if (picker.getItemCount() != (pass == 0 ? 1 : 2) ||
+                        !(pass == 1 ? "" : "Local").equals(picker.getText()))
+                    throw new AssertionError("Unexpected selection " + pass + ": " + picker.getText());
+                button(window, "Cancel").notifyListeners(SWT.Selection, null);
+            });
+            preview.open();
+            if (pass < 2 && input.getDatabaseMeta() != null) throw new AssertionError("Cancel changed connection");
+        }
         StepDialogInterface dialog = (StepDialogInterface)type
                 .getConstructor(Shell.class, Object.class, TransMeta.class, String.class)
                 .newInstance(parent, input, trans, "Valid rows");
         display.timerExec(10000, parent::dispose);
         display.asyncExec(() -> {
-            Shell shell = parent.getShells()[0];
+            Shell shell = outputWindow(parent);
+            org.eclipse.swt.custom.CCombo selector = picker(shell);
+            selector.select(selector.indexOf("Second"));
+            button(shell, "Test").notifyListeners(SWT.Selection, null);
+            boolean connected = false;
+            for (Control child : shell.getChildren())
+                if (child instanceof Label && "Connection successful.".equals(((Label)child).getText())) connected = true;
+            if (!connected) throw new AssertionError("Connection test failed");
             for (Control c : shell.getChildren()) if (c instanceof Combo) {
                 Combo combo = (Combo)c;
                 if (combo.indexOf("2048") >= 0) combo.setText("2048");

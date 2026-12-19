@@ -22,6 +22,7 @@ public final class FerronOutputDialog extends BaseStepDialog implements StepDial
     private final String original;
     private String result;
     private CCombo connection;
+    private Label connectionStatus;
     private Combo schema, table, mode;
     private Combo buffer;
     private Button truncate, binaryCopy, doubleBuffer;
@@ -77,6 +78,7 @@ public final class FerronOutputDialog extends BaseStepDialog implements StepDial
     }
 
     private void inspect(String mode) {
+        connectionStatus.setText("");
         DatabaseMeta meta = transformation.findDatabase(connection.getText());
         if (meta == null) { message("Select a connection."); return; }
         Database db = new Database(transformation, (DatabaseMeta)meta.clone());
@@ -86,7 +88,7 @@ public final class FerronOutputDialog extends BaseStepDialog implements StepDial
             java.sql.Connection c = db.getConnection();
             String namespace = transformation.environmentSubstitute(schema.getText());
             if (mode.equals("test")) {
-                message("Connection successful.");
+                connectionStatus.setText("Connection successful.");
             } else if (mode.equals("fields")) {
                 Set<String> fields = Destination.columns(c, namespace,
                         transformation.environmentSubstitute(table.getText())).keySet();
@@ -157,10 +159,10 @@ public final class FerronOutputDialog extends BaseStepDialog implements StepDial
                     throw new NumberFormatException();
             } catch (NumberFormatException e) { message("Use 0, a positive row count or blank."); return; }
         }
-        model.setTruncateTable(truncate.getSelection());
         if (period.isEmpty() && (binaryCopy.getSelection() || doubleBuffer.getSelection())) {
             message("Set Stream commit (rows) for binary COPY or double buffering."); return;
         }
+        model.setTruncateTable(truncate.getSelection());
         model.binaryCopy = binaryCopy.getSelection();
         model.doubleBuffer = doubleBuffer.getSelection();
         model.bufferKiB = Integer.parseInt(buffer.getText());
@@ -189,7 +191,16 @@ public final class FerronOutputDialog extends BaseStepDialog implements StepDial
         line.setLayoutData(new GridData(SWT.FILL, SWT.CENTER, true, false, 2, 1));
         connection = addConnectionLine(line, null, 22, 5);
         if (model.getDatabaseMeta() != null) connection.setText(model.getDatabaseMeta().getName());
+        else if (transformation.nrDatabases() == 1 && connection.getItemCount() == 1)
+            connection.select(0);
         button(shell, "Test", () -> inspect("test"));
+        connectionStatus = new Label(shell, SWT.NONE);
+        connectionStatus.setLayoutData(new GridData(SWT.FILL, SWT.CENTER, true, false, 3, 1));
+        connection.addModifyListener(e -> connectionStatus.setText(""));
+        for (Control child : connection.getParent().getChildren()) {
+            if (child instanceof Button)
+                child.addListener(SWT.Selection, e -> connectionStatus.setText(""));
+        }
         field("Schema", schema = new Combo(shell, SWT.DROP_DOWN), model.getSchemaName());
         button(shell, "Schemas", () -> inspect("schemas"));
         field("Table", table = new Combo(shell, SWT.DROP_DOWN), model.getTableName());
@@ -245,7 +256,7 @@ public final class FerronOutputDialog extends BaseStepDialog implements StepDial
         button(actions, "OK", this::save);
         button(actions, "Cancel", shell::dispose);
         shell.addListener(SWT.Dispose, e -> editors.forEach(TableEditor::dispose));
-        shell.setSize(760, 670);
+        shell.setSize(760, 695);
         shell.setMinimumSize(550, 410);
         Display display = shell.getDisplay();
         shell.open();
