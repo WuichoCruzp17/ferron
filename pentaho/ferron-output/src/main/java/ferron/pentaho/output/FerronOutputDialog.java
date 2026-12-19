@@ -23,7 +23,9 @@ public final class FerronOutputDialog extends BaseStepDialog implements StepDial
     private String result;
     private CCombo connection;
     private Combo schema, table, mode;
-    private Text name, batch;
+    private Combo buffer;
+    private Button truncate;
+    private Text name, batch, interval;
     private Table mapping;
     private final List<TableEditor> editors = new ArrayList<>();
 
@@ -145,6 +147,19 @@ public final class FerronOutputDialog extends BaseStepDialog implements StepDial
             dst.add(mapping.getItem(i).getText(0));
         }
         if (src.isEmpty()) { message("Map at least one field."); return; }
+        String period = interval.getText().trim();
+        if (!period.isEmpty()) {
+            if (!mode.getText().equals("BULK") && !mode.getText().equals("AUTO")) {
+                message("Clear stream commit for JDBC or BATCH."); return;
+            }
+            try {
+                if (Integer.parseInt(transformation.environmentSubstitute(period)) < 0)
+                    throw new NumberFormatException();
+            } catch (NumberFormatException e) { message("Use 0, a positive row count or blank."); return; }
+        }
+        model.setTruncateTable(truncate.getSelection());
+        model.bufferKiB = Integer.parseInt(buffer.getText());
+        model.commitRows = period;
         model.mode = Mode.valueOf(mode.getText());
         model.setDatabaseMeta(db);
         model.setSchemaName(schema.getText());
@@ -180,6 +195,20 @@ public final class FerronOutputDialog extends BaseStepDialog implements StepDial
         new Label(shell, SWT.NONE);
         field("Batch size", batch = new Text(shell, SWT.BORDER), model.getCommitSize());
         button(shell, "Get fields", () -> inspect("fields"));
+        field("Stream commit (rows)", interval = new Text(shell, SWT.BORDER), model.commitRows);
+        interval.setToolTipText("Dedicated BULK only. Blank = per batch. 0 = commit at end.");
+        new Label(shell, SWT.NONE);
+        buffer = new Combo(shell, SWT.READ_ONLY);
+        buffer.setItems(new String[]{"256", "512", "1024", "2048", "4096"});
+        field("Stream buffer (KiB)", buffer, Integer.toString(model.bufferKiB));
+        buffer.setToolTipText("Applies only to streaming COPY with Stream commit set.");
+        new Label(shell, SWT.NONE);
+        truncate = new Button(shell, SWT.CHECK);
+        truncate.setText("Truncate table");
+        truncate.setSelection(model.truncateTable());
+        Label warning = new Label(shell, SWT.WRAP);
+        warning.setLayoutData(new GridData(SWT.FILL, SWT.CENTER, true, false, 2, 1));
+        warning.setText("Removes all existing rows before the first write on every run. Some databases commit immediately.");
         Label hint = new Label(shell, SWT.NONE);
         hint.setText("Get fields resets mappings. Leave input blank to omit a column.");
         hint.setLayoutData(new GridData(SWT.FILL, SWT.CENTER, true, false, 3, 1));
@@ -202,7 +231,7 @@ public final class FerronOutputDialog extends BaseStepDialog implements StepDial
         button(actions, "OK", this::save);
         button(actions, "Cancel", shell::dispose);
         shell.addListener(SWT.Dispose, e -> editors.forEach(TableEditor::dispose));
-        shell.setSize(720, 540);
+        shell.setSize(740, 640);
         shell.setMinimumSize(550, 410);
         Display display = shell.getDisplay();
         shell.open();

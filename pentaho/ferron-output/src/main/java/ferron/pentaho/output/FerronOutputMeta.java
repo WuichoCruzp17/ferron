@@ -22,8 +22,11 @@ public final class FerronOutputMeta extends TableOutputMeta {
     @Override public void setDefault() {
         super.setDefault();
         mode = Mode.AUTO;
+        bufferKiB = 256;
+        commitRows = "";
         setTableName("");
         setCommitSize(800);
+        setTruncateTable(false);
         setSpecifyFields(true);
         setUseBatchUpdate(true);
         setFieldStream(new String[0]);
@@ -32,6 +35,18 @@ public final class FerronOutputMeta extends TableOutputMeta {
 
     private static final String KEY = "ferron_write_mode";
     Mode mode = Mode.AUTO;
+    private static final String COMMIT = "ferron_stream_commit";
+    String commitRows = "";
+
+    private static final String BUFFER = "ferron_stream_buffer_kib";
+    int bufferKiB = 256;
+
+    private static int buffer(String value) throws KettleXMLException {
+        if (value == null || value.trim().isEmpty()) return 256;
+        if (!value.trim().matches("256|512|1024|2048|4096"))
+            throw new KettleXMLException("Invalid stream buffer size in KiB");
+        return Integer.parseInt(value.trim());
+    }
 
     private static Mode parse(String value) throws KettleXMLException {
         if (value == null || value.isEmpty()) return Mode.BATCH;
@@ -40,23 +55,30 @@ public final class FerronOutputMeta extends TableOutputMeta {
     }
 
     @Override public String getXML() {
-        return super.getXML() + XMLHandler.addTagValue(KEY, mode.name());
+        return super.getXML() + XMLHandler.addTagValue(KEY, mode.name()) + XMLHandler.addTagValue(COMMIT, commitRows)
+                + XMLHandler.addTagValue(BUFFER, Integer.toString(bufferKiB));
     }
 
     @Override public void loadXML(Node node, List<DatabaseMeta> db, IMetaStore store) throws KettleXMLException {
         super.loadXML(node, db, store);
+        bufferKiB = buffer(XMLHandler.getTagValue(node, BUFFER));
+        commitRows = java.util.Objects.toString(XMLHandler.getTagValue(node, COMMIT), "").trim();
         mode = parse(XMLHandler.getTagValue(node, KEY));
     }
 
     @Override public void saveRep(Repository repo, IMetaStore store, ObjectId trans, ObjectId step)
             throws KettleException {
         super.saveRep(repo, store, trans, step);
+        repo.saveStepAttribute(trans, step, BUFFER, Integer.toString(bufferKiB));
+        repo.saveStepAttribute(trans, step, COMMIT, commitRows);
         repo.saveStepAttribute(trans, step, KEY, mode.name());
     }
 
     @Override public void readRep(Repository repo, IMetaStore store, ObjectId step, List<DatabaseMeta> db)
             throws KettleException {
         super.readRep(repo, store, step, db);
+        bufferKiB = buffer(repo.getStepAttributeString(step, BUFFER));
+        commitRows = java.util.Objects.toString(repo.getStepAttributeString(step, COMMIT), "").trim();
         mode = parse(repo.getStepAttributeString(step, KEY));
     }
 

@@ -1,6 +1,6 @@
 # Ferron Database Output · Fase 22
 
-**Estado** - Fases 22.1 a 22.6 completadas. Las fases 22.7 a 22.11 siguen pendientes.
+**Estado** - Fases 22.1 a 22.6.2 completadas. Las fases 22.7 a 22.11 siguen pendientes.
 
 El objetivo es escribir filas de cualquier paso de Pentaho Data Integration (PDI) mediante una conexión configurada en Kettle. Una aplicación Java también podrá usar el motor de escritura sin instalar Pentaho. El primer caso será INSERT por lotes con JDBC. La compatibilidad con cada combinación de controlador, motor y plataforma se publicará después de probarla.
 
@@ -102,6 +102,12 @@ Cada lote confirmado en una conexión individual permanece guardado si falla un 
 
 Ejecutar `python scripts/pdi/test_output.py --integration --ui` con Ferron Input instalado y un escritorio disponible. Omitir `--ui` para ejecutar sin interfaz. El script copia los plugins a un directorio temporal y usa H2 en memoria. En Windows, Java 8 y PDI 8.3 se verificaron la carga del diálogo SWT, la obtención y edición de campos y la reapertura de la transformación con ambos lectores. Cada lector produjo tres filas con lotes de dos, incluida una cadena con una coma. Quedan pendientes la validación en Linux y macOS y las pruebas con controladores externos.
 
+### Truncate table
+
+La casilla **Truncate table** viene desactivada. Al guardarla marcada, cada ejecución con datos vacía toda la tabla antes de escribir el primer lote. No elimina duplicados dentro del archivo. Con entrada vacía no se ejecuta TRUNCATE. Se requiere una sola copia local sin particiones y fuera de la vista previa.
+
+En PostgreSQL se requiere permiso TRUNCATE. No se solicita CASCADE ni reinicio de secuencias. El vaciado comparte la primera transacción de escritura. Con COPY continuo e intervalo 0, un fallo antes de confirmar revierte también el vaciado. Con confirmaciones parciales, los cambios ya confirmados permanecen. Otros motores pueden confirmar TRUNCATE inmediatamente o no admitirlo.
+
 ## Fase 22.5 completada · Detección de capacidades
 
 En **Ferron Database Output → Write mode**, elegir el método de INSERT. Los pasos nuevos usan AUTO. Las transformaciones y entradas de repositorio sin `ferron_write_mode` conservan BATCH. El registro indica el método solicitado y el elegido, por ejemplo `Ferron INSERT requested=AUTO selected=BATCH`.
@@ -151,7 +157,27 @@ El [adaptador](../java/database/adapters/postgresql) se descubre con ServiceLoad
 
 En [CustomersFerronOutput.ktr](../pentaho/example/postgres/CustomersFerronOutput.ktr) se usa AUTO para mostrar COPY FROM STDIN. Se genera CSV UTF-8 en memoria por lote, con campos no nulos entre comillas y nulos sin comillas. Una conexión individual confirma cada lote. Una conexión compartida conserva el control transaccional de PDI. Al fallar una carga se detiene la escritura sin reintento. Los lotes ya confirmados permanecen guardados.
 
-Para este archivo se recomienda **BATCH**, tamaño de escritura **10 000** y la opción de conexión **reWriteBatchedInserts=true**. Con dos millones de filas, las medianas fueron 35.029 s en Ferron BATCH, 35.826 s en Table Output y 97.922 s en Ferron COPY. La diferencia entre los dos métodos JDBC es pequeña frente a la variación entre rondas. Ver [mediciones y reproducción](../pentaho/PERFORMANCE.md#phase-226---ferron-database-output).
+En la fase 22.6, antes de incorporar COPY continuo, se recomendaba **BATCH**, tamaño de escritura **10 000** y la opción de conexión **reWriteBatchedInserts=true**. Con dos millones de filas, las medianas fueron 35.029 s en Ferron BATCH, 35.826 s en Table Output y 97.922 s en Ferron COPY. La diferencia entre los dos métodos JDBC es pequeña frente a la variación entre rondas. Ver [mediciones y reproducción](../pentaho/PERFORMANCE.md#phase-226---ferron-database-output).
+
+## Fase 22.6.1 completada · COPY continuo
+
+En Spoon, seleccionar BULK, una conexión PostgreSQL individual, **Batch size** 10000 y **Stream commit (rows)** según el alcance de la reversión. AUTO también sirve si elige un adaptador compatible. Con un intervalo explícito, una estrategia incompatible o conexión compartida falla antes de escribir. Para JDBC, BATCH y transacciones compartidas dejar el intervalo vacío.
+
+| Stream commit (rows) | Comportamiento |
+|---|---|
+| Vacío o ausente | Conserva el comportamiento anterior. COPY termina al entregar cada lote. |
+| 0 | Abre un COPY por copia del paso y confirma al finalizar correctamente. Un fallo antes de confirmar revierte la carga de esa copia. |
+| Entero positivo | Confirma cada N filas y el resto al final, incluso cuando el intervalo no coincide con el tamaño de lote. Los intervalos confirmados se conservan tras un error posterior. |
+
+El campo se guarda como `ferron_stream_commit`. Se reutilizan un búfer de 256 KiB y un codificador UTF-8. Se comprueba el recuento de PostgreSQL antes de confirmar. El paso informa filas confirmadas al terminar cada entrega. Con intervalo 0 puede mostrar Output en cero hasta el final. Una cancelación debe esperar a que regrese la llamada JDBC en curso. Ante un error al confirmar, verificar el destino antes de repetir. No hay reintento automático.
+
+Para el archivo de clientes se recomienda 0 si la carga debe confirmarse completa o 100000 si se necesitan confirmaciones parciales. Los [resultados y perfiles](../pentaho/PERFORMANCE.md#phase-2261---continuous-postgresql-copy) corresponden al [ejemplo de Spoon](../pentaho/example/postgres/CustomersContinuousCopy.ktr) con AUTO en las mediciones y BULK explícito en el ejemplo. La instalación y los KTR anteriores mantienen sus valores hasta que se cambien.
+
+## Fase 22.6.2 · Ajuste del búfer de COPY
+
+En Ferron Database Output, seleccionar BULK y configurar **Stream commit (rows)** con 0 para una transacción o con un intervalo positivo. **Stream buffer (KiB)** permite elegir 256, 512, 1024, 2048 o 4096. Este valor controla los bytes de cada envío en COPY continuo. El tamaño de lote y la frecuencia de confirmación se configuran por separado. Con el intervalo vacío o en JDBC y BATCH el búfer de streaming no se utiliza.
+
+Se conserva el valor de 256 KiB para pasos nuevos y transformaciones sin `ferron_stream_buffer_kib`. Para probar con clientes, empezar por 2048 KiB y comparar varias ejecuciones con 256 en el mismo entorno. Ver [resultados y perfil del servidor](../pentaho/PERFORMANCE.md#phase-2262---postgresql-copy-buffer-sweep). El muestreo de PostgreSQL solo se activa en el banco de pruebas. No se requieren permisos de monitoreo adicionales en Spoon.
 
 ## Organización del repositorio
 
@@ -214,6 +240,8 @@ El plugin usará los controladores disponibles en Pentaho. Si falta el controlad
 | 22.5 | Detección de capacidades | Probar AUTO y los modos explícitos con y sin API nativa, incluyendo conexiones envueltas por un pool. Verificar que un fallo tras el envío no duplique datos. |
 | 22.5.1 | Java y Rust | Comparar CSV directo, tramas UTF-8 y proceso externo con resultados equivalentes. |
 | 22.6 | PostgreSQL COPY | Comparar con JDBC usando los datos y controles de la [fase 21](../pentaho/PERFORMANCE.md#phase-21---postgresql-write-paths). Verificar integridad, claves duplicadas y fechas inválidas. |
+| 22.6.1 | COPY continuo | Separar lotes e intervalos de commit y medir transferencia, cierre y control transaccional. |
+| 22.6.2 | Transferencia COPY | Comparar cinco buffers y medir esperas de PostgreSQL, WAL, memoria y GC. |
 | 22.7 | MySQL y MariaDB | Validar cada controlador por separado. Probar carga masiva con permisos habilitados y restringidos sin cambiar la configuración de seguridad del servidor. |
 | 22.8 | SQL Server y Oracle | Validar Bulk Copy y escritura por arreglos cuando el controlador lo permita. Comparar con JDBC y registrar límites de tipos y versiones. |
 | 22.9 | Operaciones por clave | Añadir UPDATE, UPSERT y DELETE. Probar claves simples y compuestas, ausencia de claves y estrategias MERGE solo en motores compatibles. |

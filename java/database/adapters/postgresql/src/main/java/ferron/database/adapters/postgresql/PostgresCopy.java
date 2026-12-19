@@ -2,6 +2,7 @@ package ferron.database.adapters.postgresql;
 
 import ferron.database.core.*;
 import ferron.database.jdbc.WriteSelection;
+import ferron.database.jdbc.BeforeFirstWrite;
 import java.io.*;
 import java.lang.reflect.Method;
 import java.sql.*;
@@ -29,7 +30,18 @@ public final class PostgresCopy implements WriteSelection.BulkProvider<Object> {
             Method copy = getCopy.getReturnType().getMethod("copyIn", String.class, InputStream.class);
             Object manager = getCopy.invoke(pg);
             if (manager == null) return null;
-            return new Writer(owner, plan, types, input -> (Long)copy.invoke(manager, sql(plan), input));
+            return new Writer(owner, plan, types, input -> (Long)copy.invoke(manager, sql(plan), input)) {
+                @Override public StreamingWrite.Stream openStream(int commitRows) throws Exception {
+                    return openStream(commitRows, 256);
+                }
+
+                @Override public StreamingWrite.Stream openStream(int commitRows, int bufferKiB) throws Exception {
+                    if (plan.transaction != WritePlan.Transaction.WRITER_MANAGED)
+                        throw new IllegalStateException("Dedicated connection required");
+                    return new CopyStream(owner, CopyStream.channel(manager, getCopy.getReturnType(), sql(plan), this::initializeOnce),
+                            types, commitRows, bufferKiB);
+                }
+            };
         } catch (NoSuchMethodException absent) {
             return null;
         } catch (ReflectiveOperationException failure) {
@@ -50,7 +62,19 @@ public final class PostgresCopy implements WriteSelection.BulkProvider<Object> {
 
     interface Transfer { long send(InputStream input) throws Exception; }
 
-    static final class Writer implements WriteStrategy {
+    static class Writer implements WriteStrategy, StreamingWrite, BeforeFirstWrite {
+        private Action initialization;
+        @Override public void beforeFirstWrite(Action action) { initialization = action; }
+        final void initializeOnce() throws SQLException {
+            if (initialization != null) {
+                initialization.run();
+                initialization = null;
+            }
+        }
+
+        @Override public StreamingWrite.Stream openStream(int commitRows) throws Exception {
+            throw new UnsupportedOperationException();
+        }
         private final Connection owner;
         private final WritePlan plan;
         private final int[] types;
@@ -79,6 +103,8 @@ public final class PostgresCopy implements WriteSelection.BulkProvider<Object> {
                     owner.setAutoCommit(false);
                     started = true;
                 }
+                if (n > 0) initializeOnce();
+                if (cancelled.getAsBoolean()) throw new CancellationException();
                 sent = true;
                 if (transfer.send(new ByteArrayInputStream(payload)) != n)
                     throw new SQLException("Unexpected PostgreSQL COPY count");

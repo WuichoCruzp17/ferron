@@ -42,9 +42,64 @@ public class PostgresBench {
         return Base64.getEncoder().encodeToString(sha.digest());
     }
 
+    // The benchmark connection is idle while PDI uses its own connection.
+    private static final class CopySampler implements AutoCloseable {
+        private final java.util.concurrent.ScheduledExecutorService timer =
+                java.util.concurrent.Executors.newSingleThreadScheduledExecutor();
+        private final java.util.Map<String,Integer> counts = new java.util.TreeMap<>();
+        private final Connection observer;
+        private final String lsn;
+        private final long gcStart = gcMillis();
+        private long peakHeap;
+        private volatile SQLException failure;
+
+        private static long gcMillis() {
+            long ms = 0;
+            for (java.lang.management.GarbageCollectorMXBean bean :
+                    java.lang.management.ManagementFactory.getGarbageCollectorMXBeans())
+                ms += Math.max(0, bean.getCollectionTime());
+            return ms;
+        }
+
+        CopySampler(Connection observer, String table) throws SQLException {
+            this.observer = observer;
+            try (Statement s = observer.createStatement();
+                 ResultSet r = s.executeQuery("SELECT pg_current_wal_insert_lsn()")) {
+                r.next();
+                lsn = r.getString(1);
+            }
+            String sql = "SELECT coalesce(a.wait_event_type || '_' || a.wait_event,'NoWait') " +
+                    "FROM pg_stat_progress_copy p JOIN pg_stat_activity a USING(pid) " +
+                    "WHERE p.relid='public." + table + "'::regclass";
+            timer.scheduleWithFixedDelay(() -> {
+                Runtime vm = Runtime.getRuntime();
+                peakHeap = Math.max(peakHeap, vm.totalMemory() - vm.freeMemory());
+                try (Statement s = observer.createStatement(); ResultSet r = s.executeQuery(sql)) {
+                    while (r.next()) counts.merge(r.getString(1), 1, Integer::sum);
+                } catch (SQLException e) { failure = e; }
+            }, 0, 100, java.util.concurrent.TimeUnit.MILLISECONDS);
+        }
+
+        @Override public void close() throws Exception {
+            timer.shutdown();
+            if (!timer.awaitTermination(10, java.util.concurrent.TimeUnit.SECONDS))
+                throw new AssertionError("Sampler did not stop");
+            if (failure != null) throw failure;
+            try (PreparedStatement s = observer.prepareStatement(
+                    "SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(), ?::pg_lsn)")) {
+                s.setString(1, lsn);
+                try (ResultSet r = s.executeQuery()) {
+                    r.next();
+                    System.out.println("SERVER walBytes=" + r.getLong(1) + " gcMs=" + (gcMillis()-gcStart)
+                            + " peakHeapBytes=" + peakHeap + " samples=" + counts);
+                }
+            }
+        }
+    }
+
     static void run(String[] args) throws Exception {
         String mode = args[0];
-        if (!mode.matches("buffered|duplicate|invaliddate|copy|(?:batch|rewrite|bulk|ferron)_(?:1000|10000)")) throw new IllegalArgumentException(mode);
+        if (!mode.matches("buffered|duplicate|invaliddate|copy|(?:batch|rewrite|bulk|ferron|stream|window)_(?:1000|10000)")) throw new IllegalArgumentException(mode);
         boolean rollbackTest = mode.equals("duplicate") || mode.equals("invaliddate");
         boolean phase26 = Boolean.getBoolean("bench.phase26");
         boolean plugin = phase26 && !mode.startsWith("rewrite");
@@ -77,7 +132,8 @@ public class PostgresBench {
             System.setProperty("FERRON_CUSTOMERS_CSV", fixture.toString());
         }
         KettleEnvironment.init();
-        String xml = read(buffered ? "CustomersBufferedCopy.ktr" : copy ? "CustomersCopy.ktr" : "CustomersBatch.ktr")
+        String xml = (copy ? read(buffered ? "CustomersBufferedCopy.ktr" : "CustomersCopy.ktr")
+                : new String(Files.readAllBytes(Paths.get("pentaho/ferron-output/src/test/resources/CustomersBatch.ktr")), UTF_8))
                 .replace("ferron_customers_stage", table);
         if (Boolean.getBoolean("bench.phase21")) {
             xml = xml.replace("\"chunkSize\": 500", "\"chunkSize\": 650");
@@ -85,16 +141,32 @@ public class PostgresBench {
                     || !xml.contains("<prefetch>Y</prefetch>"))
                 throw new AssertionError("Expected FTB1, prefetch and chunks of 650");
         }
+        boolean truncate = plugin && Boolean.getBoolean("bench.truncate");
+        if (truncate) {
+            xml = xml.replace("<truncate>N</truncate>", "<truncate>Y</truncate>");
+        }
         if (plugin) {
             String strategy = rollbackTest ? "BULK" : rewrite ? "BATCH" : "AUTO";
             xml = xml.replace("<type>TableOutput</type>",
                     "<type>FerronOutput</type><ferron_write_mode>" + strategy + "</ferron_write_mode>");
+            if (Boolean.getBoolean("bench.phase261") && !rewrite) {
+                String interval = mode.startsWith("window") ? "100000" : "0";
+                if (truncate && mode.startsWith("window")) interval = "2";
+                xml = xml.replace("</ferron_write_mode>", "</ferron_write_mode><ferron_stream_commit>"
+                        + interval + "</ferron_stream_commit>");
+            }
+            if (Boolean.getBoolean("bench.phase262"))
+                xml = xml.replace("</ferron_write_mode>", "</ferron_write_mode><ferron_stream_buffer_kib>"
+                        + Integer.getInteger("bench.kib", 256) + "</ferron_stream_buffer_kib>");
             // Let PostgreSQL reject the malformed date, bypassing input date parsing.
             if (mode.equals("invaliddate")) xml = xml.replace("\"dataType\": \"date\"", "\"dataType\": \"string\"")
                     .replace("\"format\": \"yyyy-MM-dd\",", "");
         }
         if (!copy) xml = xml.replace("<attribute>true</attribute>", "<attribute>" + rewrite + "</attribute>")
-                .replace("<commit>10000</commit>", "<commit>" + (rollbackTest ? "10000" : mode.split("_")[1]) + "</commit>");
+                .replace("<commit>10000</commit>", "<commit>" + (rollbackTest ? (Boolean.getBoolean("bench.phase261") ? "800" : "10000") : mode.split("_")[1]) + "</commit>");
+        if (truncate && !rollbackTest) xml = xml.replace("<commit>10000</commit>", "<commit>2</commit>");
+        if (truncate && (!xml.contains("<table>" + table + "</table>") || !xml.contains("<schema>public</schema>")))
+            throw new AssertionError("Expected isolated test table");
         Path file = Files.write(Paths.get(args[2], mode + "_" + run + ".ktr"), xml.getBytes(UTF_8));
         TransMeta meta = new TransMeta(file.toString());
         if (meta.nrDatabases() != 1 || meta.nrSteps() != 2 ||
@@ -110,20 +182,27 @@ public class PostgresBench {
                 if (!marker.next() || !marker.getString(1).equals(args[3])) throw new AssertionError("Wrong cluster");
             }
             stmt.execute(read("customers.sql").replace("ferron_customers_stage", table));
+            if (truncate) stmt.executeUpdate("INSERT INTO public." + table +
+                    " VALUES (0,'seed','a','b','c','d','e','f','g','h','2024-01-01','i')");
             Trans trans = new Trans(meta);
-            long start = System.nanoTime();
-            trans.execute(null);
-            trans.waitUntilFinished();
-            long elapsed = (System.nanoTime() - start) / 1000000;
+            long elapsed;
+            try (CopySampler monitor = Boolean.getBoolean("bench.phase262") && !rollbackTest
+                    ? new CopySampler(db, table) : null) {
+                long start = System.nanoTime();
+                trans.execute(null);
+                trans.waitUntilFinished();
+                elapsed = (System.nanoTime() - start) / 1000000;
+            }
             if (rollbackTest) {
                 if (phase26 && trans.findRunThread("Write customers").getLinesRead() != 4001)
                     throw new AssertionError("Bad record did not reach COPY");
                 if (trans.getErrors() == 0 || trans.findRunThread("Write customers").getLinesRead() < 2000)
                     throw new AssertionError("Expected failure after sending data");
-                try (ResultSet check = stmt.executeQuery("SELECT count(*) FROM public." + table)) {
-                    if (!check.next() || check.getLong(1) != 0) throw new AssertionError("Partial write");
+                try (ResultSet check = stmt.executeQuery("SELECT count(*),min(source_index) FROM public." + table)) {
+                    if (!check.next() || check.getLong(1) != (truncate ? 1 : 0)
+                            || (truncate && check.getLong(2) != 0)) throw new AssertionError("Partial write");
                 }
-                System.out.println("ROLLBACK " + mode + " stored=0");
+                System.out.println("ROLLBACK " + mode + " stored=" + (truncate ? 1 : 0));
                 return;
             }
             if (trans.getErrors() != 0 || trans.findRunThread("Write customers").getLinesRead() != expected)

@@ -17,10 +17,15 @@ final class Destination {
         return q + id + end;
     }
 
-    static Map<String,Integer> columns(Connection c, String schema, String table) throws SQLException {
+    static String qualifiedName(Connection c, String schema, String table) throws SQLException {
         String q = c.getMetaData().getIdentifierQuoteString();
         String name = quote(table, q);
         if (schema != null && !schema.isEmpty()) name = quote(schema, q) + "." + name;
+        return name;
+    }
+
+    static Map<String,Integer> columns(Connection c, String schema, String table) throws SQLException {
+        String name = qualifiedName(c, schema, table);
         Map<String,Integer> result = new LinkedHashMap<>();
         try (Statement s = c.createStatement();
              ResultSet rs = s.executeQuery("SELECT * FROM " + name + " WHERE 1=0")) {

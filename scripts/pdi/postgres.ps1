@@ -8,9 +8,15 @@ param(
     [switch]$Smoke,
     [switch]$Finalists,
     [switch]$Phase21,
-    [switch]$Phase26
+    [switch]$Phase26,
+    [switch]$Phase261,
+    [switch]$Phase262,
+    [switch]$TestTruncate
 )
 $ErrorActionPreference = 'Stop'
+if ($Phase262 -and $TestTruncate) { throw 'Choose one benchmark suite' }
+if ($Phase262 -or $TestTruncate) { $Phase261 = $true }
+if ($Phase261) { $Phase26 = $true }
 if ($Phase26) { $Phase21 = $true }
 if ($Phase21 -and ($Smoke -or $Finalists)) {throw 'Choose one benchmark suite'}
 $csvPath = (Resolve-Path -LiteralPath $Csv).Path
@@ -67,12 +73,26 @@ try {
                    'ferron_10000','rewrite_10000','bulk_10000',
                    'rewrite_10000','bulk_10000','ferron_10000')
     }
+    if ($Phase261) {
+        $modes = @('stream_10000','window_10000','ferron_10000',
+                   'window_10000','ferron_10000','stream_10000',
+                   'ferron_10000','stream_10000','window_10000')
+    }
+    $width = 3
+    $kib = 256
+    if ($Phase262) {
+        $width = 5
+        $sizes = @(256,512,1024,2048,4096, 1024,2048,4096,256,512, 4096,256,512,1024,2048)
+        $modes = @('stream_10000') * $sizes.Count
+        'round,position,buffer_kib,rows,elapsed_ms,sha256_base64' | Set-Content -Encoding Ascii "$dir/results.csv"
+    }
     $modes += @('duplicate','invaliddate')
     $run = 0
     foreach ($mode in $modes) {
         $run++
         $log = "$dir\$mode-$run.log"
-        $opts = @($heap,"-Dbench.phase26=$Phase26","-Dbench.phase21=$Phase21","-DKETTLE_HOME=$dir","-DKETTLE_PLUGIN_BASE_FOLDERS=$dir\plugins",'-cp',"$dir;$libs",
+        if ($Phase262 -and $run -le $sizes.Count) { $kib = $sizes[$run-1] }
+        $opts = @($heap,"-Dbench.phase262=$Phase262","-Dbench.kib=$kib","-Dbench.truncate=$TestTruncate","-Dbench.phase261=$Phase261","-Dbench.phase26=$Phase26","-Dbench.phase21=$Phase21","-DKETTLE_HOME=$dir","-DKETTLE_PLUGIN_BASE_FOLDERS=$dir\plugins",'-cp',"$dir;$libs",
             'PostgresBench',$mode,$Rows,$dir,$marker,$run) | ForEach-Object { '"' + $_ + '"' }
         $java = Start-Process -FilePath "$JdkHome\bin\java.exe" -WindowStyle Hidden -PassThru -Wait -ArgumentList $opts -RedirectStandardOutput $log -RedirectStandardError "$log.err"
         if ($Phase26 -and $mode -notlike 'rewrite*') {
@@ -80,7 +100,8 @@ try {
             if (!(Select-String -Path $log -Pattern "selected=$selected")) { Get-Content $log -Tail 15; throw "Expected $selected" }
         }
         if ($mode -in 'duplicate','invaliddate') {
-            $check = Select-String -Path $log -Pattern "^ROLLBACK $mode stored=0"
+            $stored = if ($TestTruncate) { 1 } else { 0 }
+            $check = Select-String -Path $log -Pattern "^ROLLBACK $mode stored=$stored"
             if ($java.ExitCode -or !$check) {Get-Content "$log.err" -Tail 8; throw "Failed rollback test in $log"}
             Write-Output $check.Line
             continue
@@ -91,13 +112,23 @@ try {
             Get-Content $log -Tail 12
             throw "Failed $mode"
         }
+        if ($Phase261 -and $mode -notlike 'ferron*') {
+            $profile = (Select-String -Path $log -Pattern "COPY committed=$Rows commands=").Line
+            if (!$profile) { throw "Missing COPY profile" }
+            if ($Phase262) {
+                if ($profile -notmatch "bufferKiB=$kib ") {throw 'Incorrect COPY buffer'}
+                Write-Output (Select-String -Path $log -Pattern '^SERVER ').Line
+            }
+            Write-Output $profile
+        }
         $hash = $line.Split(' ')[3]
         if ($ExpectedDigest -and $hash -cne $ExpectedDigest) {throw "Digest mismatch for $mode"}
         $ExpectedDigest = $hash
         if ($Phase21) {
-            $round = 1 + [Math]::Floor(($run-1)/3)
-            $position = 1 + (($run-1)%3)
-            "$round,$position,$mode,$Rows,$($line.Split(' ')[2]),$hash" | Add-Content -Encoding Ascii "$dir/results.csv"
+            $round = 1 + [Math]::Floor(($run-1)/$width)
+            $position = 1 + (($run-1)%$width)
+            $variant = if ($Phase262) { $kib } else { $mode }
+            "$round,$position,$variant,$Rows,$($line.Split(' ')[2]),$hash" | Add-Content -Encoding Ascii "$dir/results.csv"
         }
         Write-Output $line
     }

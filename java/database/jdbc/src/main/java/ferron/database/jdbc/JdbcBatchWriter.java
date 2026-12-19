@@ -13,7 +13,10 @@ import static ferron.database.core.WriteFailure.Reason.*;
  * transaction boundary for writer-managed plans, irrespective of batch size.
  * The owner must discard connections with uncertain transaction state.
  */
-public final class JdbcBatchWriter implements WriteStrategy {
+public final class JdbcBatchWriter implements WriteStrategy, BeforeFirstWrite {
+    private Action initialization;
+    @Override public void beforeFirstWrite(Action action) { initialization = action; }
+
     private final Connection connection;
     private final int batchSize;
     private final boolean batch;
@@ -77,6 +80,11 @@ public final class JdbcBatchWriter implements WriteStrategy {
             if (own) {
                 connection.setAutoCommit(false);
                 started = true;
+            }
+            if (initialization != null && total > 0) {
+                initialization.run();
+                initialization = null;
+                checkCancelled(cancelled);
             }
             try (PreparedStatement statement = connection.prepareStatement(sql)) {
                 int queued = 0;

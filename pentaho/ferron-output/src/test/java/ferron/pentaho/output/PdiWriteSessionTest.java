@@ -60,7 +60,31 @@ public final class PdiWriteSessionTest {
         }
     }
 
+    public static class Server {
+        public String getConstraint() { return "customer_pkey"; }
+        public String getWhere() { return "COPY customer, l\u00ednea 19, columna id: secret"; }
+    }
+
+    public static class ServerError extends SQLException {
+        public ServerError() { super("password=secret", "23505"); }
+        public Server getServerErrorMessage() { return new Server(); }
+    }
+
+    private static void diagnostic() {
+        WritePlan plan = new WritePlan("public", "customer", Collections.singletonList(
+                new WritePlan.Column(0,"id")), WritePlan.Transaction.WRITER_MANAGED);
+        SQLException outer = new SQLException("secret");
+        outer.setNextException(new ServerError());
+        String message = WriteDiagnostic.describe(new java.lang.reflect.InvocationTargetException(outer),
+                "tyorm_test", plan);
+        for (String part : new String[]{"database=tyorm_test", "schema=public", "table=customer",
+                "SQLState=23505", "constraint=customer_pkey", "copyLine=19", "column=id"})
+            check(message.contains(part), "Missing diagnostic " + part);
+        check(!message.contains("secret"), "Sensitive row or credential in diagnostic");
+    }
+
     private static void run(Path dir) throws Exception {
+        diagnostic();
         KettleEnvironment.init();
         TransMeta meta = new TransMeta();
         meta.setName("Test output");

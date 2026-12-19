@@ -124,6 +124,31 @@ public final class PdiWriteSession implements AutoCloseable, WriteStrategy {
         }
     }
 
+    void truncateBeforeFirstWrite(WritePlan plan) throws KettleException {
+        if (!(writer instanceof BeforeFirstWrite))
+            throw new KettleException("Selected writer cannot truncate before loading");
+        Connection c = database.getConnection();
+        ((BeforeFirstWrite)writer).beforeFirstWrite(() -> {
+            if (c.getAutoCommit()) throw new SQLException("Expected an active transaction");
+            String target = Destination.qualifiedName(c, plan.schema, plan.table);
+            try (java.sql.Statement statement = c.createStatement()) {
+                statement.executeUpdate("TRUNCATE TABLE " + target);
+            }
+        });
+    }
+
+    StreamingWrite.Stream openStream(int commitRows, int bufferKiB) throws KettleException {
+        if (transaction != WritePlan.Transaction.WRITER_MANAGED || !(writer instanceof StreamingWrite))
+            throw new KettleException("Streaming requires a compatible BULK writer and a dedicated connection");
+        try { return ((StreamingWrite)writer).openStream(commitRows, bufferKiB); }
+        catch (Exception e) { throw new KettleException("Cannot open COPY stream. Check driver and commit interval."); }
+    }
+
+    String catalog() {
+        try { return database.getConnection().getCatalog(); }
+        catch (SQLException | RuntimeException ignored) { return null; }
+    }
+
     public WritePlan.Transaction transaction() { return transaction; }
 
     @Override public boolean supports(WritePlan plan) {

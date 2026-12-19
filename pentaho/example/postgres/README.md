@@ -1,12 +1,13 @@
 # Carga de clientes en PostgreSQL con Pentaho
 
-Estas cuatro transformaciones leen un CSV de 12 columnas con **Ferron CSV Input**
+Estas cinco transformaciones leen un CSV de 12 columnas con **Ferron CSV Input**
 y escriben en `public.ferron_customers_stage`. Usan FTB1, lectura anticipada,
-lotes de 500 (650 en CustomersFerronOutput), una copia por paso y validación estricta. El JSON está incluido
+lotes de 500 (650 en CustomersFerronOutput y CustomersContinuousCopy), una copia por paso y validación estricta. El JSON está incluido
 en cada KTR. No hay credenciales guardadas ni operaciones de truncado.
 
 | Transformación | Cuándo elegirla |
 | --- | --- |
+| [CustomersContinuousCopy.ktr](CustomersContinuousCopy.ktr) | Ferron Database Output 22.6.1 con BULK y Stream commit = 0. Una sola transacción para toda la carga. Requiere conexión individual. |
 | [CustomersFerronOutput.ktr](CustomersFerronOutput.ktr) | Requiere Ferron Database Output 22.6 y el JDBC de PostgreSQL de PDI. AUTO selecciona COPY para este esquema. Confirma cada 10 000 filas con una conexión individual. |
 | [CustomersBatch.ktr](CustomersBatch.ktr) | Para trabajar con el paso estándar Table Output. Activa los lotes JDBC, `reWriteBatchedInserts=true` y commit de 10 000 filas. |
 | [CustomersBufferedCopy.ktr](CustomersBufferedCopy.ktr) | Para cargar el archivo en una transacción con COPY y comprobar el recuento antes del commit. Requiere el paso User Defined Java Class y el controlador JDBC de PostgreSQL. |

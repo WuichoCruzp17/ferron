@@ -1430,3 +1430,53 @@ After Maven verification and packaging with scripts/pdi/test_output.py, build Fe
 ```powershell
 ./scripts/pdi/postgres.ps1 -Phase26 -Csv docs/customers.csv -ExpectedDigest 'AAJl1ReRlW073kKTQdBgnSvqQxBkSqajLQCjkUsSQHE='
 ```
+
+## Phase 22.6.1 - Continuous PostgreSQL COPY
+
+[Raw times and verification hashes](../docs/benchmark/phase22-6-1-postgres.csv) and [COPY profiles](../docs/benchmark/phase22-6-1-profile.csv) cover three rotations with the phase 22.6 controls. Each run loads 2,000,000 rows with a fresh JVM and table. All writers receive 10,000 rows at a time. AUTO selected BULK for both COPY runs. BATCH used reWriteBatchedInserts. Durations exclude the subsequent database readback.
+
+| Writer | Commits | Round 1 (ms) | Round 2 (ms) | Round 3 (ms) | Median (ms) | Rows/s | Time saved vs BATCH |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Continuous COPY | 1 | 20,581 | 26,067 | 24,741 | 24,741 | 80,837 | 29.0% |
+| COPY every 100,000 rows | 20 | 23,346 | 25,537 | 29,064 | 25,537 | 78,318 | 26.7% |
+| Ferron BATCH | 200 | 39,963 | 31,722 | 34,840 | 34,840 | 57,405 | 0% |
+
+Throughput is 2,000,000 divided by median seconds. Continuous COPY took 74.7% less time than the historical 97,922 ms median for COPY per batch. The implementation and transaction boundaries both changed. The 796 ms difference between COPY medians is small compared with variation across runs. Choose a commit interval according to recovery needs.
+
+### Median time inside the adapter
+
+| COPY variant | Start (ms) | CSV and UTF-8 (ms) | Send (ms) | End COPY (ms) | Commit (ms) | Driver writes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Continuous | 1 | 2,524 | 15,515 | 6 | 16 | 1,504 |
+| Every 100,000 rows | 8 | 2,654 | 11,364 | 2,327 | 624 | 1,514 |
+
+Each column is a separate median. Send measures time in writeToCopy, including driver and downstream waits. End COPY includes the server response. Commit includes restoring auto-commit. Input, PDI scheduling and field mapping are outside these timers. Each COPY variant sent 394,088,801 bytes per run. All nine database digests matched phase 21. Separate streams with 800-row batches and a bad final record at row 4,001 left zero rows after a duplicate key or an invalid leap date.
+
+Use the phase 22.6 build instructions and run the following command.
+
+```powershell
+./scripts/pdi/postgres.ps1 -Phase261 -Csv docs/customers.csv -ExpectedDigest 'AAJl1ReRlW073kKTQdBgnSvqQxBkSqajLQCjkUsSQHE='
+```
+
+## Phase 22.6.2 - PostgreSQL COPY buffer sweep
+
+[Measurements and server samples](../docs/benchmark/phase22-6-2-postgres.csv) cover 15 isolated loads of 2,000,000 customers on Windows, PDI 8.3, Java 8 and PostgreSQL 17. The phase 22.6.1 continuous COPY setup used FTB1, prefetch, 650 input rows per chunk, 10,000 output rows per batch and one transaction. Each run used a fresh JVM and table. Sizes rotated across three rounds. All loads sent 394,088,801 bytes and matched the phase 21 database digest. Duplicate key and invalid date tests rolled back completely.
+
+| KiB | Round 1 ms | Round 2 ms | Round 3 ms | Median ms | Rows/s | Writes | Median encode ms | Median send ms |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 256 | 25,630 | 30,426 | 29,792 | 29,792 | 67,132 | 1,504 | 2,664 | 20,196 |
+| 512 | 28,048 | 24,499 | 27,699 | 27,699 | 72,205 | 752 | 2,585 | 15,754 |
+| 1,024 | 26,998 | 25,380 | 23,318 | 25,380 | 78,802 | 376 | 2,733 | 14,169 |
+| 2,048 | 24,066 | 24,650 | 25,815 | 24,650 | 81,136 | 188 | 2,607 | 14,277 |
+| 4,096 | 25,935 | 30,059 | 23,494 | 25,935 | 77,116 | 94 | 2,553 | 13,971 |
+
+Throughput equals 2,000,000 divided by median seconds. The 2 MiB setting reduced median elapsed time by 17.3% versus 256 KiB in this series. The previous 256 KiB median was 24,741 ms, close to the new 2 MiB median. Treat 2 MiB as a local tuning candidate. The 256 KiB default remains unchanged.
+
+The benchmark sampled pg_stat_progress_copy and pg_stat_activity with a 100 ms delay on the observer connection. Of 3,605 samples during COPY, 1,755 reported no wait, 1,356 involved WAL I/O or WAL lightweight locks, 255 involved data file writes or extension, 237 reported ClientRead and 2 reported SpinDelay. These are observations of backend state, not a breakdown of JDBC send time. NoWait does not establish CPU utilization. Median cluster-wide WAL growth was 490,960,624 bytes. Median sampled peak JVM heap usage was 498,469,200 bytes and median cumulative garbage collection time was 84 ms per run. Profiling is limited to the benchmark process.
+
+After building the plugins as in phase 22.6, run the following from the repository root and use the isolated run directory printed by the first command.
+
+```powershell
+./scripts/pdi/postgres.ps1 -Phase262 -Csv docs/customers.csv -ExpectedDigest 'AAJl1ReRlW073kKTQdBgnSvqQxBkSqajLQCjkUsSQHE='
+python scripts/pdi/export_phase262.py target/<run-directory> target/phase262.csv
+```

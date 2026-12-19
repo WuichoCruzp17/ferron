@@ -41,13 +41,27 @@ public class OutputIntegrationTest {
         if (!step.getXML().contains("<ferron_write_mode>BATCH</ferron_write_mode>"))
             throw new AssertionError("Legacy mode changed");
         step.setDefault();
+        if (step.truncateTable()) throw new AssertionError("Truncate must default to off");
+        step.setTruncateTable(!ferron);
         step.setDatabaseMeta(db);
         step.setSchemaName("PUBLIC");
         step.setTableName("ITEMS");
         step.setCommitSize(2);
         step.setFieldStream(new String[]{"name","id"});
         step.setFieldDatabase(new String[]{"LABEL","ID"});
-        Files.write(file, meta.getXML().getBytes(UTF_8));
+        String configured = meta.getXML();
+        if (!configured.contains("<ferron_stream_buffer_kib>256</ferron_stream_buffer_kib>"))
+            throw new AssertionError("Default buffer changed");
+        String withInterval = configured.replace("<ferron_stream_buffer_kib>256",
+                "<ferron_stream_buffer_kib>4096").replaceFirst("(?s)<ferron_stream_commit[^>]*>.*?</ferron_stream_commit>|<ferron_stream_commit\\s*/>",
+                "<ferron_stream_commit>100000</ferron_stream_commit>");
+        Files.write(file, withInterval.getBytes(UTF_8));
+        TransMeta streaming = new TransMeta(file.toString());
+        if (!streaming.getXML().contains("<ferron_stream_buffer_kib>4096</ferron_stream_buffer_kib>"))
+            throw new AssertionError("Buffer size lost");
+        if (!streaming.getXML().contains("<ferron_stream_commit>100000</ferron_stream_commit>"))
+            throw new AssertionError("Stream commit interval lost");
+        Files.write(file, configured.getBytes(UTF_8));
         TransMeta saved = new TransMeta(file.toString());
         TableOutputMeta loaded = (TableOutputMeta)saved.findStep("Valid rows").getStepMetaInterface();
         if (!loaded.getClass().getSimpleName().equals("FerronOutputMeta")
@@ -57,7 +71,10 @@ public class OutputIntegrationTest {
         if (!loaded.getXML().contains("<ferron_write_mode>" +
                 (ferron && Boolean.getBoolean("test.ui") ? "JDBC" : "AUTO") + "</ferron_write_mode>"))
             throw new AssertionError("Write mode lost");
+        if (loaded.truncateTable() != (!ferron || Boolean.getBoolean("test.ui")))
+            throw new AssertionError("Truncate flag lost");
         sql.execute("DELETE FROM ITEMS");
+        if (loaded.truncateTable()) sql.execute("INSERT INTO ITEMS VALUES(1, 'old')");
         Trans t = new Trans(saved);
         t.execute(null);
         t.waitUntilFinished();
@@ -102,8 +119,12 @@ public class OutputIntegrationTest {
             Shell shell = parent.getShells()[0];
             for (Control c : shell.getChildren()) if (c instanceof Combo) {
                 Combo combo = (Combo)c;
+                if (combo.indexOf("2048") >= 0) combo.setText("2048");
                 if (combo.indexOf("JDBC") >= 0) combo.setText("JDBC");
             }
+            Button truncate = button(shell, "Truncate table");
+            if (truncate.getSelection()) throw new AssertionError("Unexpected truncate");
+            truncate.setSelection(true);
             button(shell, "Get fields").notifyListeners(SWT.Selection, null);
             for (Control c : shell.getChildren()) if (c instanceof Table) {
                 Table grid = (Table)c;
@@ -113,7 +134,8 @@ public class OutputIntegrationTest {
             }
             button(shell, "OK").notifyListeners(SWT.Selection, null);
         });
-        if (!"Valid rows".equals(dialog.open()) || !"name".equals(input.getFieldStream()[1]))
+        if (!"Valid rows".equals(dialog.open()) ||
+                !input.getXML().contains("<ferron_stream_buffer_kib>2048</ferron_stream_buffer_kib>") || !"name".equals(input.getFieldStream()[1]))
             throw new AssertionError("Dialog mapping failed");
         parent.dispose();
         display.dispose();

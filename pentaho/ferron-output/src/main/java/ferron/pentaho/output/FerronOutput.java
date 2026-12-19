@@ -11,6 +11,8 @@ public final class FerronOutput extends BaseStep implements StepInterface {
     private final List<Object[]> pending = new ArrayList<>();
     private PdiWriteSession session;
     private WritePlan plan;
+    private String catalog;
+    private StreamingWrite.Stream stream;
     private int size;
     private int[] indexes;
     private ValueMetaInterface[] fields;
@@ -20,8 +22,11 @@ public final class FerronOutput extends BaseStep implements StepInterface {
     }
 
     private void begin(FerronOutputMeta m) throws KettleException {
-        if (m.getDatabaseMeta() == null || m.truncateTable() || m.isTableNameInField())
+        if (m.getDatabaseMeta() == null || m.isTableNameInField())
             throw new KettleException("Select a fixed INSERT destination");
+        if (m.truncateTable() && (getStepMeta().getCopies() != 1 || getStepMeta().isPartitioned()
+                || getStepMeta().isClustered() || getTrans().isPreview()))
+            throw new KettleException("Truncate table requires one local step copy outside preview");
         size = Integer.parseInt(environmentSubstitute(m.getCommitSize()));
         String schema = environmentSubstitute(m.getSchemaName());
         String table = environmentSubstitute(m.getTableName());
@@ -39,26 +44,55 @@ public final class FerronOutput extends BaseStep implements StepInterface {
         }
         session = PdiWriteSession.openMapped(getTrans(), this, getPartitionID(),
                 m.getDatabaseMeta().getName(), size, schema, table, target);
+        catalog = session.catalog();
         plan = new WritePlan(schema == null || schema.isEmpty() ? null : schema,
                 table, columns, session.transaction());
         logBasic("Ferron INSERT requested=" + m.mode + " selected=" + session.select(plan, m.mode));
+        if (m.truncateTable()) session.truncateBeforeFirstWrite(plan);
+        if (!m.commitRows.isEmpty())
+            stream = session.openStream(Integer.parseInt(environmentSubstitute(m.commitRows)), m.bufferKiB);
+    }
+
+    private void streamRows(boolean finish) throws KettleException {
+        try {
+            long count = finish ? stream.finish(this::isStopped) : stream.accept(pending, this::isStopped);
+            for (long i = 0; i < count; i++) incrementLinesOutput();
+            pending.clear();
+            if (finish) logBasic(stream.profile());
+        } catch (Exception error) {
+            throw new KettleException("COPY failed." + WriteDiagnostic.describe(error, catalog, plan)
+                    + " " + stream.profile() + ". Check destination before retry.");
+        }
     }
 
     private void flush() throws KettleException {
         if (pending.isEmpty()) return;
+        if (stream != null) {
+            streamRows(false);
+            return;
+        }
         try {
             new WriteExecutor(session).execute(plan, pending, this::isStopped);
             for (int i = 0; i < pending.size(); i++) incrementLinesOutput();
             pending.clear();
         } catch (WriteFailure failure) {
-            throw new KettleException("Ferron INSERT failed (" + failure.reason + "). Check destination before retry.");
+            throw new KettleException("Ferron INSERT failed (" + failure.reason + ")."
+                    + WriteDiagnostic.describe(failure, catalog, plan)
+                    + " committed=" + failure.result.committed + " rolledBack=" + failure.result.rolledBack
+                    + " unknown=" + failure.result.unknown + " pending=" + failure.result.pending
+                    + ". Check destination before retry.");
         }
     }
 
     @Override public boolean processRow(StepMetaInterface meta, StepDataInterface data) throws KettleException {
         Object[] row = getRow();
         if (row == null) {
-            if (!isStopped()) flush();
+            if (!isStopped() && getTrans().getErrors() == 0) {
+                flush();
+                if (stream != null) streamRows(true);
+            } else if (stream != null) {
+                abortStream();
+            }
             if (session != null) session.close();
             setOutputDone();
             return false;
@@ -72,8 +106,17 @@ public final class FerronOutput extends BaseStep implements StepInterface {
         return true;
     }
 
+    private void abortStream() {
+        try { stream.close(); }
+        catch (Exception error) {
+            logError("COPY cleanup failed. Verify destination.");
+            setErrors(1);
+        }
+    }
+
     @Override public void dispose(StepMetaInterface meta, StepDataInterface data) {
         pending.clear();
+        if (stream != null) abortStream();
         try {
             if (session != null) session.close();
         } catch (KettleException error) {
