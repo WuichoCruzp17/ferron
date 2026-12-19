@@ -217,6 +217,21 @@ class JdbcBatchWriterTest {
         assertEquals(0, count());
     }
 
+    @Test void parameterConversionFailureRollsBackPreviousBatch() throws Exception {
+        JdbcBatchWriter writer = new JdbcBatchWriter(db, 2, Types.INTEGER, Types.VARCHAR);
+        writer.setParameterBinder((statement, index, value) -> {
+            if (index == 1) return false;
+            if ("C".equals(value)) throw new SQLException("Conversion failed");
+            statement.setString(index, (String)value);
+            return true;
+        });
+        WriteFailure failure = assertThrows(WriteFailure.class, () ->
+                new WriteExecutor(writer).execute(plan(WRITER_MANAGED), rows, () -> false));
+        assertEquals(2, failure.result.rolledBack);
+        assertEquals(0, count());
+        assertTrue(db.getAutoCommit());
+    }
+
     @Test void failedRestoreKeepsConfirmedCount() throws Exception {
         Connection wrapped = intercept(Connection.class, db, (target, m, a) -> {
             if (m.getName().equals("setAutoCommit") && Boolean.TRUE.equals(a[0]))

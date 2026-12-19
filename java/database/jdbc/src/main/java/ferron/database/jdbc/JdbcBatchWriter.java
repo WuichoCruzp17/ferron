@@ -14,6 +14,15 @@ import static ferron.database.core.WriteFailure.Reason.*;
  * The owner must discard connections with uncertain transaction state.
  */
 public final class JdbcBatchWriter implements WriteStrategy, BeforeFirstWrite {
+    /** Bind a 1-based parameter, returning false to use the target SQL type instead. */
+    @FunctionalInterface
+    public interface ParameterBinder {
+        boolean bind(PreparedStatement statement, int parameter, Object value) throws SQLException;
+    }
+
+    private ParameterBinder binder;
+    public void setParameterBinder(ParameterBinder binder) { this.binder = binder; }
+
     private Action initialization;
     @Override public void beforeFirstWrite(Action action) { initialization = action; }
 
@@ -90,7 +99,7 @@ public final class JdbcBatchWriter implements WriteStrategy, BeforeFirstWrite {
                 int queued = 0;
                 for (Object[] row : rows) {
                     checkCancelled(cancelled);
-                    bindings.bind(statement, row);
+                    bindings.bind(statement, row, binder);
                     if (!batch) {
                         checkCancelled(cancelled);
                         sent++;

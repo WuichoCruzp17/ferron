@@ -16,7 +16,7 @@ final class JdbcBindings {
 
     int width() { return types.length; }
 
-    void bind(PreparedStatement statement, Object[] row) throws SQLException {
+    void bind(PreparedStatement statement, Object[] row, JdbcBatchWriter.ParameterBinder binder) throws SQLException {
         if (row.length != types.length) throw new IllegalArgumentException("Unexpected row width");
         for (int i = 0; i < types.length; i++) {
             Object value = row[i];
@@ -25,6 +25,7 @@ final class JdbcBindings {
                 statement.setNull(i + 1, type);
                 continue;
             }
+            if (binder != null && binder.bind(statement, i + 1, value)) continue;
             if (value instanceof LocalDate) value = Date.valueOf((LocalDate) value);
             else if (value instanceof LocalDateTime) value = Timestamp.valueOf((LocalDateTime) value);
             else if (value instanceof LocalTime) value = Time.valueOf((LocalTime) value);

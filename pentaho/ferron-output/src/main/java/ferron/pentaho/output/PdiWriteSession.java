@@ -124,6 +124,12 @@ public final class PdiWriteSession implements AutoCloseable, WriteStrategy {
         }
     }
 
+    void configureParameters(org.pentaho.di.core.row.ValueMetaInterface[] fields) {
+        if (writer instanceof JdbcBatchWriter)
+            ((JdbcBatchWriter)writer).setParameterBinder(
+                    new PdiParameterBinder(database.getDatabaseMeta(), fields, sqlTypes));
+    }
+
     void truncateBeforeFirstWrite(WritePlan plan) throws KettleException {
         if (!(writer instanceof BeforeFirstWrite))
             throw new KettleException("Selected writer cannot truncate before loading");

@@ -48,6 +48,7 @@ public final class FerronOutput extends BaseStep implements StepInterface {
         plan = new WritePlan(schema == null || schema.isEmpty() ? null : schema,
                 table, columns, session.transaction());
         logBasic("Ferron INSERT requested=" + m.mode + " selected=" + session.select(plan, m.mode));
+        session.configureParameters(fields);
         if (m.truncateTable()) session.truncateBeforeFirstWrite(plan);
         if ((m.binaryCopy || m.doubleBuffer) && m.commitRows.isEmpty())
             throw new KettleException("Set Stream commit for binary COPY or double buffering");

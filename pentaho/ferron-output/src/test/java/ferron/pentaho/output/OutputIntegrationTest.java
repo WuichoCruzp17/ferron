@@ -241,6 +241,7 @@ public class OutputIntegrationTest {
             KettleEnvironment.init();
             try (Connection c = DriverManager.getConnection(URL, "sa", ""); Statement s = c.createStatement()) {
                 s.execute("CREATE TABLE ITEMS(ID INTEGER PRIMARY KEY, LABEL VARCHAR(100))");
+                OutputTypeParityTest.run(s, URL);
                 run(Paths.get(args[0]), false, s);
                 run(Paths.get(args[0]), true, s);
             }
