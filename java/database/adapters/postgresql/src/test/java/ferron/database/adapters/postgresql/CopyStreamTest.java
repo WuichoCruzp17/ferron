@@ -118,4 +118,55 @@ class CopyStreamTest {
             }
         }
     }
+
+    @Test void asyncFailureDrainsBeforeRollback() throws Exception {
+        Recording broken = new Recording() {
+            @Override public void send(byte[] bytes, int n) {
+                sends++;
+                throw new IllegalStateException("simulated send failure");
+            }
+        };
+        try (CopyStream writer = new CopyStream(db, broken, new int[]{12}, 0, 256, true, true)) {
+            writer.accept(rows, () -> false);
+            assertThrows(java.util.concurrent.CompletionException.class, () -> writer.finish(() -> false));
+            assertTrue(writer.profile().contains("rollback=completed"));
+        }
+        assertEquals(1, broken.sends);
+        assertEquals(1, broken.cancels);
+        assertEquals(0, broken.ends);
+        assertTrue(db.getAutoCommit());
+    }
+
+    @Test void asyncPreservesOrderAcrossBufferSwaps() throws Exception {
+        char[] chars = new char[300000];
+        Arrays.fill(chars, 'a');
+        String first = new String(chars);
+        String second = first.replace('a','b');
+        String third = first.replace('a','c');
+        List<Object[]> values = Arrays.asList(new Object[]{first}, new Object[]{second}, new Object[]{third});
+        try (CopyStream writer = new CopyStream(db, channel, new int[]{12}, 0, 256, false, true)) {
+            writer.accept(values, () -> false);
+            assertEquals(3, writer.finish(() -> false));
+            assertEquals(4, channel.sends);
+            assertArrayEquals(CopyCsv.encode(values, new int[]{12}, () -> false), channel.payload.toByteArray());
+        }
+    }
+
+    @Test void restartsBinaryFramingAfterEveryCommit() throws Exception {
+        Recording sink = new Recording() {
+            @Override public long end() {
+                ends++;
+                byte[] b = payload.toByteArray();
+                assertEquals('P', b[0]);
+                assertEquals(-1, b[b.length - 1]);
+                assertEquals(-1, b[b.length - 2]);
+                return 1;
+            }
+        };
+        try (CopyStream writer = new CopyStream(db, sink, new int[]{12}, 1, 256, true, true)) {
+            assertEquals(3, writer.accept(rows, () -> false));
+            assertEquals(0, writer.finish(() -> false));
+            assertEquals(3, sink.ends);
+        }
+    }
 }

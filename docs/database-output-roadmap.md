@@ -1,6 +1,6 @@
 # Ferron Database Output · Fase 22
 
-**Estado** - Fases 22.1 a 22.6.2 completadas. Las fases 22.7 a 22.11 siguen pendientes.
+**Estado** - Fases 22.1 a 22.6.3 completadas. Las fases 22.7 a 22.11 siguen pendientes.
 
 El objetivo es escribir filas de cualquier paso de Pentaho Data Integration (PDI) mediante una conexión configurada en Kettle. Una aplicación Java también podrá usar el motor de escritura sin instalar Pentaho. El primer caso será INSERT por lotes con JDBC. La compatibilidad con cada combinación de controlador, motor y plataforma se publicará después de probarla.
 
@@ -179,6 +179,15 @@ En Ferron Database Output, seleccionar BULK y configurar **Stream commit (rows)*
 
 Se conserva el valor de 256 KiB para pasos nuevos y transformaciones sin `ferron_stream_buffer_kib`. Para probar con clientes, empezar por 2048 KiB y comparar varias ejecuciones con 256 en el mismo entorno. Ver [resultados y perfil del servidor](../pentaho/PERFORMANCE.md#phase-2262---postgresql-copy-buffer-sweep). El muestreo de PostgreSQL solo se activa en el banco de pruebas. No se requieren permisos de monitoreo adicionales en Spoon.
 
+## Fase 22.6.3 · COPY binario y doble búfer
+
+Para probar en Spoon con PostgreSQL, usa una conexión dedicada, selecciona **BULK**, escribe **0** en **Stream commit (rows)** y elige **2048** en **Stream buffer (KiB)**. El cero agrupa toda la carga en una transacción. Con un intervalo positivo, los bloques ya confirmados permanecen si falla un bloque posterior.
+
+- **Binary COPY** cambia el formato de salida a PostgreSQL. Es independiente del transporte FTB1 de Ferron CSV Input. Admite destinos JDBC CHAR, VARCHAR, LONGVARCHAR, SMALLINT, INTEGER, BIGINT, DATE y BOOLEAN. Usa fechas ISO o valores de fecha de Java y booleanos true o false. Si el controlador informa BIT, el tipo queda fuera de esta lista. Para NUMERIC y DECIMAL deja la casilla desactivada y usa COPY en CSV.
+- **Double buffer** funciona con ambos formatos. Mientras un hilo envía un bloque, otro prepara el siguiente. Con 2048 KiB se reservan 4 MiB por copia del paso para los dos bloques, además de la memoria de codificación y las filas. El paso espera el envío pendiente antes de confirmar o cancelar.
+
+Ambas opciones vienen desactivadas y se guardan como `ferron_binary_copy` y `ferron_double_buffer`. Requieren un intervalo de streaming explícito. La opción **Truncate table** sigue siendo independiente. Consulta los [resultados de las cuatro configuraciones](../pentaho/PERFORMANCE.md#phase-2263---binary-copy-and-double-buffering).
+
 ## Organización del repositorio
 
 | Módulo | Responsabilidad | Dependencias permitidas |
@@ -242,6 +251,7 @@ El plugin usará los controladores disponibles en Pentaho. Si falta el controlad
 | 22.6 | PostgreSQL COPY | Comparar con JDBC usando los datos y controles de la [fase 21](../pentaho/PERFORMANCE.md#phase-21---postgresql-write-paths). Verificar integridad, claves duplicadas y fechas inválidas. |
 | 22.6.1 | COPY continuo | Separar lotes e intervalos de commit y medir transferencia, cierre y control transaccional. |
 | 22.6.2 | Transferencia COPY | Comparar cinco buffers y medir esperas de PostgreSQL, WAL, memoria y GC. |
+| 22.6.3 | PostgreSQL COPY | COPY binario y doble búfer opcionales con pruebas de integridad y rendimiento. |
 | 22.7 | MySQL y MariaDB | Validar cada controlador por separado. Probar carga masiva con permisos habilitados y restringidos sin cambiar la configuración de seguridad del servidor. |
 | 22.8 | SQL Server y Oracle | Validar Bulk Copy y escritura por arreglos cuando el controlador lo permita. Comparar con JDBC y registrar límites de tipos y versiones. |
 | 22.9 | Operaciones por clave | Añadir UPDATE, UPSERT y DELETE. Probar claves simples y compuestas, ausencia de claves y estrategias MERGE solo en motores compatibles. |

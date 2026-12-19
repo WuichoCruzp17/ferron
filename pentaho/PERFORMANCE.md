@@ -1480,3 +1480,25 @@ After building the plugins as in phase 22.6, run the following from the reposito
 ./scripts/pdi/postgres.ps1 -Phase262 -Csv docs/customers.csv -ExpectedDigest 'AAJl1ReRlW073kKTQdBgnSvqQxBkSqajLQCjkUsSQHE='
 python scripts/pdi/export_phase262.py target/<run-directory> target/phase262.csv
 ```
+
+## Phase 22.6.3 - Binary COPY and double buffering
+
+Each of three rounds loaded the same 2,000,000 customers into isolated PostgreSQL 17 with four output configurations in varying order. All 12 runs used Java 8, PDI 8.3, one COPY transaction, 10,000-row output batches and 2,048 KiB per buffer. Separate duplicate-key and invalid-date tests with binary double buffering each left zero rows after rollback. All 12 successful loads produced the expected database SHA-256 digest. [Per-run metrics](../docs/benchmark/phase22-6-3-postgres.csv) include server wait samples, WAL growth and JVM measurements.
+
+| Format | Buffers | Round 1 ms | Round 2 ms | Round 3 ms | Median ms | Rows/s | Median encode ms | Median send ms | Median wait ms |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| CSV | 1 | 23,167 | 25,102 | 22,829 | 23,167 | 86,330 | 2,750 | 10,482 | 0 |
+| CSV | 2 | 23,143 | 22,480 | 25,812 | 23,143 | 86,419 | 2,613 | 20,031 | 13,020 |
+| BINARY | 1 | 19,906 | 18,028 | 23,478 | 19,906 | 100,472 | 4,290 | 7,345 | 0 |
+| BINARY | 2 | 18,664 | 17,758 | 21,020 | 18,664 | 107,158 | 4,482 | 10,897 | 6,142 |
+
+Throughput is 2,000,000 divided by median elapsed seconds. Binary COPY with two buffers reduced median time by 19.4% versus single-buffer CSV. Binary sent 413,199,926 bytes in 198 writes, compared with 394,088,801 bytes in 188 writes for CSV. The binary format increased payload size by 4.8% for this text-heavy dataset.
+
+With two buffers, sendMs measures driver writes on the worker thread and waitMs measures how long the producer waited for outstanding writes. Sending overlaps encoding. Adding these counters would double-count time. With one buffer, writes are synchronous and waitMs is zero. Repeat on the target system before choosing a buffer strategy.
+
+To reproduce after building both plugins, run the following commands with the printed run directory.
+
+```powershell
+./scripts/pdi/postgres.ps1 -Phase263 -Csv docs/customers.csv -ExpectedDigest 'AAJl1ReRlW073kKTQdBgnSvqQxBkSqajLQCjkUsSQHE='
+python scripts/pdi/export_phase262.py target/<run-directory> target/phase263.csv
+```

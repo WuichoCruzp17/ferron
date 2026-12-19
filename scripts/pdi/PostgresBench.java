@@ -158,6 +158,12 @@ public class PostgresBench {
             if (Boolean.getBoolean("bench.phase262"))
                 xml = xml.replace("</ferron_write_mode>", "</ferron_write_mode><ferron_stream_buffer_kib>"
                         + Integer.getInteger("bench.kib", 256) + "</ferron_stream_buffer_kib>");
+            if (Boolean.getBoolean("bench.phase263")) {
+                String variant = System.getProperty("bench.variant");
+                xml = xml.replace("</ferron_write_mode>", "</ferron_write_mode><ferron_binary_copy>"
+                        + (variant.startsWith("binary") ? "Y" : "N") + "</ferron_binary_copy><ferron_double_buffer>"
+                        + (variant.endsWith("double") ? "Y" : "N") + "</ferron_double_buffer>");
+            }
             // Let PostgreSQL reject the malformed date, bypassing input date parsing.
             if (mode.equals("invaliddate")) xml = xml.replace("\"dataType\": \"date\"", "\"dataType\": \"string\"")
                     .replace("\"format\": \"yyyy-MM-dd\",", "");

@@ -137,11 +137,11 @@ public final class PdiWriteSession implements AutoCloseable, WriteStrategy {
         });
     }
 
-    StreamingWrite.Stream openStream(int commitRows, int bufferKiB) throws KettleException {
+    StreamingWrite.Stream openStream(int commitRows, int bufferKiB, boolean binary, boolean doubleBuffer) throws KettleException {
         if (transaction != WritePlan.Transaction.WRITER_MANAGED || !(writer instanceof StreamingWrite))
             throw new KettleException("Streaming requires a compatible BULK writer and a dedicated connection");
-        try { return ((StreamingWrite)writer).openStream(commitRows, bufferKiB); }
-        catch (Exception e) { throw new KettleException("Cannot open COPY stream. Check driver and commit interval."); }
+        try { return ((StreamingWrite)writer).openStream(commitRows, bufferKiB, binary, doubleBuffer); }
+        catch (Exception e) { throw new KettleException("Cannot open COPY stream. Check driver, commit interval and supported column types. For numeric/decimal use CSV."); }
     }
 
     String catalog() {

@@ -36,10 +36,15 @@ public final class PostgresCopy implements WriteSelection.BulkProvider<Object> {
                 }
 
                 @Override public StreamingWrite.Stream openStream(int commitRows, int bufferKiB) throws Exception {
+                    return openStream(commitRows, bufferKiB, false, false);
+                }
+
+                @Override public StreamingWrite.Stream openStream(int commitRows, int bufferKiB,
+                        boolean binary, boolean doubleBuffer) throws Exception {
                     if (plan.transaction != WritePlan.Transaction.WRITER_MANAGED)
                         throw new IllegalStateException("Dedicated connection required");
-                    return new CopyStream(owner, CopyStream.channel(manager, getCopy.getReturnType(), sql(plan), this::initializeOnce),
-                            types, commitRows, bufferKiB);
+                    return new CopyStream(owner, CopyStream.channel(manager, getCopy.getReturnType(), sql(plan, binary), this::initializeOnce),
+                            types, commitRows, bufferKiB, binary, doubleBuffer);
                 }
             };
         } catch (NoSuchMethodException absent) {
@@ -54,10 +59,15 @@ public final class PostgresCopy implements WriteSelection.BulkProvider<Object> {
     }
 
     static String sql(WritePlan plan) {
+        return sql(plan, false);
+    }
+
+    private static String sql(WritePlan plan, boolean binary) {
         StringJoiner columns = new StringJoiner(",");
         for (WritePlan.Column c : plan.columns) columns.add(quote(c.target));
         return "COPY " + (plan.schema == null ? "" : quote(plan.schema) + ".") +
-                quote(plan.table) + " (" + columns + ") FROM STDIN WITH (FORMAT CSV, ENCODING 'UTF8')";
+                quote(plan.table) + " (" + columns + ") FROM STDIN WITH (FORMAT " +
+                (binary ? "BINARY" : "CSV") + ", ENCODING 'UTF8')";
     }
 
     interface Transfer { long send(InputStream input) throws Exception; }

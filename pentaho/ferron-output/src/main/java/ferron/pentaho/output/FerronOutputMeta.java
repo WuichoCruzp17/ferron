@@ -22,6 +22,7 @@ public final class FerronOutputMeta extends TableOutputMeta {
     @Override public void setDefault() {
         super.setDefault();
         mode = Mode.AUTO;
+        binaryCopy = doubleBuffer = false;
         bufferKiB = 256;
         commitRows = "";
         setTableName("");
@@ -40,6 +41,9 @@ public final class FerronOutputMeta extends TableOutputMeta {
 
     private static final String BUFFER = "ferron_stream_buffer_kib";
     int bufferKiB = 256;
+    private static final String BINARY = "ferron_binary_copy";
+    private static final String DOUBLE = "ferron_double_buffer";
+    boolean binaryCopy, doubleBuffer;
 
     private static int buffer(String value) throws KettleXMLException {
         if (value == null || value.trim().isEmpty()) return 256;
@@ -56,11 +60,14 @@ public final class FerronOutputMeta extends TableOutputMeta {
 
     @Override public String getXML() {
         return super.getXML() + XMLHandler.addTagValue(KEY, mode.name()) + XMLHandler.addTagValue(COMMIT, commitRows)
-                + XMLHandler.addTagValue(BUFFER, Integer.toString(bufferKiB));
+                + XMLHandler.addTagValue(BUFFER, Integer.toString(bufferKiB))
+                + XMLHandler.addTagValue(BINARY, binaryCopy) + XMLHandler.addTagValue(DOUBLE, doubleBuffer);
     }
 
     @Override public void loadXML(Node node, List<DatabaseMeta> db, IMetaStore store) throws KettleXMLException {
         super.loadXML(node, db, store);
+        binaryCopy = "Y".equalsIgnoreCase(XMLHandler.getTagValue(node, BINARY));
+        doubleBuffer = "Y".equalsIgnoreCase(XMLHandler.getTagValue(node, DOUBLE));
         bufferKiB = buffer(XMLHandler.getTagValue(node, BUFFER));
         commitRows = java.util.Objects.toString(XMLHandler.getTagValue(node, COMMIT), "").trim();
         mode = parse(XMLHandler.getTagValue(node, KEY));
@@ -69,6 +76,8 @@ public final class FerronOutputMeta extends TableOutputMeta {
     @Override public void saveRep(Repository repo, IMetaStore store, ObjectId trans, ObjectId step)
             throws KettleException {
         super.saveRep(repo, store, trans, step);
+        repo.saveStepAttribute(trans, step, BINARY, binaryCopy);
+        repo.saveStepAttribute(trans, step, DOUBLE, doubleBuffer);
         repo.saveStepAttribute(trans, step, BUFFER, Integer.toString(bufferKiB));
         repo.saveStepAttribute(trans, step, COMMIT, commitRows);
         repo.saveStepAttribute(trans, step, KEY, mode.name());
@@ -77,6 +86,8 @@ public final class FerronOutputMeta extends TableOutputMeta {
     @Override public void readRep(Repository repo, IMetaStore store, ObjectId step, List<DatabaseMeta> db)
             throws KettleException {
         super.readRep(repo, store, step, db);
+        binaryCopy = repo.getStepAttributeBoolean(step, BINARY);
+        doubleBuffer = repo.getStepAttributeBoolean(step, DOUBLE);
         bufferKiB = buffer(repo.getStepAttributeString(step, BUFFER));
         commitRows = java.util.Objects.toString(repo.getStepAttributeString(step, COMMIT), "").trim();
         mode = parse(repo.getStepAttributeString(step, KEY));

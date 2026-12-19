@@ -55,8 +55,14 @@ public class OutputIntegrationTest {
         String withInterval = configured.replace("<ferron_stream_buffer_kib>256",
                 "<ferron_stream_buffer_kib>4096").replaceFirst("(?s)<ferron_stream_commit[^>]*>.*?</ferron_stream_commit>|<ferron_stream_commit\\s*/>",
                 "<ferron_stream_commit>100000</ferron_stream_commit>");
+        for (String key : new String[]{"ferron_binary_copy","ferron_double_buffer"}) {
+            if (!configured.contains("<" + key + ">N</" + key + ">")) throw new AssertionError(key);
+            withInterval = withInterval.replace("<" + key + ">N", "<" + key + ">Y");
+        }
         Files.write(file, withInterval.getBytes(UTF_8));
         TransMeta streaming = new TransMeta(file.toString());
+        for (String key : new String[]{"ferron_binary_copy","ferron_double_buffer"})
+            if (!streaming.getXML().contains("<" + key + ">Y</" + key + ">")) throw new AssertionError(key);
         if (!streaming.getXML().contains("<ferron_stream_buffer_kib>4096</ferron_stream_buffer_kib>"))
             throw new AssertionError("Buffer size lost");
         if (!streaming.getXML().contains("<ferron_stream_commit>100000</ferron_stream_commit>"))
@@ -122,6 +128,8 @@ public class OutputIntegrationTest {
                 if (combo.indexOf("2048") >= 0) combo.setText("2048");
                 if (combo.indexOf("JDBC") >= 0) combo.setText("JDBC");
             }
+            if (button(shell, "Binary COPY").getSelection() || button(shell, "Double buffer").getSelection())
+                throw new AssertionError("Stream options should default to off");
             Button truncate = button(shell, "Truncate table");
             if (truncate.getSelection()) throw new AssertionError("Unexpected truncate");
             truncate.setSelection(true);

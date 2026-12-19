@@ -11,9 +11,11 @@ param(
     [switch]$Phase26,
     [switch]$Phase261,
     [switch]$Phase262,
+    [switch]$Phase263,
     [switch]$TestTruncate
 )
 $ErrorActionPreference = 'Stop'
+if ($Phase263) { $Phase262 = $true }
 if ($Phase262 -and $TestTruncate) { throw 'Choose one benchmark suite' }
 if ($Phase262 -or $TestTruncate) { $Phase261 = $true }
 if ($Phase261) { $Phase26 = $true }
@@ -86,13 +88,26 @@ try {
         $modes = @('stream_10000') * $sizes.Count
         'round,position,buffer_kib,rows,elapsed_ms,sha256_base64' | Set-Content -Encoding Ascii "$dir/results.csv"
     }
+    if ($Phase263) {
+        $width = 4
+        $variants = @('csv_single','binary_single','csv_double','binary_double',
+                      'binary_single','binary_double','csv_single','csv_double',
+                      'csv_double','csv_single','binary_double','binary_single')
+        $sizes = @(2048) * $variants.Count
+        $modes = @('stream_10000') * $variants.Count
+        'round,position,variant,rows,elapsed_ms,sha256_base64' | Set-Content -Encoding Ascii "$dir/results.csv"
+    }
     $modes += @('duplicate','invaliddate')
     $run = 0
     foreach ($mode in $modes) {
         $run++
         $log = "$dir\$mode-$run.log"
         if ($Phase262 -and $run -le $sizes.Count) { $kib = $sizes[$run-1] }
-        $opts = @($heap,"-Dbench.phase262=$Phase262","-Dbench.kib=$kib","-Dbench.truncate=$TestTruncate","-Dbench.phase261=$Phase261","-Dbench.phase26=$Phase26","-Dbench.phase21=$Phase21","-DKETTLE_HOME=$dir","-DKETTLE_PLUGIN_BASE_FOLDERS=$dir\plugins",'-cp',"$dir;$libs",
+        $format = 'csv_single'
+        if ($Phase263) {
+            $format = if ($run -le $variants.Count) { $variants[$run-1] } else { 'binary_double' }
+        }
+        $opts = @($heap,"-Dbench.phase263=$Phase263","-Dbench.variant=$format","-Dbench.phase262=$Phase262","-Dbench.kib=$kib","-Dbench.truncate=$TestTruncate","-Dbench.phase261=$Phase261","-Dbench.phase26=$Phase26","-Dbench.phase21=$Phase21","-DKETTLE_HOME=$dir","-DKETTLE_PLUGIN_BASE_FOLDERS=$dir\plugins",'-cp',"$dir;$libs",
             'PostgresBench',$mode,$Rows,$dir,$marker,$run) | ForEach-Object { '"' + $_ + '"' }
         $java = Start-Process -FilePath "$JdkHome\bin\java.exe" -WindowStyle Hidden -PassThru -Wait -ArgumentList $opts -RedirectStandardOutput $log -RedirectStandardError "$log.err"
         if ($Phase26 -and $mode -notlike 'rewrite*') {
@@ -127,7 +142,7 @@ try {
         if ($Phase21) {
             $round = 1 + [Math]::Floor(($run-1)/$width)
             $position = 1 + (($run-1)%$width)
-            $variant = if ($Phase262) { $kib } else { $mode }
+            $variant = if ($Phase263) { $format } elseif ($Phase262) { $kib } else { $mode }
             "$round,$position,$variant,$Rows,$($line.Split(' ')[2]),$hash" | Add-Content -Encoding Ascii "$dir/results.csv"
         }
         Write-Output $line

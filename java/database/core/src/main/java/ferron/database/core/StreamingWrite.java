@@ -13,6 +13,12 @@ public interface StreamingWrite {
         return openStream(commitRows);
     }
 
+    default Stream openStream(int commitRows, int bufferKiB, boolean binary, boolean doubleBuffer)
+            throws Exception {
+        if (binary || doubleBuffer) throw new UnsupportedOperationException("Unsupported stream options");
+        return openStream(commitRows, bufferKiB);
+    }
+
     interface Stream extends AutoCloseable {
         long accept(List<Object[]> mappedRows, BooleanSupplier stopped) throws Exception;
         long finish(BooleanSupplier stopped) throws Exception;

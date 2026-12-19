@@ -24,7 +24,7 @@ public final class FerronOutputDialog extends BaseStepDialog implements StepDial
     private CCombo connection;
     private Combo schema, table, mode;
     private Combo buffer;
-    private Button truncate;
+    private Button truncate, binaryCopy, doubleBuffer;
     private Text name, batch, interval;
     private Table mapping;
     private final List<TableEditor> editors = new ArrayList<>();
@@ -158,6 +158,11 @@ public final class FerronOutputDialog extends BaseStepDialog implements StepDial
             } catch (NumberFormatException e) { message("Use 0, a positive row count or blank."); return; }
         }
         model.setTruncateTable(truncate.getSelection());
+        if (period.isEmpty() && (binaryCopy.getSelection() || doubleBuffer.getSelection())) {
+            message("Set Stream commit (rows) for binary COPY or double buffering."); return;
+        }
+        model.binaryCopy = binaryCopy.getSelection();
+        model.doubleBuffer = doubleBuffer.getSelection();
         model.bufferKiB = Integer.parseInt(buffer.getText());
         model.commitRows = period;
         model.mode = Mode.valueOf(mode.getText());
@@ -203,6 +208,15 @@ public final class FerronOutputDialog extends BaseStepDialog implements StepDial
         field("Stream buffer (KiB)", buffer, Integer.toString(model.bufferKiB));
         buffer.setToolTipText("Applies only to streaming COPY with Stream commit set.");
         new Label(shell, SWT.NONE);
+        binaryCopy = new Button(shell, SWT.CHECK);
+        binaryCopy.setText("Binary COPY");
+        binaryCopy.setSelection(model.binaryCopy);
+        binaryCopy.setToolTipText("PostgreSQL streaming only. Text, integers, date and boolean.");
+        doubleBuffer = new Button(shell, SWT.CHECK);
+        doubleBuffer.setText("Double buffer");
+        doubleBuffer.setSelection(model.doubleBuffer);
+        doubleBuffer.setToolTipText("Overlap encoding and ordered delivery. Uses two stream buffers.");
+        new Label(shell, SWT.NONE);
         truncate = new Button(shell, SWT.CHECK);
         truncate.setText("Truncate table");
         truncate.setSelection(model.truncateTable());
@@ -231,7 +245,7 @@ public final class FerronOutputDialog extends BaseStepDialog implements StepDial
         button(actions, "OK", this::save);
         button(actions, "Cancel", shell::dispose);
         shell.addListener(SWT.Dispose, e -> editors.forEach(TableEditor::dispose));
-        shell.setSize(740, 640);
+        shell.setSize(760, 670);
         shell.setMinimumSize(550, 410);
         Display display = shell.getDisplay();
         shell.open();
