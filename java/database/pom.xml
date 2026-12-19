@@ -8,6 +8,9 @@
     <module>core</module>
     <module>jdbc</module>
     <module>adapters/postgresql</module>
+    <module>adapters/local-infile</module>
+    <module>adapters/mysql</module>
+    <module>adapters/mariadb</module>
   </modules>
   <properties>
     <maven.compiler.release>8</maven.compiler.release>

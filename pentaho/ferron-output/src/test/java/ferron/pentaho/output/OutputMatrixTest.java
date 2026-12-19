@@ -16,7 +16,7 @@ import org.pentaho.di.trans.steps.tableoutput.TableOutputMeta;
 /** Only run through output_matrix.py in a disposable working directory. */
 public final class OutputMatrixTest {
     private static final String[] COLUMNS = {"K","TXT","AMOUNT"};
-    private static final String TEXT = "M\u00e9xico, O'Brien";
+    private static final String TEXT = "M\u00e9xico, O'Brien" + (System.getenv("MATRIX_LOCAL") == null ? "" : "\t\\N\n\r");
     private static final BigDecimal MONEY = new BigDecimal("12345.67");
 
     private static void write(DatabaseMeta db, String id, String table, boolean duplicate, boolean text) throws Exception {
@@ -86,6 +86,9 @@ public final class OutputMatrixTest {
                     boolean maria = engine.equals("mariadb");
                     driver=maria ? "org.mariadb.jdbc.Driver" : "com.mysql.cj.jdbc.Driver";
                     url="jdbc:"+engine+"://127.0.0.1:"+port+"/"+marker;
+                    String local = System.getenv("MATRIX_LOCAL");
+                    if (local != null) url += (maria ? "?allowLocalInfile=" : "?allowLoadLocalInfile=")
+                            + !local.equals("driver-off");
                 }
                 break;
             default: throw new IllegalArgumentException();
@@ -131,6 +134,8 @@ public final class OutputMatrixTest {
                 System.out.println(id+" rollback passed");
                 s.executeUpdate("DELETE FROM "+table);
             }
+            if ("enabled".equals(System.getenv("MATRIX_LOCAL")))
+                LocalInfileTest.run(c,s,table,TEXT,MONEY);
             if (failed) throw new AssertionError("Review SQLite decimal results");
         }
     }

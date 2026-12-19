@@ -58,6 +58,8 @@ def server(engine, folder, env):
         else:
             subprocess.run([*args, "--initialize-insecure"], check=True, cwd=folder)
             args.extend(["--no-monitor", "--mysqlx=OFF"])
+        if "MATRIX_LOCAL" in env:
+            args.append("--local-infile=" + ("0" if env["MATRIX_LOCAL"] == "server-off" else "1"))
         root_sql = "" if maria else f"ALTER USER 'root'@'localhost' IDENTIFIED BY '{password}';\n"
         key.write_text(root_sql +
                        f"CREATE DATABASE {marker};\nCREATE USER '{marker}'@'127.0.0.1' IDENTIFIED BY '{password}';\n"
@@ -89,7 +91,7 @@ def server(engine, folder, env):
                         process.wait()
 
 
-def run(engines):
+def run(engines, local=False):
     with tempfile.TemporaryDirectory(dir=TARGET) as tmp:
         root = Path(tmp)
         plugins = root/"plugins"
@@ -99,13 +101,19 @@ def run(engines):
         cp = os.pathsep.join(map(str, [root, plugin/"*", plugin/"lib/*", PDI/"lib/*", PDI/"libswt/win64/*",
                                        TARGET/"mariadb-java-client-3.3.3.jar", TARGET/"mysql-connector-j-8.4.0.jar"]))
         src = ROOT/"pentaho/ferron-output/src/test/java/ferron/pentaho/output/OutputMatrixTest.java"
-        subprocess.run([JDK/"javac", "-encoding", "UTF-8", "-cp", cp, "-d", root, src], check=True)
+        subprocess.run([JDK/"javac", "-encoding", "UTF-8", "-cp", cp, "-d", root, src, src.with_name("LocalInfileTest.java")], check=True)
         failed = []
         report = []
-        for engine in dict.fromkeys(engines):
-            folder = root/engine
+        timings = []
+        cases = ("enabled", "server-off", "driver-off") if local else ("",)
+        for engine, policy in ((e, policy) for policy in cases for e in dict.fromkeys(engines)):
+            case = engine+"-"+policy if policy else engine
+            folder = root/case
             folder.mkdir()
             env = dict(os.environ, MATRIX_MARKER="m"+secrets.token_hex(8))
+            env.pop("MATRIX_LOCAL", None)
+            if policy:
+                env["MATRIX_LOCAL"] = policy
             with server(engine, folder, env):
                 runtime = cp
                 if engine == "sqlite-modern":
@@ -118,8 +126,8 @@ def run(engines):
                     "ferron.pentaho.output.OutputMatrixTest", engine], env=env, cwd=folder,
                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=90)
                 log = result.stdout.decode(errors="replace").replace(env.get("MATRIX_PASSWORD","<unused>"), "***")
-                (TARGET/f"matrix-{engine}.log").write_text(log, encoding="utf8")
-                print(engine, *[s for s in log.splitlines() if s.startswith(("VERSION ", "DISCOVERY ",
+                (TARGET/f"matrix-{case}.log").write_text(log, encoding="utf8")
+                print(case, *[s for s in log.splitlines() if s.startswith(("VERSION ", "DISCOVERY ", "WARNING ", "LOCAL_RESULT ",
                       "TableOutput ", "FerronOutput ")) or "requested=" in s], sep="\n", flush=True)
                 version = re.search(r"^VERSION (.+?) / (.+)$", log, re.M)
                 mode = re.search(r"requested=AUTO selected=(\w+)", log)
@@ -128,11 +136,18 @@ def run(engines):
                 legacy = (engine == "sqlite" and "org.sqlite.Unused.setBigDecimal" in log
                           and "TableOutput decimal failed" in log and "FerronOutput rollback passed" in log
                           and "Review SQLite decimal results" in log)
-                report.append([engine, version[1].strip() if version else "", version[2].strip() if version else "",
+                report.append([case, version[1].strip() if version else "", version[2].strip() if version else "",
                                status("DISCOVERY"), "unsupported" if legacy else status("TableOutput INSERT"),
                                "not run" if legacy else status("TableOutput rollback"),
                                status("FerronOutput INSERT"), status("FerronOutput rollback"),
                                mode[1] if mode else "unknown"])
+                if policy == "enabled":
+                    runs = re.findall(r"LOCAL_RESULT (\d+) (BATCH|BULK) (\d+) (\d+)",log)
+                    if len(runs)!=6 or "WARNING rollback passed" not in log:
+                        failed.append(case+" timing or warnings")
+                    timings.extend((engine,*row) for row in runs)
+                if local and (not mode or mode[1] != ("BULK" if policy == "enabled" else "BATCH")):
+                    failed.append(case+" strategy")
                 if legacy:
                     print("Known limitation: SQLite 3.7.2 native Table Output setBigDecimal unavailable")
                 elif result.returncode or not mode or "unverified" in report[-1]:
@@ -143,6 +158,11 @@ def run(engines):
             writer.writerow(["case","server","driver","discovery","native_insert","native_rollback",
                              "ferron_insert","ferron_rollback","auto"])
             writer.writerows(report)
+        if local:
+            with (TARGET/"local-times.csv").open("w", newline="", encoding="utf8") as handle:
+                writer = csv.writer(handle, lineterminator="\n")
+                writer.writerow(["engine","round","mode","rows","elapsed_us"])
+                writer.writerows(timings)
         if failed:
             raise SystemExit("Failed: "+", ".join(failed))
 
@@ -150,4 +170,8 @@ def run(engines):
 if __name__ == "__main__":
     args = argparse.ArgumentParser()
     args.add_argument("engines", nargs="+", choices=("mariadb","sqlite-modern","sqlite-text","h2","hsqldb","derby","sqlite","postgres","mysql"))
-    run(args.parse_args().engines)
+    args.add_argument("--local", action="store_true")
+    opts = args.parse_args()
+    if opts.local and set(opts.engines) - {"mysql", "mariadb"}:
+        args.error("--local requires mysql or mariadb")
+    run(opts.engines, opts.local)

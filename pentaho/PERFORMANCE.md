@@ -1532,3 +1532,18 @@ Run on Windows with Python 3.12, the phase 22.6.3 prerequisites and Windows logi
 py -3.12 -B scripts/pdi/export_phase264.py target/<run-directory> target/resources.csv
 py -3.12 -B scripts/pdi/test_phase264.py
 ```
+
+## Phase 22.12 - MySQL and MariaDB local loads
+
+The [permission matrix](../docs/benchmark/phase22-12-local.csv) exercises PDI 8.3 on Windows with Java 8 and isolated InnoDB tables. AUTO selected BULK when both sides permitted LOCAL and BATCH when either side disabled it. Each case verified mapped fields, inserted data and duplicate-key rollback. Both enabled cases also rejected an oversized string and rolled back both rows. The package does not include either JDBC driver.
+
+The [timing test](ferron-output/src/test/java/ferron/pentaho/output/LocalInfileTest.java) used the selected Ferron writers directly on the same local connection. Each mode received a 1,000-row warm-up, then three alternating rounds of 10,000 rows in ten transactions. Each row contained an integer, escaped text and a decimal. Timing includes projection, encoding, driver calls and commits. It excludes source reading, PDI initialization, strategy selection, verification and cleanup. Every stored row was checked after each run. [Raw timings in microseconds](../docs/benchmark/phase22-12-times.csv).
+
+| Engine | Mode | Round 1 ms | Round 2 ms | Round 3 ms | Median ms | Rows/s |
+|---|---|---:|---:|---:|---:|---:|
+| MySQL 8.2.0 | BATCH | 1795.521 | 1687.542 | 1740.069 | 1740.069 | 5,747 |
+| MySQL 8.2.0 | BULK | 225.106 | 220.923 | 217.268 | 220.923 | 45,265 |
+| MariaDB 11.4.5 | BATCH | 105.679 | 66.058 | 60.603 | 66.058 | 151,382 |
+| MariaDB 11.4.5 | BULK | 77.792 | 63.138 | 63.039 | 63.138 | 158,383 |
+
+Throughput is 10,000 divided by median elapsed seconds. MySQL Connector/J 8.4.0 used its default batch settings without explicit statement rewriting. BULK reduced median time by 87.3% in that configuration. MariaDB Connector/J 3.3.3 showed a 4.4% reduction and BATCH was faster in the last round. Repeat with representative data, network conditions and driver settings before choosing a fixed mode. These measurements compare Ferron strategies within each engine.
