@@ -116,4 +116,53 @@ class WriteSelectionTest {
             assertThrows(SQLFeatureNotSupportedException.class, () -> choose(db, mode));
         assertEquals(0, count());
     }
+
+    private Connection batchProbeFailure(Throwable failure) throws SQLException {
+        DatabaseMetaData md = db.getMetaData();
+        ClassLoader loader = getClass().getClassLoader();
+        return (Connection)Proxy.newProxyInstance(loader, new Class<?>[]{Connection.class}, (p,m,a) -> {
+            if (!m.getName().equals("getMetaData")) return invoke(db,m,a);
+            return Proxy.newProxyInstance(loader, new Class<?>[]{DatabaseMetaData.class}, (x,method,args) -> {
+                if (method.getName().equals("supportsBatchUpdates")) throw failure;
+                return invoke(md,method,args);
+            });
+        });
+    }
+
+    @Test void unavailableBatchMetadataFallsBackOnlyInAuto() throws Exception {
+        for (Throwable failure : new Throwable[]{new AbstractMethodError(), new SQLFeatureNotSupportedException(),
+                new SQLException("Unsupported", "0A000")}) {
+            Connection c = batchProbeFailure(failure);
+            WriteSelection selection = choose(c, AUTO);
+            assertEquals(JDBC, selection.mode);
+            assertEquals(WriteSelection.Reason.INDIVIDUAL_ONLY, selection.reason);
+            assertThrows(SQLFeatureNotSupportedException.class, () -> choose(c, BATCH));
+        }
+        assertEquals(0, count());
+    }
+
+    @Test void connectionFailureIsNotMissingCapability() throws Exception {
+        SQLException failure = new SQLException("Disconnected", "08006");
+        Connection c = batchProbeFailure(failure);
+        assertSame(failure, assertThrows(SQLException.class, () -> choose(c, AUTO)));
+        assertEquals(WriteSelection.Reason.EXPLICIT, choose(c, JDBC).reason);
+        assertEquals(0, count());
+    }
+
+    @Test void respectStreamingAndTruncateBeforeDml() throws Exception {
+        Connection c = pool(true, true);
+        int[] types = { Types.INTEGER };
+        List<WriteSelection.BulkProvider<?>> adapters = Collections.singletonList(provider);
+        assertEquals(WriteSelection.Reason.BULK_AVAILABLE, choose(c,AUTO).reason);
+        WriteSelection fallback = WriteSelection.select(c, plan, types, 2, AUTO, adapters, false, true);
+        assertEquals(BATCH, fallback.mode);
+        assertEquals(WriteSelection.Reason.DRIVER_BATCH, fallback.reason);
+        assertThrows(SQLFeatureNotSupportedException.class, () ->
+                WriteSelection.select(c, plan, types, 2, BULK, adapters, false, true));
+        for (WriteSelection.Mode mode : WriteSelection.Mode.values())
+            assertThrows(SQLFeatureNotSupportedException.class, () ->
+                    WriteSelection.select(c, plan, types, 2, mode, adapters, true, false));
+        assertEquals(0, attempts);
+        assertEquals(0, count());
+    }
 }

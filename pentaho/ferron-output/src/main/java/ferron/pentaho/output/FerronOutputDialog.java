@@ -1,6 +1,8 @@
 package ferron.pentaho.output;
 
 import ferron.database.jdbc.JdbcDialect;
+import ferron.database.jdbc.WriteSelection;
+import ferron.database.core.WritePlan;
 import ferron.database.jdbc.WriteSelection.Mode;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -66,6 +68,7 @@ public final class FerronOutputDialog extends BaseStepDialog implements StepDial
         CCombo combo = new CCombo(mapping, SWT.BORDER);
         combo.setItems(names);
         combo.setText(source);
+        combo.addModifyListener(e -> connectionStatus.setText(""));
         TableEditor editor = new TableEditor(mapping);
         editor.grabHorizontal = true;
         editor.setEditor(combo, item, 1);
@@ -75,6 +78,45 @@ public final class FerronOutputDialog extends BaseStepDialog implements StepDial
     private String[] inputs() {
         try { return transformation.getPrevStepFields(original).getFieldNames(); }
         catch (Exception e) { return new String[0]; }
+    }
+
+    private void checkMode(java.sql.Connection c, String namespace) throws java.sql.SQLException {
+        if (transformation.isUsingUniqueConnections()) {
+            connectionStatus.setText("Shared transaction. Check the selected mode in the execution log.");
+            return;
+        }
+        List<WritePlan.Column> columns = new ArrayList<>();
+        List<String> targets = new ArrayList<>();
+        for (int i = 0; i < editors.size(); i++) {
+            if (((CCombo)editors.get(i).getEditor()).getText().isEmpty()) continue;
+            String target = mapping.getItem(i).getText(0);
+            columns.add(new WritePlan.Column(columns.size(), target));
+            targets.add(target);
+        }
+        if (columns.isEmpty()) {
+            connectionStatus.setText("Map at least one field before checking the mode.");
+            return;
+        }
+        String destination = transformation.environmentSubstitute(table.getText());
+        int[] types = Destination.types(c, namespace, destination, targets.toArray(new String[0]));
+        WritePlan plan = new WritePlan(namespace.isEmpty() ? null : namespace, destination, columns,
+                WritePlan.Transaction.WRITER_MANAGED);
+        Mode requested = Mode.valueOf(mode.getText());
+        try {
+            int size = Integer.parseInt(transformation.environmentSubstitute(batch.getText()));
+            if (size < 1) throw new NumberFormatException();
+            if (interval.getText().trim().isEmpty() && (binaryCopy.getSelection() || doubleBuffer.getSelection())) {
+                connectionStatus.setText("Set Stream commit for binary COPY or double buffering.");
+                return;
+            }
+            WriteSelection choice = PdiWriteSession.choose(c, plan, types, size, requested,
+                    !interval.getText().trim().isEmpty(), truncate.getSelection());
+            connectionStatus.setText("Mode preview: " + requested + " -> " + choice.mode + " (" + choice.reason + ")");
+        } catch (org.pentaho.di.core.exception.KettleException failure) {
+            connectionStatus.setText(failure.getMessage().trim());
+        } catch (NumberFormatException invalid) {
+            connectionStatus.setText("Enter a positive batch size.");
+        }
     }
 
     private void inspect(String mode) {
@@ -89,6 +131,8 @@ public final class FerronOutputDialog extends BaseStepDialog implements StepDial
             String namespace = transformation.environmentSubstitute(schema.getText());
             if (mode.equals("test")) {
                 connectionStatus.setText("Connection successful.");
+            } else if (mode.equals("mode")) {
+                checkMode(c, namespace);
             } else if (mode.equals("fields")) {
                 Set<String> fields = Destination.columns(c, namespace,
                         transformation.environmentSubstitute(table.getText())).keySet();
@@ -211,7 +255,8 @@ public final class FerronOutputDialog extends BaseStepDialog implements StepDial
         mode = new Combo(shell, SWT.READ_ONLY);
         for (Mode value : Mode.values()) mode.add(value.name());
         field("Write mode", mode, model.mode.name());
-        new Label(shell, SWT.NONE);
+        button(shell, "Check mode", () -> inspect("mode"))
+                .setToolTipText("Preview strategy for mapped columns. Does not write rows or test COPY encoding.");
         field("Batch size", batch = new Text(shell, SWT.BORDER), model.getCommitSize());
         button(shell, "Get fields", () -> inspect("fields"));
         field("Stream commit (rows)", interval = new Text(shell, SWT.BORDER), model.commitRows);
@@ -234,6 +279,10 @@ public final class FerronOutputDialog extends BaseStepDialog implements StepDial
         truncate = new Button(shell, SWT.CHECK);
         truncate.setText("Truncate table");
         truncate.setSelection(model.truncateTable());
+        for (Control control : new Control[]{schema, table, mode, batch, interval})
+            control.addListener(SWT.Modify, e -> connectionStatus.setText(""));
+        for (Button option : new Button[]{truncate, binaryCopy, doubleBuffer})
+            option.addListener(SWT.Selection, e -> connectionStatus.setText(""));
         Label warning = new Label(shell, SWT.WRAP);
         warning.setLayoutData(new GridData(SWT.FILL, SWT.CENTER, true, false, 2, 1));
         warning.setText("Removes all existing rows before the first write on every run. Some databases commit immediately.");

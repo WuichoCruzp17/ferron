@@ -108,18 +108,24 @@ public final class PdiWriteSession implements AutoCloseable, WriteStrategy {
         return false;
     }
 
-    WriteSelection.Mode select(WritePlan plan, WriteSelection.Mode mode) throws KettleException {
+    WriteSelection select(WritePlan plan, WriteSelection.Mode mode, boolean streaming, boolean truncate)
+            throws KettleException {
+        WriteSelection choice = choose(database.getConnection(), plan, sqlTypes, batchSize, mode, streaming, truncate);
+        writer = choice.strategy;
+        return choice;
+    }
+
+    static WriteSelection choose(Connection connection, WritePlan plan, int[] sqlTypes, int batchSize,
+                                 WriteSelection.Mode mode, boolean streaming, boolean truncate) throws KettleException {
         try {
             List<WriteSelection.BulkProvider<?>> providers = new ArrayList<>();
             if (mode == WriteSelection.Mode.AUTO || mode == WriteSelection.Mode.BULK)
                 for (WriteSelection.BulkProvider<?> provider : ServiceLoader.load(
                         WriteSelection.BulkProvider.class, PdiWriteSession.class.getClassLoader()))
                     providers.add(provider);
-            WriteSelection choice = WriteSelection.select(database.getConnection(), plan, sqlTypes,
-                    batchSize, mode, providers);
-            writer = choice.strategy;
-            return choice.mode;
+            return WriteSelection.select(connection, plan, sqlTypes, batchSize, mode, providers, streaming, truncate);
         } catch (SQLException | ServiceConfigurationError | LinkageError error) {
+            if (streaming) throw new KettleException("Streaming requires a dedicated compatible BULK writer. Clear stream options for automatic JDBC selection.");
             throw new KettleException("Cannot select " + mode + ". Check transaction, driver and installed adapters.");
         }
     }

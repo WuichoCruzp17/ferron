@@ -1,6 +1,7 @@
 package ferron.pentaho.output;
 
 import ferron.database.core.*;
+import ferron.database.jdbc.WriteSelection;
 import java.util.*;
 import org.pentaho.di.core.exception.KettleException;
 import org.pentaho.di.core.row.*;
@@ -47,7 +48,8 @@ public final class FerronOutput extends BaseStep implements StepInterface {
         catalog = session.catalog();
         plan = new WritePlan(schema == null || schema.isEmpty() ? null : schema,
                 table, columns, session.transaction());
-        logBasic("Ferron INSERT requested=" + m.mode + " selected=" + session.select(plan, m.mode));
+        WriteSelection choice = session.select(plan, m.mode, !m.commitRows.isEmpty(), m.truncateTable());
+        logBasic("Ferron INSERT requested=" + m.mode + " selected=" + choice.mode + " reason=" + choice.reason);
         session.configureParameters(fields);
         if (m.truncateTable()) session.truncateBeforeFirstWrite(plan);
         if ((m.binaryCopy || m.doubleBuffer) && m.commitRows.isEmpty())

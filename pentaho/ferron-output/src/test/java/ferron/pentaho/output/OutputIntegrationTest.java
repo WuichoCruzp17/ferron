@@ -76,6 +76,9 @@ public class OutputIntegrationTest {
         if (ferron && Boolean.getBoolean("test.ui")) {
             loaded.setDatabaseMeta(null);
             dialog(saved, loaded);
+            try (ResultSet check = sql.executeQuery("SELECT COUNT(*) FROM ITEMS")) {
+                if (!check.next() || check.getInt(1) != 3) throw new AssertionError("Preview changed data");
+            }
             Files.write(file, saved.getXML().getBytes(UTF_8));
             saved = new TransMeta(file.toString());
             loaded = (TableOutputMeta)saved.findStep("Valid rows").getStepMetaInterface();
@@ -219,6 +222,20 @@ public class OutputIntegrationTest {
             Button truncate = button(shell, "Truncate table");
             if (truncate.getSelection()) throw new AssertionError("Unexpected truncate");
             truncate.setSelection(true);
+            for (Control child : shell.getChildren()) if (child instanceof Combo) {
+                Combo choice = (Combo)child;
+                if (choice.indexOf("JDBC") < 0) continue;
+                for (String requested : new String[]{"AUTO","JDBC"}) {
+                    choice.setText(requested);
+                    button(shell,"Check mode").notifyListeners(SWT.Selection,null);
+                    String expectedMode = requested.equals("AUTO") ? "BATCH" : "JDBC";
+                    boolean found = false;
+                    for (Control label : shell.getChildren())
+                        if (label instanceof Label && ((Label)label).getText().startsWith(
+                                "Mode preview: " + requested + " -> " + expectedMode + " ")) found = true;
+                    if (!found) throw new AssertionError("Incorrect mode preview " + requested);
+                }
+            }
             button(shell, "Get fields").notifyListeners(SWT.Selection, null);
             for (Control c : shell.getChildren()) if (c instanceof Table) {
                 Table grid = (Table)c;
