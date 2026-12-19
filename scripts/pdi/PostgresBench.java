@@ -42,6 +42,36 @@ public class PostgresBench {
         return Base64.getEncoder().encodeToString(sha.digest());
     }
 
+    private static final class Probe {
+        final PreparedStatement lookup;
+        final java.util.List<String> samples = new java.util.concurrent.CopyOnWriteArrayList<>();
+        final Path path;
+        int key;
+
+        Probe(Connection db, Path path) throws SQLException {
+            this.path = path;
+            try (Statement s = db.createStatement()) {
+                s.execute("CREATE TEMP TABLE probe AS SELECT i, md5(i::text) v FROM generate_series(1,10000) i");
+                s.execute("CREATE UNIQUE INDEX ON probe(i)");
+                s.execute("ANALYZE probe");
+            }
+            lookup = db.prepareStatement("SELECT v FROM probe WHERE i=?");
+            for (int i=0; i<20; i++) measure("warmup");
+            samples.clear();
+            samples.add("phase,ms,latency_us");
+        }
+
+        void measure(String phase) throws SQLException {
+            long start = System.nanoTime();
+            lookup.setInt(1, 1 + (key++ * 997) % 10000);
+            try (ResultSet r = lookup.executeQuery()) {
+                if (!r.next() || r.getString(1).length() != 32) throw new SQLException("Lookup failed");
+            }
+            long us = (System.nanoTime() - start) / 1000;
+            samples.add(phase + "," + System.currentTimeMillis() + "," + us);
+        }
+    }
+
     // The benchmark connection is idle while PDI uses its own connection.
     private static final class CopySampler implements AutoCloseable {
         private final java.util.concurrent.ScheduledExecutorService timer =
@@ -61,7 +91,7 @@ public class PostgresBench {
             return ms;
         }
 
-        CopySampler(Connection observer, String table) throws SQLException {
+        CopySampler(Connection observer, String table, Probe probe) throws SQLException {
             this.observer = observer;
             try (Statement s = observer.createStatement();
                  ResultSet r = s.executeQuery("SELECT pg_current_wal_insert_lsn()")) {
@@ -74,8 +104,17 @@ public class PostgresBench {
             timer.scheduleWithFixedDelay(() -> {
                 Runtime vm = Runtime.getRuntime();
                 peakHeap = Math.max(peakHeap, vm.totalMemory() - vm.freeMemory());
-                try (Statement s = observer.createStatement(); ResultSet r = s.executeQuery(sql)) {
-                    while (r.next()) counts.merge(r.getString(1), 1, Integer::sum);
+                try (Statement s = observer.createStatement()) {
+                    if (probe != null) {
+                        probe.measure("load");
+                        try (ResultSet r = s.executeQuery("SELECT count(*) FROM pg_stat_activity WHERE cardinality(pg_blocking_pids(pid)) > 0")) {
+                            r.next();
+                            counts.merge("blockedSessions", r.getInt(1), Integer::sum);
+                        }
+                    }
+                    try (ResultSet r = s.executeQuery(sql)) {
+                        while (r.next()) counts.merge(r.getString(1), 1, Integer::sum);
+                    }
                 } catch (SQLException e) { failure = e; }
             }, 0, 100, java.util.concurrent.TimeUnit.MILLISECONDS);
         }
@@ -191,13 +230,28 @@ public class PostgresBench {
             if (truncate) stmt.executeUpdate("INSERT INTO public." + table +
                     " VALUES (0,'seed','a','b','c','d','e','f','g','h','2024-01-01','i')");
             Trans trans = new Trans(meta);
+            Probe probe = null;
+            if (Boolean.getBoolean("bench.phase264") && !rollbackTest) {
+                probe = new Probe(db, Paths.get(args[2], "probe-" + run + ".csv"));
+                for (int i=0; i<60; i++) {
+                    probe.measure("idle");
+                    Thread.sleep(100);
+                }
+            }
             long elapsed;
             try (CopySampler monitor = Boolean.getBoolean("bench.phase262") && !rollbackTest
-                    ? new CopySampler(db, table) : null) {
+                    ? new CopySampler(db, table, probe) : null) {
+                if (probe != null) probe.samples.add("start," + System.currentTimeMillis() + ",0");
                 long start = System.nanoTime();
                 trans.execute(null);
                 trans.waitUntilFinished();
                 elapsed = (System.nanoTime() - start) / 1000000;
+                if (probe != null) probe.samples.add("end," + System.currentTimeMillis() + ",0");
+            }
+            if (probe != null) {
+                Files.write(probe.path, probe.samples, UTF_8);
+                Files.createFile(Paths.get(args[2], "done-" + run));
+                probe.lookup.close();
             }
             if (rollbackTest) {
                 if (phase26 && trans.findRunThread("Write customers").getLinesRead() != 4001)

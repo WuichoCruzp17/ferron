@@ -12,9 +12,11 @@ param(
     [switch]$Phase261,
     [switch]$Phase262,
     [switch]$Phase263,
+    [switch]$Phase264,
     [switch]$TestTruncate
 )
 $ErrorActionPreference = 'Stop'
+if ($Phase264) { $Phase263 = $true }
 if ($Phase263) { $Phase262 = $true }
 if ($Phase262 -and $TestTruncate) { throw 'Choose one benchmark suite' }
 if ($Phase262 -or $TestTruncate) { $Phase261 = $true }
@@ -93,6 +95,10 @@ try {
         $variants = @('csv_single','binary_single','csv_double','binary_double',
                       'binary_single','binary_double','csv_single','csv_double',
                       'csv_double','csv_single','binary_double','binary_single')
+        if ($Phase264) {
+            $width = 1
+            $variants = @('binary_double','binary_double','binary_double')
+        }
         $sizes = @(2048) * $variants.Count
         $modes = @('stream_10000') * $variants.Count
         'round,position,variant,rows,elapsed_ms,sha256_base64' | Set-Content -Encoding Ascii "$dir/results.csv"
@@ -107,9 +113,16 @@ try {
         if ($Phase263) {
             $format = if ($run -le $variants.Count) { $variants[$run-1] } else { 'binary_double' }
         }
-        $opts = @($heap,"-Dbench.phase263=$Phase263","-Dbench.variant=$format","-Dbench.phase262=$Phase262","-Dbench.kib=$kib","-Dbench.truncate=$TestTruncate","-Dbench.phase261=$Phase261","-Dbench.phase26=$Phase26","-Dbench.phase21=$Phase21","-DKETTLE_HOME=$dir","-DKETTLE_PLUGIN_BASE_FOLDERS=$dir\plugins",'-cp',"$dir;$libs",
+        $opts = @($heap,"-Dbench.phase264=$Phase264","-Dbench.phase263=$Phase263","-Dbench.variant=$format","-Dbench.phase262=$Phase262","-Dbench.kib=$kib","-Dbench.truncate=$TestTruncate","-Dbench.phase261=$Phase261","-Dbench.phase26=$Phase26","-Dbench.phase21=$Phase21","-DKETTLE_HOME=$dir","-DKETTLE_PLUGIN_BASE_FOLDERS=$dir\plugins",'-cp',"$dir;$libs",
             'PostgresBench',$mode,$Rows,$dir,$marker,$run) | ForEach-Object { '"' + $_ + '"' }
-        $java = Start-Process -FilePath "$JdkHome\bin\java.exe" -WindowStyle Hidden -PassThru -Wait -ArgumentList $opts -RedirectStandardOutput $log -RedirectStandardError "$log.err"
+        $profile = $Phase264 -and $mode -eq "stream_10000"
+        $java = Start-Process -FilePath "$JdkHome\bin\java.exe" -WindowStyle Hidden -PassThru -Wait:(!$profile) -ArgumentList $opts -RedirectStandardOutput $log -RedirectStandardError "$log.err"
+        if ($profile) {
+            py -3.12 -B "$PSScriptRoot/process_counters.py" $dir $run $java.Id
+            $sampleExit = $LASTEXITCODE
+            $java.WaitForExit()
+            if ($sampleExit) { throw 'Process monitoring failed' }
+        }
         if ($Phase26 -and $mode -notlike 'rewrite*') {
             $selected = if ($mode -like 'ferron*') { 'BATCH' } else { 'BULK' }
             if (!(Select-String -Path $log -Pattern "selected=$selected")) { Get-Content $log -Tail 15; throw "Expected $selected" }

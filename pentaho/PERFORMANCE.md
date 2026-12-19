@@ -1502,3 +1502,33 @@ To reproduce after building both plugins, run the following commands with the pr
 ./scripts/pdi/postgres.ps1 -Phase263 -Csv docs/customers.csv -ExpectedDigest 'AAJl1ReRlW073kKTQdBgnSvqQxBkSqajLQCjkUsSQHE='
 python scripts/pdi/export_phase262.py target/<run-directory> target/phase263.csv
 ```
+
+## Phase 22.6.4 - Resource use during PostgreSQL COPY
+
+[Per-run results](../docs/benchmark/phase22-6-4-resources.csv) cover three local Windows loads using the phase 22.6.3 binary double-buffer configuration. Each committed 2,000,000 customers in one transaction and matched the expected SHA-256 digest. Duplicate-key and invalid-date checks each left zero rows. The initial process-only series took 15.081, 20.390 and 18.887 seconds. The following series also monitored the Windows logical volume. These separate runs cannot isolate monitoring overhead.
+
+| Run | Load seconds | Idle p95 ms | Concurrent p95 ms | Blocked session observations |
+|---|---:|---:|---:|---:|
+| 1 | 23.916 | 0.521 | 0.655 | 0 |
+| 2 | 37.463 | 0.518 | 0.637 | 0 |
+| 3 | 21.298 | 0.583 | 0.624 | 0 |
+
+The observer warmed up 20 indexed lookups on a separate 10,000-row temporary table, timed 60 idle lookups and repeated them during the transformation with a 100 ms delay. The median of per-run p95 values rose by 116 microseconds (22.3%). Median lookup time went from 412.5 to 380 microseconds. Sampling pg_blocking_pids can miss short waits. This test did not simulate a production workload, a reader on the destination or TRUNCATE. The slowest run had 79 DataFileExtend wait samples versus 6 and 4. This association alone cannot establish the cause.
+
+| Process group | Mean CPU % | Peak CPU % | Mean working set MiB | Peak working set MiB | Read MB | Written MB |
+|---|---:|---:|---:|---:|---:|---:|
+| PDI JVM including observer | 40.59 | 362.72 | 633.54 | 759.54 | 462.52 | 0.23 |
+| Rust worker | 39.71 | 144.68 | 5.63 | 5.86 | 346.47 | 457.23 |
+| Isolated PostgreSQL cluster | 47.01 | 139.51 | 267.12 | 345.73 | 75.81 | 1,816.52 |
+
+Each cell is the median of three run statistics. CPU equals process CPU seconds divided by observed wall seconds times 100. One logical processor at capacity is 100%. Peaks cover individual sampling intervals. The monitor samples roughly every 100 ms during the transformation, excluding digest verification. Deltas use consecutive samples of the same PID and creation time. Short-lived tasks and partial intervals at process startup or exit may be missed. PostgreSQL includes the server and its direct children. Shared resident pages may be counted multiple times. JVM figures cover the benchmark process without the Spoon GUI.
+
+Process I/O includes pipes and other devices. Independently, Windows logical volume counters recorded median reads of 336.01 MB and writes of 1,275.82 MB across all applications on the cluster volume. Caching and deferred writes affect these totals. Median cluster WAL generation was 490.52 MB. These measurements overlap and must not be added. Run-level fields repeat for each role in the CSV.
+
+Run on Windows with Python 3.12, the phase 22.6.3 prerequisites and Windows logical disk counters enabled. Replace the directory placeholder with the printed run folder.
+
+```powershell
+./scripts/pdi/postgres.ps1 -Phase264 -Csv docs/customers.csv -ExpectedDigest 'AAJl1ReRlW073kKTQdBgnSvqQxBkSqajLQCjkUsSQHE='
+py -3.12 -B scripts/pdi/export_phase264.py target/<run-directory> target/resources.csv
+py -3.12 -B scripts/pdi/test_phase264.py
+```
