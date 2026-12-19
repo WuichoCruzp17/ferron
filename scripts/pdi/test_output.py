@@ -14,7 +14,7 @@ src = root / "pentaho/ferron-output/src"
 out = root / "target/pdi-output"
 out.mkdir(parents=True, exist_ok=True)
 jars = []
-for module in ("core", "jdbc", "adapters/postgresql", "adapters/local-infile", "adapters/mysql", "adapters/mariadb"):
+for module in ("core", "jdbc", "adapters/postgresql", "adapters/local-infile", "adapters/mysql", "adapters/mariadb", "adapters/sqlserver"):
     candidates = list((root / "java/database" / module / "target").glob(f"ferron-database-{Path(module).name}-[0-9]*.jar"))
     if len(candidates) != 1:
         raise SystemExit("Build the database modules first and keep one release per module")

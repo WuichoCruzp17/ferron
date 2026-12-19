@@ -1547,3 +1547,14 @@ The [timing test](ferron-output/src/test/java/ferron/pentaho/output/LocalInfileT
 | MariaDB 11.4.5 | BULK | 77.792 | 63.138 | 63.039 | 63.138 | 158,383 |
 
 Throughput is 10,000 divided by median elapsed seconds. MySQL Connector/J 8.4.0 used its default batch settings without explicit statement rewriting. BULK reduced median time by 87.3% in that configuration. MariaDB Connector/J 3.3.3 showed a 4.4% reduction and BATCH was faster in the last round. Repeat with representative data, network conditions and driver settings before choosing a fixed mode. These measurements compare Ferron strategies within each engine.
+
+## Phase 22.13 - SQL Server Bulk Copy
+
+A single Windows-authenticated PDI 8.3 Generic JDBC session used SQL Server 17.0.1000.7, Microsoft JDBC 12.10.2 for Java 8 and a session-local temporary table in tempdb. Ferron selected BULK in AUTO. The comparison used the packaged writers with the same nine mapped fields and connection. Each writer warmed up with 1,000 rows. Three measured rounds alternated order and committed ten batches of 1,000 rows per writer. Every field and row count was verified after each run. [Raw timings in microseconds](../docs/benchmark/phase22-13-sqlserver.csv).
+
+| Ferron mode | Round 1 ms | Round 2 ms | Round 3 ms | Median ms | Rows/s |
+|---|---:|---:|---:|---:|---:|
+| BATCH | 313.743 | 244.316 | 222.639 | 244.316 | 40,931 |
+| BULK | 209.285 | 136.964 | 120.900 | 136.964 | 73,012 |
+
+Throughput equals 10,000 divided by median seconds. BULK reduced median elapsed time by 43.9%. The timer covers projection, conversion, driver calls and commits. It excludes input parsing, Spoon startup, strategy selection, verification and cleanup. These local tempdb results do not predict throughput for persistent tables, remote connections or complete transformations. Duplicate keys and CHECK violations reverted the active batch in both modes.
