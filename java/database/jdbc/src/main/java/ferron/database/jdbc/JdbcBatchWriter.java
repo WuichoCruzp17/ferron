@@ -64,7 +64,7 @@ public final class JdbcBatchWriter implements WriteStrategy, BeforeFirstWrite {
             if (!supports(plan) || (batch && !meta.supportsBatchUpdates()) || !meta.supportsTransactions()
                     || connection.getAutoCommit() != own)
                 throw new WriteFailure(UNSUPPORTED, unsent, null);
-            sql = InsertSql.build(plan, meta.getIdentifierQuoteString());
+            sql = InsertSql.build(plan, JdbcDialect.detect(meta));
         } catch (SQLException e) {
             throw new WriteFailure(WRITE, unsent, e);
         } catch (IllegalArgumentException e) {

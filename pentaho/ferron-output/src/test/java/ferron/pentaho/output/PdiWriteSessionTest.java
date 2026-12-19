@@ -101,6 +101,22 @@ public final class PdiWriteSessionTest {
         try (Connection observer = DriverManager.getConnection(URL, "sa", "");
              Statement sql = observer.createStatement()) {
             sql.execute("CREATE TABLE ITEMS(ID INTEGER PRIMARY KEY)");
+            sql.execute("CREATE SCHEMA S_1");
+            sql.execute("CREATE SCHEMA SX1");
+            sql.execute("CREATE TABLE SX1.WRONG(ID INTEGER)");
+            sql.execute("CREATE TABLE S_1.\"order\"(\"select\" INTEGER)");
+            check(Destination.tables(observer, "S_1").equals(Collections.singleton("order")), "Exact namespace");
+            check(Destination.columns(observer, "S_1", "order").containsKey("select"), "Reserved identifiers");
+            sql.execute("CREATE USER limited PASSWORD 'local'");
+            sql.execute("GRANT INSERT ON ITEMS TO limited");
+            try (Connection limited = DriverManager.getConnection(URL, "limited", "local")) {
+                try {
+                    Destination.columns(limited, "PUBLIC", "ITEMS");
+                    throw new AssertionError("SELECT should be required");
+                } catch (SQLException denied) {
+                    check(denied.getErrorCode() == 90096, "Expected H2 insufficient privileges");
+                }
+            }
             int initial = sessions(observer);
             PdiWriteSession own = open(t);
             check(sessions(observer) == initial + 1, "Dedicated connection opened");

@@ -198,6 +198,17 @@ public class OutputIntegrationTest {
             for (Control child : shell.getChildren())
                 if (child instanceof Label && "Connection successful.".equals(((Label)child).getText())) connected = true;
             if (!connected) throw new AssertionError("Connection test failed");
+            button(shell, "Browse").notifyListeners(SWT.Selection, null);
+            button(shell, "Tables").notifyListeners(SWT.Selection, null);
+            boolean schemaFound = false, tableFound = false;
+            for (Control c : shell.getChildren()) if (c instanceof Combo) {
+                Combo box = (Combo)c;
+                box.setListVisible(false);
+                schemaFound |= box.indexOf("PUBLIC") >= 0;
+                tableFound |= box.indexOf("ITEMS") >= 0;
+            }
+            if (!schemaFound || !tableFound)
+                throw new AssertionError("Browse schema=" + schemaFound + " table=" + tableFound);
             for (Control c : shell.getChildren()) if (c instanceof Combo) {
                 Combo combo = (Combo)c;
                 if (combo.indexOf("2048") >= 0) combo.setText("2048");

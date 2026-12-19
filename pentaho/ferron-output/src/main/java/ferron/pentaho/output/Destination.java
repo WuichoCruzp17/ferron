@@ -1,27 +1,47 @@
 package ferron.pentaho.output;
 
 import java.sql.*;
+import ferron.database.jdbc.JdbcDialect;
 import java.util.*;
 
 final class Destination {
     private Destination() {}
 
-    private static String quote(String id, String q) throws SQLException {
-        if (id == null || id.trim().isEmpty()) throw new SQLException("Missing identifier");
-        if (q == null || q.trim().isEmpty()) {
-            if (!id.matches("[A-Za-z_][A-Za-z0-9_]*")) throw new SQLException("Invalid identifier");
-            return id;
+    static String qualifiedName(Connection c, String schema, String table) throws SQLException {
+        try {
+            return JdbcDialect.detect(c.getMetaData()).table(schema, table);
+        } catch (IllegalArgumentException e) {
+            throw new SQLException("Unsupported table or qualifier", e);
         }
-        String end = q.equals("[") ? "]" : q;
-        if (id.contains(q) || id.contains(end)) throw new SQLException("Invalid identifier");
-        return q + id + end;
     }
 
-    static String qualifiedName(Connection c, String schema, String table) throws SQLException {
-        String q = c.getMetaData().getIdentifierQuoteString();
-        String name = quote(table, q);
-        if (schema != null && !schema.isEmpty()) name = quote(schema, q) + "." + name;
-        return name;
+    static Set<String> tables(Connection c, String qualifier) throws SQLException {
+        DatabaseMetaData md = c.getMetaData();
+        JdbcDialect dialect = JdbcDialect.detect(md);
+        boolean schemas = dialect.namespace == JdbcDialect.Namespace.SCHEMA;
+        boolean catalogs = dialect.namespace == JdbcDialect.Namespace.CATALOG;
+        boolean specified = qualifier != null && !qualifier.isEmpty();
+        if (specified && !schemas && !catalogs) throw new SQLException("No namespace support");
+        String catalog = null;
+        if (catalogs && specified) catalog = qualifier;
+        else if (md.supportsCatalogsInDataManipulation()) catalog = c.getCatalog();
+        String schema = schemas && specified ? qualifier : null;
+        if (schemas && !specified) {
+            try { schema = c.getSchema(); }
+            catch (SQLFeatureNotSupportedException | AbstractMethodError ignored) {
+                // Older drivers may expose only getTables.
+            }
+        }
+        Set<String> names = new TreeSet<>();
+        try (ResultSet rs = md.getTables(catalog, schema, "%", new String[]{"TABLE", "BASE TABLE"})) {
+            while (rs.next()) {
+                if (schema != null && !schema.equals(rs.getString("TABLE_SCHEM"))) continue;
+                String current = rs.getString("TABLE_CAT");
+                if (catalog != null && current != null && !catalog.equals(current)) continue;
+                names.add(rs.getString("TABLE_NAME"));
+            }
+        }
+        return names;
     }
 
     static Map<String,Integer> columns(Connection c, String schema, String table) throws SQLException {

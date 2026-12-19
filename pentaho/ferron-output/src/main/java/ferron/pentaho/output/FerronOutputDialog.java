@@ -1,6 +1,6 @@
 package ferron.pentaho.output;
 
-import java.sql.ResultSet;
+import ferron.database.jdbc.JdbcDialect;
 import ferron.database.jdbc.WriteSelection.Mode;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -109,20 +109,23 @@ public final class FerronOutputDialog extends BaseStepDialog implements StepDial
                 boolean schemas = mode.equals("schemas");
                 Combo box = schemas ? schema : table;
                 String previous = box.getText();
-                try (ResultSet rs = schemas ? c.getMetaData().getSchemas()
-                        : c.getMetaData().getTables(c.getCatalog(), namespace.isEmpty() ? null : namespace,
-                                "%", new String[]{"TABLE"})) {
-                    box.removeAll();
-                    while (rs.next()) {
-                        if (!schemas && !namespace.isEmpty() && !namespace.equals(rs.getString("TABLE_SCHEM"))) continue;
-                        box.add(rs.getString(schemas ? "TABLE_SCHEM" : "TABLE_NAME"));
+                String[] choices;
+                if (schemas) {
+                    JdbcDialect.Namespace kind = JdbcDialect.detect(c.getMetaData()).namespace;
+                    if (kind == JdbcDialect.Namespace.NONE) {
+                        message("This driver uses unqualified tables. Leave Schema / catalog blank.");
+                        return;
                     }
+                    choices = kind == JdbcDialect.Namespace.CATALOG ? db.getCatalogs() : db.getSchemas();
+                } else {
+                    choices = Destination.tables(c, namespace).toArray(new String[0]);
                 }
+                box.setItems(choices == null ? new String[0] : choices);
                 box.setText(previous);
                 box.setListVisible(true);
             }
         } catch (Exception e) {
-            message("Check connection, schema, table name, driver and read permissions.");
+            message("Check connection, schema or catalog, table name, driver and read permissions.");
         } finally {
             db.disconnect();
         }
@@ -201,8 +204,8 @@ public final class FerronOutputDialog extends BaseStepDialog implements StepDial
             if (child instanceof Button)
                 child.addListener(SWT.Selection, e -> connectionStatus.setText(""));
         }
-        field("Schema", schema = new Combo(shell, SWT.DROP_DOWN), model.getSchemaName());
-        button(shell, "Schemas", () -> inspect("schemas"));
+        field("Schema / catalog", schema = new Combo(shell, SWT.DROP_DOWN), model.getSchemaName());
+        button(shell, "Browse", () -> inspect("schemas"));
         field("Table", table = new Combo(shell, SWT.DROP_DOWN), model.getTableName());
         button(shell, "Tables", () -> inspect("tables"));
         mode = new Combo(shell, SWT.READ_ONLY);
