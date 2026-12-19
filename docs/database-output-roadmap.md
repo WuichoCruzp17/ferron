@@ -1,6 +1,6 @@
 # Ferron Database Output · Fase 22
 
-**Estado** - Fases 22.1 a 22.6.3 completadas. Las fases 22.7 a 22.11 siguen pendientes.
+**Estado** - Fases 22.1 a 22.13 completadas. Las fases 22.14 a 22.18 siguen pendientes.
 
 El objetivo es escribir filas de cualquier paso de Pentaho Data Integration (PDI) mediante una conexión configurada en Kettle. Una aplicación Java también podrá usar el motor de escritura sin instalar Pentaho. El primer caso será INSERT por lotes con JDBC. La compatibilidad con cada combinación de controlador, motor y plataforma se publicará después de probarla.
 
@@ -188,6 +188,117 @@ Para probar en Spoon con PostgreSQL, usa una conexión dedicada, selecciona **BU
 
 Ambas opciones vienen desactivadas y se guardan como `ferron_binary_copy` y `ferron_double_buffer`. Requieren un intervalo de streaming explícito. La opción **Truncate table** sigue siendo independiente. Consulta los [resultados de las cuatro configuraciones](../pentaho/PERFORMANCE.md#phase-2263---binary-copy-and-double-buffering).
 
+## Fase 22.7 · Conexiones de Spoon
+
+En **Ferron Database Output**, selecciona la conexión en **Connection**. Si solo hay una, se selecciona automáticamente. Si hay varias, el paso conserva la selección guardada o espera a que elijas una. **New**, **Edit** y **Wizard** pertenecen al selector nativo de PDI. El controlador JDBC se instala en Pentaho una sola vez. Los cambios en una conexión compartida pueden afectar a otros pasos.
+
+Pulsa **Test** para abrir y cerrar la conexión sin escribir filas. El resultado aparece debajo del selector. Después elige el esquema y la tabla y pulsa **Get fields**. La prueba de conexión por sí sola no verifica permisos de INSERT. El paso guarda la referencia por nombre. PDI administra la definición y las credenciales de la conexión.
+
+La [prueba SWT](../pentaho/ferron-output/src/test/java/ferron/pentaho/output/OutputIntegrationTest.java) compara la lista y la selección con Table Output en la misma transformación, con una conexión, dos sin selección y dos con selección previa. También prueba Cancel, Test, lectura de campos, cambio de conexión, reapertura del KTR e inserción con H2. Entorno verificado en Windows, Java 8 y PDI 8.3. La creación y edición interactivas en los diálogos propios de PDI quedan para comprobación manual.
+
+## Fase 22.8 · Dialectos JDBC
+
+En Ferron Database Output, pulsa **Browse** junto a **Schema / catalog**. El paso consulta las capacidades de escritura que declara el controlador JDBC y carga la lista mediante Pentaho. Si admite esquemas, el campo selecciona el esquema dentro del catálogo de la conexión. Si admite únicamente catálogos, selecciona el catálogo. Si no admite ninguno, deja el campo vacío. Un valor explícito incompatible detiene la carga. Los KTR conservan el campo de esquema existente.
+
+Pulsa **Tables** y después **Get fields**. Introduce los nombres de tabla y columna tal como aparecen en la base, sin añadir comillas ni concatenar el esquema. Con el campo vacío, el SQL usa el destino predeterminado de la conexión. Para tablas homónimas conviene elegir el esquema explícitamente. Los controladores antiguos pueden listar varios esquemas si no identifican el activo.
+
+La consulta de columnas, INSERT JDBC y el nombre de tabla para TRUNCATE comparten las reglas de delimitación de [JdbcDialect](../java/database/jdbc/src/main/java/ferron/database/jdbc/JdbcDialect.java). La compatibilidad de TRUNCATE y sus efectos sobre la transacción dependen del motor. La consulta de tipos requiere SELECT aunque el usuario ya tenga INSERT. Ferron no cambia permisos ni descarta un calificador no admitido.
+
+Se verificaron en H2 y PDI 8.3 sobre Windows la navegación en Spoon, los esquemas con guion bajo, los nombres reservados y la denegación de SELECT. Las [pruebas de metadatos simulados](../java/database/jdbc/src/test/java/ferron/database/jdbc/JdbcDialectTest.java) cubren catálogos antes y después de la tabla, delimitadores y motores sin esquema. La certificación por controlador real queda para la fase 22.11.
+
+## Fase 22.9 · Conversión de tipos en JDBC y BATCH
+
+Ferron decodifica los campos de entrada de PDI antes de acumular el lote. Para las parejas compatibles, [PdiParameterBinder](../pentaho/ferron-output/src/main/java/ferron/pentaho/output/PdiParameterBinder.java) usa la definición de la conexión y el método `ValueMetaInterface.setPreparedStatementValue` de Pentaho. Se clonan los metadatos una vez por campo para tratar los datos ya decodificados como almacenamiento normal. El módulo JDBC permanece independiente de PDI.
+
+| Entrada PDI | Destino JDBC con conversión de Pentaho |
+|---|---|
+| String | CHAR, VARCHAR, LONGVARCHAR |
+| Integer | TINYINT, SMALLINT, INTEGER, BIGINT |
+| Number | REAL, FLOAT, DOUBLE |
+| BigNumber | DECIMAL, NUMERIC |
+| Date | DATE, TIMESTAMP |
+| Timestamp | TIMESTAMP |
+| Boolean | BIT, BOOLEAN, CHAR, VARCHAR |
+| Binary | BINARY, VARBINARY, LONGVARBINARY |
+
+Los nulos explícitos usan el tipo SQL del destino. Para las demás combinaciones, por ejemplo String a INTEGER, se mantiene la conversión JDBC por columna. Los modos COPY conservan sus codificadores. No se necesitan cambios en los KTR. Para conservar importes exactos usa BigNumber y define una precisión y escala suficientes en el destino.
+
+La [comparación de integración](../pentaho/ferron-output/src/test/java/ferron/pentaho/output/OutputTypeParityTest.java) ejecutó Table Output y Ferron con H2, PDI 8.3 y Java 8 en Windows, con y sin lotes. Se compararon las nueve columnas de tres filas por modo, incluidas cadenas vacías, Unicode, nulos, enteros mayores que 2^53, DECIMAL(30,9), fecha bisiesta, TIMESTAMP(9), booleanos y bytes. La prueba de reversión cubre un fallo de conversión tras enviar un lote dentro de la misma transacción. La precisión final depende del tipo y del controlador de destino. Las pruebas no cubren todas las parejas de la tabla ni certifican otros motores.
+
+## Fase 22.10 · Selección automática y vista previa
+
+Selecciona una conexión dedicada, una tabla y al menos una columna con **Get fields**. Deja **Write mode** en **AUTO** y **Stream commit (rows)** vacío para permitir las tres estrategias. Pulsa **Check mode** para consultar el modo previsto. Usa la conexión de Spoon y lee los tipos del destino mediante SELECT. No ejecuta INSERT ni TRUNCATE aunque esté marcada la opción de vaciar la tabla. Con una transacción compartida, consulta el registro durante la ejecución.
+
+| Motivo en la vista previa y en el registro | Decisión |
+|---|---|
+| BULK_AVAILABLE | Hay un adaptador compatible con la conexión, los tipos mapeados y las opciones requeridas. |
+| DRIVER_BATCH | El controlador permite lotes y no se seleccionó BULK. |
+| INDIVIDUAL_ONLY | Sin BULK ni soporte de lotes confirmado, se usa JDBC individual. |
+| EXPLICIT | Se respeta el modo solicitado. Si no está disponible, se detiene el paso. |
+
+La vista previa comprueba la estrategia. El intervalo, la codificación binaria, los permisos de escritura y los valores se validan al configurar o ejecutar la carga. Un intervalo explícito, incluido 0, requiere BULK continuo y una conexión dedicada para conservar la frecuencia de confirmación. Cada copia vuelve a seleccionar al recibir la primera fila. Un fallo de conexión, envío o confirmación no se resuelve cambiando de modo ni reenviando filas.
+
+En Windows con PDI 8.3 y Java 8 se verificaron en H2 la vista previa AUTO a BATCH y JDBC explícito con Truncate marcado, sin modificar las tres filas existentes. En PostgreSQL 17 aislado, nueve cargas de cinco filas con COPY continuo, COPY por intervalos y BATCH produjeron la misma huella. Tras una clave duplicada o una fecha inválida, la reversión conservó la fila de control. Las [pruebas de selección](../java/database/jdbc/src/test/java/ferron/database/jdbc/WriteSelectionTest.java) simulan controladores antiguos, funciones no disponibles, pérdida de conexión y confirmación incierta.
+
+## Fase 22.11 · Compatibilidad multimotor
+
+Se probaron siete motores con Java 8 y PDI 8.3 en Windows. El [informe por controlador](benchmark/phase22-11-output.csv) registra nueve casos. Cada caso usa una conexión Generic JDBC de Pentaho, la misma definición para los dos pasos y una tabla de prueba. Se comprobaron los campos con PDI y Ferron, la inserción de dos filas y la reversión de un lote que empieza con una fila válida y termina con una clave duplicada. Se verificó el contenido tras cada ejecución, incluidos acentos, apóstrofos, nulos e importe 12345.67. El intervalo de confirmación fue 10.
+
+| Motor | Controlador | AUTO en Ferron | Resultado |
+|---|---|---|---|
+| PostgreSQL 17.11 | 42.2.5 | BULK | Ambos pasos pasaron. Se activó el entrecomillado de nombres para las columnas en mayúsculas. |
+| MySQL 8.2.0 | Connector/J 8.4.0 | BATCH | Ambos pasaron. |
+| MariaDB 11.4.5 | Connector/J 3.3.3 | BATCH | Ambos pasaron. |
+| H2 1.2.131 | 1.2.131 | BATCH | Ambos pasaron. |
+| HSQLDB 2.3.2 | 2.3.2 | BATCH | Ambos pasaron. |
+| Derby 10.14.2.0 | 10.14.2.0 | BATCH | Ambos pasaron. |
+| SQLite 3.7.2 | SQLite JDBC 3.7.2 | BATCH | Ferron pasó. En Table Output falló setBigDecimal y no se probó la reversión con decimal. Ambos pasaron con el importe como texto. |
+| SQLite 3.42.0 | SQLite JDBC 3.42.0.0 | BATCH | Ambos pasaron con decimal. |
+
+El resultado de SQLite se comprobó leyendo el importe como texto y comparando su valor numérico. No garantiza precisión arbitraria. La matriz no cubre todas las configuraciones de conexión de Spoon, TLS de producción, tipos, rendimiento o modos de escritura. SQL Server se evalúa por separado en la fase 22.13. Oracle queda pendiente.
+
+### Repetir la matriz
+
+Compila el ZIP de salida con las pruebas de integración e indica JAVA_HOME y PDI_HOME. El [ejecutor](../scripts/pdi/output_matrix.py) utiliza el ZIP de target/pdi-output y los controladores de PDI. Las pruebas embebidas usan memoria o un archivo temporal. Para las pruebas de servidor, PG_BIN y MYSQL_BIN pueden apuntar a las carpetas bin de PostgreSQL 17 y MySQL 8.2. El ejecutor crea instancias locales desechables en puertos dinámicos. No acepta conexiones externas.
+
+Para repetir todos los casos, coloca mysql-connector-j-8.4.0.jar, mariadb-java-client-3.3.3.jar y sqlite-jdbc-3.42.0.0.jar en target y extrae la distribución portátil de MariaDB en target/mariadb-11.4.5-winx64. Estos archivos son exclusivos del banco de pruebas. Puedes indicar solo los motores disponibles.
+
+```powershell
+py -3.12 -B scripts/pdi/output_matrix.py h2 hsqldb derby sqlite sqlite-text sqlite-modern postgres mysql mariadb
+```
+
+Consulta target/output-matrix.csv y los registros target/matrix-*.log. La prueba genera errores esperados de clave duplicada. Una reversión correcta conserva las dos filas iniciales. El ejecutor identifica por separado la limitación conocida de SQLite 3.7.2. El [código de comparación](../pentaho/ferron-output/src/test/java/ferron/pentaho/output/OutputMatrixTest.java) vive en la carpeta de pruebas.
+
+## Fase 22.12 · Carga local en MySQL y MariaDB
+
+En **Ferron Database Output**, usa la conexión habitual de Pentaho, selecciona **AUTO**, deja **Stream commit (rows)** vacío y consulta **Check mode**. Se usa un comando LOAD DATA LOCAL INFILE por lote. El adaptador entrega un flujo UTF-8 desde memoria al controlador, sin crear archivos de datos ni aceptar una ruta del usuario. Los controladores siguen siendo responsabilidad de la instalación de PDI.
+
+| Requisito para BULK | MySQL | MariaDB |
+|---|---|---|
+| Controlador probado | Connector/J 8.4.0 | Connector/J 3.3.3 |
+| Propiedad JDBC efectiva | allowLoadLocalInfile | allowLocalInfile |
+| Servidor de prueba | 8.2.0 | 11.4.5 |
+
+El servidor debe permitir local_infile y el controlador debe permitir la carga local y ofrecer la API de flujo. Ferron no activa estos permisos. Conserva las restricciones del entorno y utiliza BATCH si la política del servidor o del cliente lo exige. Los ensayos se hicieron en instancias desechables locales.
+
+BULK requiere una conexión dedicada y una tabla InnoDB visible en information_schema. Admite destinos JDBC CHAR, VARCHAR, LONGVARCHAR, TINYINT, SMALLINT, INTEGER, BIGINT, NUMERIC, DECIMAL, DATE y BOOLEAN. El protocolo conserva tabuladores, saltos de línea, barras invertidas, nulos y texto vacío. Cada lote se codifica completo en memoria. Prueba primero con 1000 filas y ajusta según el tamaño de las columnas. Para binarios, horas y marcas de tiempo usa BATCH. Las opciones de COPY continuo son exclusivas de PostgreSQL.
+
+Con Truncate table o una transacción compartida, AUTO descarta este adaptador. En JDBC, TRUNCATE puede confirmar implícitamente la transacción. El modo BULK explícito falla si los requisitos no se cumplen. Una advertencia de carga o un recuento diferente al esperado abortan el lote. Las confirmaciones de lotes anteriores permanecen. No hay reenvío automático.
+
+Consulta la [matriz de permisos](benchmark/phase22-12-local.csv) y las [mediciones](../pentaho/PERFORMANCE.md#phase-2212---mysql-and-mariadb-local-loads). Para repetir las pruebas, prepara los controladores y motores de la fase 22.11, recompila los módulos Java y el ZIP y ejecuta `py -3.12 -B scripts/pdi/output_matrix.py --local mysql mariadb`.
+
+## Fase 22.13 · SQL Server Bulk Copy
+
+En Ferron Database Output elige la conexión de Microsoft JDBC, selecciona la tabla y pulsa **Get fields**. Omite las columnas IDENTITY generadas por SQL Server. Usa **AUTO**, deja **Stream commit (rows)** vacío, desmarca **Truncate table** y pulsa **Check mode**. Prueba inicialmente con 1000 filas por lote. El adaptador usa la API SQLServerBulkCopy del controlador que carga Pentaho. El ZIP no incluye el controlador ni componentes de autenticación.
+
+BULK requiere una conexión dedicada con acceso a metadatos y SELECT. Se validan las columnas por nombre y se respetan los nulos, las restricciones y los triggers. Ferron administra una transacción por lote. Un fallo revierte el lote activo, sin repetirlo ni deshacer lotes ya confirmados. SQLServerBulkCopy informa la finalización del envío. El contador de Ferron refleja las filas consumidas en el lote confirmado. Comprueba el destino por separado si usas triggers que redirigen filas o índices con IGNORE_DUP_KEY.
+
+La prueba cubrió INT, BIGINT, SMALLINT, BIT, NVARCHAR, VARCHAR, DECIMAL, DATE y VARBINARY. NUMERIC comparte la conversión de DECIMAL. Para fechas de texto usa yyyy-MM-dd. Un decimal fuera de precisión o que requiere redondeo detiene la carga. AUTO descarta BULK si se mapea una identidad, el tipo queda fuera de la lista (por ejemplo DATETIME2), se pide truncamiento, PDI controla la transacción o falta la API compatible. Esto no concede permisos para insertar valores en una identidad. BULK explícito falla si el destino no es compatible.
+
+[Prueba de sesión](../pentaho/ferron-output/src/test/java/ferron/pentaho/output/SqlServerSessionTest.java) ejecutada en Windows x64, PDI 8.3, Java 8, SQL Server 17.0.1000.7 y Microsoft JDBC 12.10.2.jre8. Se usó una conexión Generic JDBC de Pentaho con autenticación integrada y dos tablas temporales locales de sesión en tempdb. Se verificaron orden de columnas, Unicode, enteros grandes, precisión decimal, fecha bisiesta, binarios, nulos frente a valores predeterminados, reversión por clave duplicada y CHECK. Ver [resultados](../pentaho/PERFORMANCE.md#phase-2213---sql-server-bulk-copy).
+
+Para repetir con autorización local, prepara el ZIP y define JAVA_HOME y PDI_HOME. Coloca mssql-jdbc-12.10.2.jre8.jar y mssql-jdbc_auth-12.10.2.x64.dll de Microsoft en target y ejecuta `py -3.12 -B scripts/pdi/sqlserver_session.py`. El ensayo usa localhost en el puerto 1433 y confía en el certificado local exclusivamente en la conexión de prueba. No altera la configuración de Spoon.
+
 ## Organización del repositorio
 
 | Módulo | Responsabilidad | Dependencias permitidas |
@@ -252,11 +363,19 @@ El plugin usará los controladores disponibles en Pentaho. Si falta el controlad
 | 22.6.1 | COPY continuo | Separar lotes e intervalos de commit y medir transferencia, cierre y control transaccional. |
 | 22.6.2 | Transferencia COPY | Comparar cinco buffers y medir esperas de PostgreSQL, WAL, memoria y GC. |
 | 22.6.3 | PostgreSQL COPY | COPY binario y doble búfer opcionales con pruebas de integridad y rendimiento. |
-| 22.7 | MySQL y MariaDB | Validar cada controlador por separado. Probar carga masiva con permisos habilitados y restringidos sin cambiar la configuración de seguridad del servidor. |
-| 22.8 | SQL Server y Oracle | Validar Bulk Copy y escritura por arreglos cuando el controlador lo permita. Comparar con JDBC y registrar límites de tipos y versiones. |
-| 22.9 | Operaciones por clave | Añadir UPDATE, UPSERT y DELETE. Probar claves simples y compuestas, ausencia de claves y estrategias MERGE solo en motores compatibles. |
-| 22.10 | Compatibilidad multiplataforma | Probar el mismo JAR en Windows, Linux y macOS con Spoon y Pan. Registrar versiones de Java, PDI y controladores. Incluir Java 8 y versiones posteriores compatibles con cada PDI. |
-| 22.11 | Rendimiento y distribución | Publicar medianas, huellas de datos, rechazos, memoria y comportamiento ante fallos. Validar instalación independiente de `ferron-output.zip` y regresiones del plugin de entrada. |
+| 22.6.4 | [Consumo de recursos en Windows](../pentaho/PERFORMANCE.md#phase-2264---resource-use-during-postgresql-copy) | Medir CPU, memoria y E/S de Rust, Java y PostgreSQL. Registrar WAL, bloqueos y latencia con consultas concurrentes. |
+| 22.7 | Conexiones de Spoon | Comparar el selector con Table Output en la misma transformación. Seleccionar, crear, editar y probar conexiones con los diálogos de PDI. Reabrir el KTR y reutilizar la referencia y el controlador instalado sin duplicar credenciales. |
+| 22.8 | Dialectos JDBC | Usar las capacidades de PDI para resolver catálogos, esquemas, tablas e identificadores reservados. Probar motores sin esquema y permisos limitados. |
+| 22.9 | Tipos de datos | Comparar conversiones de PDI y valores almacenados con Table Output para nulos, fechas, texto Unicode y decimales. |
+| 22.10 | Selección automática | Verificar que AUTO elija BULK, BATCH o JDBC antes de escribir, sin exigir opciones específicas del motor. Respetar modos explícitos y evitar reenvíos tras un fallo. |
+| 22.11 | Compatibilidad multimotor | Con la misma conexión de Spoon, comparar descubrimiento de campos, INSERT y rollback con Table Output. Publicar resultados por motor, controlador y versión. Distinguir conexión disponible de escritura verificada. |
+| 22.12 | MySQL y MariaDB | Validar cada controlador por separado. Probar carga masiva con permisos habilitados y restringidos sin cambiar la configuración de seguridad del servidor. |
+| 22.13 | SQL Server | Comparar Bulk Copy con JDBC y registrar límites de tipos y versiones. |
+| 22.14 | Oracle | Comparar escritura por arreglos con JDBC y registrar límites de tipos y versiones. |
+| 22.15 | Control de recursos | Probar límites opcionales de filas y bytes por segundo con carga concurrente. |
+| 22.16 | Operaciones por clave | Añadir UPDATE, UPSERT y DELETE. Probar claves simples y compuestas, ausencia de claves y estrategias MERGE solo en motores compatibles. |
+| 22.17 | Compatibilidad multiplataforma | Probar el mismo JAR en Windows, Linux y macOS con Spoon y Pan. Registrar versiones de Java, PDI y controladores. Incluir Java 8 y versiones posteriores compatibles con cada PDI. |
+| 22.18 | Rendimiento y distribución | Publicar medianas, huellas de datos, rechazos, memoria y comportamiento ante fallos. Validar instalación independiente de `ferron-output.zip` y regresiones del plugin de entrada. |
 
 ## Revisión antes de cerrar cada fase
 
