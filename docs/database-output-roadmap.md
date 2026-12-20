@@ -1,6 +1,6 @@
 # Ferron Database Output · Fase 22
 
-**Estado** - Fases 22.1 a 22.13 completadas. 22.14 en pruebas locales. 22.15 y 22.16 validadas con H2. 22.17 parcial (Windows y Pan en Ubuntu WSL). 22.18 pendiente.
+**Estado** - Fases 22.1 a 22.13 completadas. 22.14 en pruebas locales. 22.15 y 22.16 validadas con H2. 22.17 parcial (Windows y Pan en Ubuntu WSL). 22.18 validada en Windows con H2.
 
 El objetivo es escribir filas de cualquier paso de Pentaho Data Integration (PDI) mediante una conexión configurada en Kettle. Una aplicación Java también podrá usar el motor de escritura sin instalar Pentaho. El primer caso será INSERT por lotes con JDBC. La compatibilidad con cada combinación de controlador, motor y plataforma se publicará después de probarla.
 
@@ -458,6 +458,36 @@ En Windows con Java 21 sin ajustes, Pan terminó y los datos coincidieron, pero 
 1. Usa el mismo archivo `target/pdi-output/ferron-output.zip` en cada sistema. Define JAVA_HOME para un JDK y PDI_HOME para la instalación de Pentaho con el controlador H2.
 2. Ejecuta `python3 scripts/pdi/platform_output.py` (en Windows, `py -3 scripts/pdi/platform_output.py`). Verifica el hash impreso y el mensaje final `Pan UPSERT passed`.
 3. Añade `--ui` en una sesión gráfica para probar el diálogo. Si el JAR SWT de la plataforma está en otra ubicación, define SWT_JAR. En macOS la prueba gráfica utiliza `-XstartOnFirstThread` y requiere un SWT compatible con la arquitectura del JDK.
+
+## 22.18 Rendimiento y distribución
+
+Se validó el [paquete de la fase 22.17](#2217-compatibilidad-de-ferron-output-con-pentaho-8300-371) en Windows x64 con Java 8u202, PDI 8.3.0.0-371 y H2 1.2.131 en memoria. [CSV con las 20 ejecuciones y huellas SHA-256](benchmark/output-distribution-22-18.csv).
+
+### Medianas de seis ejecuciones por modo
+
+| Salida | Tiempo (ms) | Filas verificadas/s | CPU (ms) | Pico de heap (MiB) | Filas sin confirmar | Errores |
+|---|---:|---:|---:|---:|---:|---:|
+| NATIVE | 896.13 | 446596 | 1523.44 | 294.31 | 0 | 0 |
+| JDBC | 976.77 | 409521 | 1195.31 | 237.90 | 0 | 0 |
+| BATCH | 1002.03 | 399941 | 1109.38 | 317.88 | 0 | 0 |
+
+Cada modo recibió dos cargas de calentamiento de 100 000 filas. Se rotó el orden de los tres modos en seis rondas de 400 003 filas por ejecución, lotes de 800 y una copia del paso. El CSV nativo leyó cuatro campos y la salida guardó ID y LABEL, con acentos y comas. NATIVE corresponde a Table Output con escritura en lote. JDBC y BATCH corresponden a Ferron Output. Todas las cargas usaron INSERT.
+
+El tiempo cubre la ejecución completa de la transformación, incluida la lectura. Excluye generación de datos, preparación del KTR y verificación. Cada columna presenta su propia mediana. CPU suma el tiempo de todos los hilos del proceso. El pico de heap es el máximo observado cada 10 ms con -Xms256m y -Xmx512m. Las mediciones incluyen Pentaho y H2 en una JVM compartida entre rondas y están sujetas a la recolección de basura. No miden memoria residente ni permiten predecir el rendimiento de PostgreSQL, COPY o una red.
+
+Se compararon las 7 200 054 filas con los valores esperados en orden de ID. Las 18 ejecuciones produjeron la misma huella SHA-256 de ID, tabulador, LABEL y salto de línea en UTF-8, `c7e70847eaeb019d21ecc80424fcc5d1f3c3bc039fafcf7ac0184b9241a055cd`. No hubo rechazos en las cargas válidas.
+
+### Fallo controlado y regresiones
+
+En la prueba 7 de JDBC y BATCH se repitió la clave 1 en la fila 803. En ambos modos falló la transformación, se conservaron las 800 filas confirmadas y se revirtieron las tres del lote final, incluidas dos válidas. El CSV registra tres filas sin confirmar y un error por modo. No hay una salida de rechazos individuales. Estas pruebas se excluyen de las medianas.
+
+El ensayo extrajo el ZIP en un directorio temporal y comprobó que Ferron Input estaba ausente del registro. Pasaron la comparación de tipos JDBC y BATCH, el CSV nativo y UPSERT con Pan. Después se añadió una copia del plugin de entrada instalado y se comprobó el recorrido de tres filas mediante Ferron CSV Input en JSON sin prefetch. Esta regresión no cubre FTB1.
+
+### Reproducción y entrega
+
+Con JAVA_HOME, PDI_HOME y el ZIP de la sección anterior, ejecuta `py -3.12 scripts/pdi/platform_output.py --distribution --input-regression` en Windows. En Linux usa `python3`. El informe se guarda en `target/pdi-output/distribution.csv`. Los dos fallos de clave duplicada son intencionales. Comprueba que aparezca `Distribution and rollback checks passed`. Omite `--input-regression` si Ferron Input no está instalado.
+
+Para distribuir el plugin usa `target/pdi-output/ferron-output.zip`. Con Spoon cerrado, respalda la versión anterior fuera de plugins y extrae la carpeta ferron-output en plugins. Conserva su subcarpeta lib y utiliza los controladores JDBC de Pentaho. No se necesita Ferron Input para instalar la salida.
 
 ## Revisión antes de cerrar cada fase
 

@@ -1,0 +1,119 @@
+package ferron.pentaho.output;
+
+import java.io.*;
+import java.lang.management.*;
+import java.nio.file.*;
+import java.security.MessageDigest;
+import java.sql.*;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicLong;
+import static java.nio.charset.StandardCharsets.UTF_8;
+import org.pentaho.di.core.KettleEnvironment;
+import org.pentaho.di.trans.*;
+import org.pentaho.di.trans.steps.tableoutput.TableOutputMeta;
+
+/** Consumes the native CSV fixture created by OutputIntegrationTest in an isolated working directory. */
+public final class OutputDistributionTest {
+    private static final int SIZE = 800;
+    private static final String[] MODES = {"NATIVE", "JDBC", "BATCH"};
+    private static final MemoryMXBean MEMORY = ManagementFactory.getMemoryMXBean();
+    private static final com.sun.management.OperatingSystemMXBean OS =
+            (com.sun.management.OperatingSystemMXBean) ManagementFactory.getOperatingSystemMXBean();
+
+    private static String label(int id) { return "M\u00e9xico, cliente " + id; }
+
+    private static void csv(int rows, boolean duplicate) throws IOException {
+        try (BufferedWriter file = Files.newBufferedWriter(Paths.get("customers.csv"), UTF_8)) {
+            file.write("id,name,balance,active\n");
+            for (int i=1; i<=rows; i++) {
+                int id = duplicate && i == rows ? 1 : i;
+                file.write(id + ",\"" + label(id) + "\",2,true\n");
+            }
+        }
+    }
+
+    private static String verify(Statement s, int expected) throws Exception {
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        try (ResultSet r = s.executeQuery("SELECT ID,LABEL FROM ITEMS ORDER BY ID")) {
+            for (int i=1; i<=expected; i++) {
+                if (!r.next() || r.getInt(1)!=i || !label(i).equals(r.getString(2)))
+                    throw new AssertionError("Unexpected destination at row " + i);
+                digest.update((i + "\t" + r.getString(2) + "\n").getBytes(UTF_8));
+            }
+            if (r.next()) throw new AssertionError("Extra destination row");
+        }
+        StringBuilder hex = new StringBuilder();
+        for (byte b : digest.digest()) hex.append(String.format("%02x", b & 255));
+        return hex.toString();
+    }
+
+    private static void measure(Statement s, String xml, String mode, int trial, int rows,
+                                boolean duplicate, PrintWriter report) throws Exception {
+        s.execute("TRUNCATE TABLE ITEMS");
+        String config = mode.equals("NATIVE") ? xml.replace("<type>FerronOutput</type>", "<type>TableOutput</type>")
+                : xml.replace("<ferron_write_mode>AUTO", "<ferron_write_mode>" + mode);
+        Path file = Paths.get("trial.ktr").toAbsolutePath();
+        Files.write(file, config.getBytes(UTF_8));
+        TransMeta meta = new TransMeta(file.toString());
+        TableOutputMeta step = (TableOutputMeta)meta.findStep("Valid rows").getStepMetaInterface();
+        if (mode.equals("NATIVE") ? step.getClass()!=TableOutputMeta.class :
+                !step.getXML().contains("<ferron_write_mode>"+mode+"</ferron_write_mode>"))
+            throw new AssertionError("Wrong step or mode");
+        step.setCommitSize(SIZE);
+        step.setUseBatchUpdate(true);
+        Trans t = new Trans(meta);
+        AtomicLong peak = new AtomicLong();
+        ScheduledExecutorService sampler = Executors.newSingleThreadScheduledExecutor();
+        sampler.scheduleAtFixedRate(() -> peak.accumulateAndGet(MEMORY.getHeapMemoryUsage().getUsed(), Math::max),
+                0, 10, TimeUnit.MILLISECONDS);
+        long cpu = OS.getProcessCpuTime(), start = System.nanoTime();
+        long elapsed;
+        try {
+            t.execute(null);
+            t.waitUntilFinished();
+            elapsed = System.nanoTime()-start;
+            cpu = OS.getProcessCpuTime()-cpu;
+        } finally { sampler.shutdownNow(); }
+        if ((t.getErrors()!=0)!=duplicate) throw new AssertionError("Unexpected transformation status");
+        int expected = duplicate ? SIZE : rows;
+        String hash = verify(s,expected);
+        if (trial>0) report.printf(Locale.ROOT,"%s,%d,%d,%d,%d,%d,%.3f,%.3f,%.3f,%.1f,%s%n",
+                mode,trial,rows,expected,rows-expected,t.getErrors(),elapsed/1e6,cpu/1e6,
+                peak.get()/1048576.0,expected*1e9/elapsed,hash);
+    }
+
+    private static void test() throws Exception {
+        KettleEnvironment.init();
+        if (org.pentaho.di.core.plugins.PluginRegistry.getInstance().findPluginWithId(
+                org.pentaho.di.core.plugins.StepPluginType.class, "FerronInput") != null)
+            throw new AssertionError("Ferron Input must not be loaded during isolated tests");
+        String xml = new String(Files.readAllBytes(Paths.get("roundtrip.ktr")), UTF_8);
+        if (!xml.contains("jdbc:h2:mem:output") || !xml.contains("<type>CsvInput</type>"))
+            throw new AssertionError("Expected local native CSV fixture");
+        try (Connection c=DriverManager.getConnection("jdbc:h2:mem:output","sa","");
+             Statement s=c.createStatement();
+             PrintWriter out=new PrintWriter(Files.newBufferedWriter(Paths.get("distribution.csv"),UTF_8))) {
+            s.execute("CREATE TABLE ITEMS(ID INTEGER PRIMARY KEY, LABEL VARCHAR(100))");
+            out.println("mode,trial,input_rows,verified_rows,uncommitted_rows,errors,wall_ms,cpu_ms,peak_heap_mib,verified_rows_s,sha256");
+            csv(100000,false);
+            for (int round=0; round<2; round++)
+                for (String mode : MODES) measure(s,xml,mode,0,100000,false,out);
+            csv(400003,false);
+            for (int trial=1; trial<=6; trial++)
+                for (int i=0; i<MODES.length; i++)
+                    measure(s,xml,MODES[(i+trial-1)%MODES.length],trial,400003,false,out);
+            csv(SIZE+3,true);
+            for (String mode : new String[]{"JDBC","BATCH"})
+                measure(s,xml,mode,7,SIZE+3,true,out);
+            if (out.checkError()) throw new IOException("Cannot write report");
+        }
+    }
+
+    public static void main(String[] args) {
+        try { test(); }
+        catch (Throwable e) { e.printStackTrace(); System.exit(1); }
+        System.out.println("Distribution and rollback checks passed");
+        System.exit(0);
+    }
+}
