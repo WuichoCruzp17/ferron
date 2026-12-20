@@ -1,6 +1,6 @@
 # Ferron Database Output · Fase 22
 
-**Estado** - Fases 22.1 a 22.13 completadas. 22.14 en pruebas locales. 22.15 y 22.16 validadas con H2. 22.17 parcial (Windows y Pan en Ubuntu WSL). 22.18, 23.1, 23.2, 23.2.1, 23.2.2, 23.2.3, 23.2.4, 23.3, 23.4, 23.5, 23.6, 23.7, 23.8, 23.9 y 23.10 probadas en Windows con H2.
+**Estado** - Fases 22.1 a 22.13 completadas. 22.14 en pruebas locales. 22.15 y 22.16 validadas con H2. 22.17 parcial (Windows y Pan en Ubuntu WSL). 22.18, 23.1, 23.2, 23.2.1, 23.2.2, 23.2.3, 23.2.4, 23.3, 23.4, 23.5, 23.6, 23.7, 23.8, 23.9 y 23.10 probadas en Windows con H2. 23.11 probada en Windows con PostgreSQL 17.
 
 El objetivo es escribir filas de cualquier paso de Pentaho Data Integration (PDI) mediante una conexión configurada en Kettle. Una aplicación Java también podrá usar el motor de escritura sin instalar Pentaho. El primer caso será INSERT por lotes con JDBC. La compatibilidad con cada combinación de controlador, motor y plataforma se publicará después de probarla.
 
@@ -811,6 +811,25 @@ Medianas independientes de 12 cargas por combinación. La dispersión es la medi
 La mayor mediana fue 10 000/800, con 2,79 veces la velocidad de 1 000/800. Su ventaja sobre 5 000/800 fue de solo 0,45 %. No ganó en ambas JVM por separado. Las mayores medianas individuales fueron 20 000/2 000 y 5 000/800. La menor dispersión relativa se observó con 20 000/200. El menor pico mediano de heap fue 1 000/2 000, con menor velocidad. Repite en la base de destino y con el ancho de fila real antes de adoptar un ajuste.
 
 Las 144 cargas válidas coincidieron en huella. En los 24 errores intencionales por clave duplicada se conservó el primer lote y se revirtieron las tres filas finales. Para reproducir ejecuta dos veces `py -3.12 scripts/pdi/platform_output.py --batch-matrix` con JAVA_HOME y PDI_HOME configurados y guarda target/pdi-output/batch-matrix.csv después de cada ejecución. La prueba usa una transformación temporal y el ZIP de 23.9. Cada serie añade 12 filas de error esperado al informe tras las 72 cargas correctas.
+
+## 23.11 Comparación en PostgreSQL con dos millones de clientes
+
+[Resultados de la ronda](benchmark/output-postgres-23-11.csv). Windows, PDI 8.3, PostgreSQL 17.11 temporal en loopback y pgJDBC 42.2.5. Las cuatro transformaciones usaron Ferron CSV Input con FTB1, prefetch y bloques de 800, cola de 10 000, el mismo docs/customers.csv y tablas nuevas de doce columnas con clave primaria. Se midió desde trans.execute hasta waitUntilFinished, excluyendo la creación de tabla y la verificación. Una JVM nueva por modo y una ejecución por modo en el orden indicado. Filas/s = 2 000 000 000 / tiempo en ms.
+
+| Salida | Tiempo (s) | Filas/s | Confirmación |
+|---|---:|---:|---|
+| Ferron BULK COPY | 30.587 | 65387 | Al final |
+| Ferron BATCH | 47.667 | 41958 | Cada 800 filas |
+| Table Output nativo | 35.357 | 56566 | Cada 800 filas |
+| Ferron JDBC | 190.186 | 10516 | Cada 800 filas |
+
+Table Output y BATCH usaron reWriteBatchedInserts=true. JDBC ejecutó una sentencia por fila. COPY continuo usó CSV, búfer de 256 KiB, sin doble búfer, un comando y una transacción. Transmitió 394 088 801 bytes en 1 504 escrituras. La frecuencia de confirmación cambia el comportamiento ante errores. Con confirmaciones parciales los lotes ya confirmados pueden permanecer en destino.
+
+En esta ronda COPY tardó un 13,5 % menos que Table Output y BATCH un 34,8 % más. La diferencia no permite aislar el efecto de la cola ni establecer una ventaja general. Para medir ese efecto hay que alternar capacidades en PostgreSQL manteniendo fijo el modo y repetir las rondas. Se mantienen los valores predeterminados.
+
+Cada destino contenía 2 000 000 de filas. Se verificó la misma huella SHA-256 de las doce columnas ordenadas por source_index, coincidente con la fase 21. Dos pruebas independientes de COPY continuo con 4 001 filas cada una, una con clave duplicada y otra con fecha inválida, revirtieron toda la carga.
+
+Para reproducir desde PowerShell con JAVA_HOME y los dos plugins compilados, ejecuta `./scripts/pdi/postgres.ps1 -Csv docs/customers.csv -Phase2311`. El script crea un clúster aislado, comprueba su identificador antes de crear las tablas, guarda results.csv en el directorio de ejecución dentro de target y retira los datos del servidor temporal al finalizar. No requiere modificar Spoon.
 
 ## Revisión antes de cerrar cada fase
 

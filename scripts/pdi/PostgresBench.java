@@ -138,8 +138,10 @@ public class PostgresBench {
 
     static void run(String[] args) throws Exception {
         String mode = args[0];
-        if (!mode.matches("buffered|duplicate|invaliddate|copy|(?:batch|rewrite|bulk|ferron|stream|window)_(?:1000|10000)")) throw new IllegalArgumentException(mode);
+        if (!mode.matches("buffered|duplicate|invaliddate|copy|(?:batch|rewrite|bulk|ferron|stream|window|jdbc)_(?:800|1000|10000)")) throw new IllegalArgumentException(mode);
         boolean rollbackTest = mode.equals("duplicate") || mode.equals("invaliddate");
+        boolean phase2311 = Boolean.getBoolean("bench.phase2311");
+        boolean jdbc = mode.startsWith("jdbc_");
         boolean phase26 = Boolean.getBoolean("bench.phase26");
         boolean plugin = phase26 && !mode.startsWith("rewrite");
         boolean buffered = mode.equals("buffered") || (rollbackTest && !phase26);
@@ -180,15 +182,16 @@ public class PostgresBench {
                     || !xml.contains("<prefetch>Y</prefetch>"))
                 throw new AssertionError("Expected FTB1, prefetch and chunks of 650");
         }
+        if (phase2311) xml = xml.replace("\"chunkSize\": 650", "\"chunkSize\": 800");
         boolean truncate = plugin && Boolean.getBoolean("bench.truncate");
         if (truncate) {
             xml = xml.replace("<truncate>N</truncate>", "<truncate>Y</truncate>");
         }
         if (plugin) {
-            String strategy = rollbackTest ? "BULK" : rewrite ? "BATCH" : "AUTO";
+            String strategy = jdbc ? "JDBC" : rewrite ? "BATCH" : rollbackTest || phase2311 ? "BULK" : "AUTO";
             xml = xml.replace("<type>TableOutput</type>",
                     "<type>FerronOutput</type><ferron_write_mode>" + strategy + "</ferron_write_mode>");
-            if (Boolean.getBoolean("bench.phase261") && !rewrite) {
+            if (Boolean.getBoolean("bench.phase261") && !rewrite && !jdbc) {
                 String interval = mode.startsWith("window") ? "100000" : "0";
                 if (truncate && mode.startsWith("window")) interval = "2";
                 xml = xml.replace("</ferron_write_mode>", "</ferron_write_mode><ferron_stream_commit>"
@@ -214,6 +217,7 @@ public class PostgresBench {
             throw new AssertionError("Expected isolated test table");
         Path file = Files.write(Paths.get(args[2], mode + "_" + run + ".ktr"), xml.getBytes(UTF_8));
         TransMeta meta = new TransMeta(file.toString());
+        if (phase2311) meta.setSizeRowset(10000);
         if (meta.nrDatabases() != 1 || meta.nrSteps() != 2 ||
                 !"FerronInput".equals(meta.getStep(0).getStepID()) ||
                 !(plugin ? "FerronOutput" : buffered ? "UserDefinedJavaClass" : copy ? "PGBulkLoader" : "TableOutput").equals(meta.getStep(1).getStepID()))
@@ -230,6 +234,11 @@ public class PostgresBench {
             if (truncate) stmt.executeUpdate("INSERT INTO public." + table +
                     " VALUES (0,'seed','a','b','c','d','e','f','g','h','2024-01-01','i')");
             Trans trans = new Trans(meta);
+            if (phase2311) {
+                trans.setVariable("FERRON_OUTPUT_PROFILE", "false");
+                trans.setVariable("FERRON_OUTPUT_RANGE_COPY", "false");
+                trans.setVariable("FERRON_JDBC_BATCH_LIMIT", "");
+            }
             Probe probe = null;
             if (Boolean.getBoolean("bench.phase264") && !rollbackTest) {
                 probe = new Probe(db, Paths.get(args[2], "probe-" + run + ".csv"));
