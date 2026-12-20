@@ -63,23 +63,23 @@ class JdbcBatchWriterTest {
         });
     }
 
-    @Test void slowFirstSendOnlyChangesOptedInWriter() throws Exception {
+    @Test void onlySustainedSlownessChangesOptedInWriter() throws Exception {
         for (boolean adaptive : new boolean[]{false, true}) {
             List<Integer> sizes = new ArrayList<>();
             Connection tracked = onBatch((statement, method, args) -> {
-                if (sizes.isEmpty()) Thread.sleep(120);
+                if (sizes.size() < 3) Thread.sleep(120);
                 int[] counts = (int[]) method.invoke(statement, args);
                 sizes.add(counts.length);
                 return counts;
             });
-            int base = adaptive ? 512 : 0;
+            int base = adaptive ? 1024 : 0;
             List<Object[]> values = new ArrayList<>();
-            for (int id = 1; id <= 512; id++) values.add(new Object[]{base + id, "name"});
+            for (int id = 1; id <= 1024; id++) values.add(new Object[]{base + id, "name"});
             try (JdbcBatchWriter writer = new JdbcBatchWriter(tracked, 256, Types.INTEGER, Types.VARCHAR)) {
                 if (adaptive) writer.enableAdaptiveBatches();
                 writer.write(plan(WRITER_MANAGED), values, () -> false);
-                assertEquals(adaptive ? Arrays.asList(256,128,128) : Arrays.asList(256,256), sizes);
-                assertEquals(base + 512, count());
+                assertEquals(adaptive ? Arrays.asList(256,256,256,128,128) : Arrays.asList(256,256,256,256), sizes);
+                assertEquals(base + 1024, count());
             }
         }
     }

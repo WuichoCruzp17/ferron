@@ -1,6 +1,6 @@
 # Ferron Database Output · Fase 22
 
-**Estado** - Fases 22.1 a 22.13 completadas. 22.14 en pruebas locales. 22.15 y 22.16 validadas con H2. 22.17 parcial (Windows y Pan en Ubuntu WSL). 22.18, 23.1, 23.2, 23.2.1, 23.2.2, 23.2.3, 23.2.4, 23.3, 23.4, 23.5, 23.6, 23.7, 23.8, 23.9 y 23.10 probadas en Windows con H2. 23.11, 23.12 y 23.13 probadas en Windows con PostgreSQL 17. 23.14 probada en Windows con H2. 23.15 probada en Windows con PostgreSQL 17.
+**Estado** - Fases 22.1 a 22.13 completadas. 22.14 en pruebas locales. 22.15 y 22.16 validadas con H2. 22.17 parcial (Windows y Pan en Ubuntu WSL). 22.18, 23.1, 23.2, 23.2.1, 23.2.2, 23.2.3, 23.2.4, 23.3, 23.4, 23.5, 23.6, 23.7, 23.8, 23.9 y 23.10 probadas en Windows con H2. 23.11, 23.12 y 23.13 probadas en Windows con PostgreSQL 17. 23.14 probada en Windows con H2. 23.15 y 23.16 probadas en Windows con PostgreSQL 17.
 
 El objetivo es escribir filas de cualquier paso de Pentaho Data Integration (PDI) mediante una conexión configurada en Kettle. Una aplicación Java también podrá usar el motor de escritura sin instalar Pentaho. El primer caso será INSERT por lotes con JDBC. La compatibilidad con cada combinación de controlador, motor y plataforma se publicará después de probarla.
 
@@ -874,6 +874,8 @@ Para reproducir usa `./scripts/pdi/postgres.ps1 -Csv docs/customers.csv -Phase23
 
 ## 23.14 Envíos JDBC adaptativos opcionales
 
+La fase 23.16 sustituye las reglas iniciales de ajuste descritas en esta sección.
+
 En Spoon abre Ferron Database Output y marca **Adaptive JDBC batches** debajo de Batch size. Se ofrece en BATCH y AUTO. Solo actúa si el modo seleccionado en ejecución es BATCH. JDBC individual y BULK ignoran la opción. El mensaje `Ferron adaptive JDBC batches enabled. Commit interval unchanged.` confirma la activación. No requiere FERRON_OUTPUT_PROFILE.
 
 La opción comienza apagada en pasos nuevos y en transformaciones anteriores. Se guarda por paso en el KTR y en el repositorio con la clave `ferron_adaptive_batches` (Y/N). Al desmarcarla y guardar se recupera el envío fijo. La API Java permite optar por este comportamiento con `writer.enableAdaptiveBatches()` antes de escribir.
@@ -910,6 +912,30 @@ Se efectuaron 60 consultas indexadas de referencia por ejecución y una aproxima
 Se verificaron ocho millones de filas en cuatro destinos y cada tabla coincidió con la huella de referencia. En cada modo se probó además un duplicado en la fila 4 001 con envíos de hasta 1 000 y confirmación cada 10 000. Se comprobó SQLState 23505, cero filas confirmadas y destino vacío.
 
 Para reproducir usa `./scripts/pdi/postgres.ps1 -Csv docs/customers.csv -Phase2315 -ExpectedDigest 'AAJl1ReRlW073kKTQdBgnSvqQxBkSqajLQCjkUsSQHE='`. El directorio de la ejecución en target conserva results.csv y probe-N.csv para cada carga. La prueba verifica el modo activo mediante el registro, valida el número de commits y elimina el clúster de prueba. No requiere modificar Spoon.
+
+## 23.16 Estabilización de los lotes adaptativos
+
+La casilla **Adaptive JDBC batches** sigue apagada por defecto. No se agregaron controles por fila, cambios de XML ni mediciones al modo fijo. Cuando está activa y el modo efectivo es BATCH, cada escritor evalúa únicamente envíos completos exitosos. La política conserva su estado entre transacciones de la misma ejecución.
+
+- Tres envíos consecutivos de al menos 100 ms reducen a la mitad el tamaño de envío. Una respuesta inferior a ese umbral corta la racha.
+- Después de un cambio se ignoran cuatro envíos completos para decisiones de latencia. Luego se necesitan tres envíos consecutivos de hasta 40 ms con menos del 75 % del heap ocupado para duplicar el tamaño.
+- Dos mediciones consecutivas con ocupación de heap de al menos el 90 % reducen a la mitad el envío incluso durante la estabilización. La memoria corresponde a toda la JVM.
+- El mínimo sigue siendo 128 filas o el máximo configurado si es menor. El máximo respeta Batch size y FERRON_JDBC_BATCH_LIMIT. El intervalo de commit no cambia.
+
+Pasaron 82 pruebas Java, las pruebas de integración y el diálogo SWT. En H2, al demorar 120 ms cada uno de los primeros tres envíos, el modo fijo envió cuatro bloques de 256. El adaptativo envió tres de 256 y dos de 128. Se verificaron por separado la interrupción de rachas, la memoria sostenida y los límites de recuperación.
+
+### Validación con PostgreSQL 17
+
+[Resultados por carga](benchmark/output-adaptive-23-16.csv). Se repitió el protocolo de 23.15 con el nuevo ZIP y el mismo comando `./scripts/pdi/postgres.ps1 -Csv docs/customers.csv -Phase2315 -ExpectedDigest 'AAJl1ReRlW073kKTQdBgnSvqQxBkSqajLQCjkUsSQHE='`. Dos cargas por modo, en orden fijo, adaptativo, adaptativo, fijo. Se usó el perfil en ambos modos. Cada carga confirmó 200 transacciones de 10 000 filas. Cada columna muestra la media de dos ejecuciones salvo la velocidad agregada. P95 corresponde a la consulta indexada de control durante la carga.
+
+| Modo | Tiempo s | Filas/s | Envíos | Pico heap MiB | GC ms | WAL MiB | executeBatch s | commit s | P95 consulta µs |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Fijo | 28.7045 | 69675 | 200.0 | 659.8 | 213.0 | 560.4 | 20.708 | 4.776 | 421.0 |
+| Adaptativo | 30.6055 | 65348 | 388.0 | 666.9 | 225.5 | 561.0 | 19.201 | 8.383 | 424.0 |
+
+Los envíos adaptativos pasaron de 401,5 en la serie anterior a 388 en esta. Las series se ejecutaron en momentos distintos. En esta comparación directa el modo adaptativo tardó un 6,62 % más que el fijo y su pico medio de heap fue 7,1 MiB mayor. La segunda ronda favoreció al adaptativo por solo 129 ms. Se recomienda mantener el modo fijo para esta carga. Estas pruebas no demuestran una mejora general ni simulan presión sostenida de memoria en PostgreSQL.
+
+Las cuatro tablas coincidieron con la huella histórica. Las dos pruebas de clave duplicada verificaron el rollback con cero filas almacenadas. Se retiró el clúster temporal. SHA-256 del ZIP `bd655d290aba931121fec3f04df7c3ad18a23fe03f0764b40878d1089d93040a`.
 
 ## Revisión antes de cerrar cada fase
 
