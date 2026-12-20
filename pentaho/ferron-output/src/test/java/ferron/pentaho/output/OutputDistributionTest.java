@@ -54,7 +54,10 @@ public final class OutputDistributionTest {
         private final com.sun.management.ThreadMXBean threads =
                 (com.sun.management.ThreadMXBean)ManagementFactory.getThreadMXBean();
         volatile long bytes = -1;
+        volatile double cpuMs = -1;
         Allocations() {
+            if (threads.isCurrentThreadCpuTimeSupported() && !threads.isThreadCpuTimeEnabled())
+                threads.setThreadCpuTimeEnabled(true);
             if (threads.isThreadAllocatedMemorySupported() && !threads.isThreadAllocatedMemoryEnabled())
                 threads.setThreadAllocatedMemoryEnabled(true);
         }
@@ -64,6 +67,10 @@ public final class OutputDistributionTest {
         public void stepFinished(Trans trans, StepMeta meta, StepInterface step) {
             if (threads.isThreadAllocatedMemorySupported())
                 bytes = threads.getThreadAllocatedBytes(Thread.currentThread().getId());
+            if (threads.isCurrentThreadCpuTimeSupported()) {
+                long nanos = threads.getCurrentThreadCpuTime();
+                if (nanos >= 0) cpuMs = nanos / 1e6;
+            }
         }
     }
 
@@ -115,9 +122,9 @@ public final class OutputDistributionTest {
         gcMillis = gcMillis < 0 ? -1 : gc(true) - gcMillis;
         int expected = duplicate ? SIZE : rows;
         String hash = verify(s,expected);
-        if (trial>0) report.printf(Locale.ROOT,"%s,%d,%d,%d,%d,%d,%.3f,%.3f,%.3f,%.1f,%s,%d,%d,%d%n",
+        if (trial>0) report.printf(Locale.ROOT,"%s,%d,%d,%d,%d,%d,%.3f,%.3f,%.3f,%.1f,%s,%d,%d,%d,%.3f%n",
                 mode,trial,rows,expected,rows-expected,t.getErrors(),elapsed/1e6,cpu/1e6,
-                peak.get()/1048576.0,expected*1e9/elapsed,hash,allocations.bytes,collections,gcMillis);
+                peak.get()/1048576.0,expected*1e9/elapsed,hash,allocations.bytes,collections,gcMillis,allocations.cpuMs);
     }
 
     private static void test() throws Exception {
@@ -132,7 +139,7 @@ public final class OutputDistributionTest {
              Statement s=c.createStatement();
              PrintWriter out=new PrintWriter(Files.newBufferedWriter(Paths.get("distribution.csv"),UTF_8))) {
             s.execute("CREATE TABLE ITEMS(ID INTEGER PRIMARY KEY, LABEL VARCHAR(100))");
-            out.println("mode,trial,input_rows,verified_rows,uncommitted_rows,errors,wall_ms,cpu_ms,peak_heap_mib,verified_rows_s,sha256,output_thread_bytes,gc_count,gc_ms");
+            out.println("mode,trial,input_rows,verified_rows,uncommitted_rows,errors,wall_ms,cpu_ms,peak_heap_mib,verified_rows_s,sha256,output_thread_bytes,gc_count,gc_ms,output_thread_cpu_ms");
             csv(100000,false);
             for (int round=0; round<2; round++)
                 for (String mode : MODES) measure(s,xml,mode,0,100000,false,out);

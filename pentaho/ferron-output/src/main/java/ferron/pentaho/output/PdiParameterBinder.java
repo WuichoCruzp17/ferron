@@ -42,7 +42,10 @@ final class PdiParameterBinder implements JdbcBatchWriter.ParameterBinder {
                 && field.getTrimType() == TRIM_TYPE_NONE && !field.isOutputPaddingEnabled()
                 && field.getLength() <= database.getMaxTextFieldLength())
             return (s, p, v) -> {
-                if (v instanceof String && !((String)v).isEmpty()) return false;
+                if (v instanceof String && !((String)v).isEmpty()) {
+                    s.setString(p, (String)v);
+                    return true;
+                }
                 return nativeBinding.bind(s, p, v);
             };
         if (kind == ValueMetaBigNumber.class)

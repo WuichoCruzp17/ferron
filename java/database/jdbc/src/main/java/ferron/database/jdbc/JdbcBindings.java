@@ -107,17 +107,22 @@ final class JdbcBindings {
             if (binder != null && binder.bind(statement, i + 1, value)) continue;
             JdbcBatchWriter.ParameterBinder setter = setters[index];
             if (setter != null && setter.bind(statement, i + 1, value)) continue;
-            if (value instanceof LocalDate) value = Date.valueOf((LocalDate) value);
-            else if (value instanceof LocalDateTime) value = Timestamp.valueOf((LocalDateTime) value);
-            else if (value instanceof LocalTime) value = Time.valueOf((LocalTime) value);
-            else if (value instanceof java.util.Date) {
-                long millis = ((java.util.Date) value).getTime();
-                if (type == Types.DATE) value = new Date(millis);
-                else if (type == Types.TIME) value = new Time(millis);
-                else if (type == Types.TIMESTAMP && !(value instanceof Timestamp))
-                    value = new Timestamp(millis);
-            }
-            statement.setObject(i + 1, value, type);
+            bindFallback(statement, i + 1, value, type);
         }
+    }
+
+    private static void bindFallback(PreparedStatement statement, int parameter, Object value, int type)
+            throws SQLException {
+        if (value instanceof LocalDate) value = Date.valueOf((LocalDate) value);
+        else if (value instanceof LocalDateTime) value = Timestamp.valueOf((LocalDateTime) value);
+        else if (value instanceof LocalTime) value = Time.valueOf((LocalTime) value);
+        else if (value instanceof java.util.Date) {
+            long millis = ((java.util.Date) value).getTime();
+            if (type == Types.DATE) value = new Date(millis);
+            else if (type == Types.TIME) value = new Time(millis);
+            else if (type == Types.TIMESTAMP && !(value instanceof Timestamp))
+                value = new Timestamp(millis);
+        }
+        statement.setObject(parameter, value, type);
     }
 }

@@ -24,19 +24,20 @@ final class ParameterPlanTest {
                 Types.VARBINARY, Types.BOOLEAN, Types.CHAR};
         PdiParameterBinder binder = new PdiParameterBinder(db, fields, types);
         try (PreparedStatement s = observer.prepareStatement("SELECT ?,?,?,?,?,?,?")) {
-            if (binder.bind(s,1,"  plain  ") || binder.bind(s,4,new BigDecimal("3.50"))
+            if (!binder.bind(s,1,"  plain  ") || binder.bind(s,4,new BigDecimal("3.50"))
                     || binder.bind(s,5,new byte[]{1}) || binder.bind(s,6,true) == db.supportsBooleanDataType())
                 throw new AssertionError("Unexpected direct binding decision");
-            if (!binder.bind(s,1,"") || !binder.bind(s,2,"  abc ") || !binder.bind(s,3,"xy")
+            if (!binder.bind(s,2,"  abc ") || !binder.bind(s,3,"xy")
                     || !binder.bind(s,7,true))
                 throw new AssertionError("Lost PDI conversion");
             s.setBigDecimal(4,BigDecimal.ONE);
             s.setBytes(5,new byte[0]);
             s.setBoolean(6,true);
             try (ResultSet rs=s.executeQuery()) {
-                if (!rs.next() || !"abc".equals(rs.getString(2)) || !"xy   ".equals(rs.getString(3)))
+                if (!rs.next() || !"  plain  ".equals(rs.getString(1)) || !"abc".equals(rs.getString(2)) || !"xy   ".equals(rs.getString(3)))
                     throw new AssertionError("Lost trimming or padding");
             }
+            if (!binder.bind(s,1,"")) throw new AssertionError("Lost empty string conversion");
         }
     }
 

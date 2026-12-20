@@ -1,6 +1,6 @@
 # Ferron Database Output · Fase 22
 
-**Estado** - Fases 22.1 a 22.13 completadas. 22.14 en pruebas locales. 22.15 y 22.16 validadas con H2. 22.17 parcial (Windows y Pan en Ubuntu WSL). 22.18, 23.1, 23.2, 23.2.1, 23.2.2, 23.2.3, 23.2.4, 23.3 y 23.4 probadas en Windows con H2.
+**Estado** - Fases 22.1 a 22.13 completadas. 22.14 en pruebas locales. 22.15 y 22.16 validadas con H2. 22.17 parcial (Windows y Pan en Ubuntu WSL). 22.18, 23.1, 23.2, 23.2.1, 23.2.2, 23.2.3, 23.2.4, 23.3, 23.4 y 23.5 probadas en Windows con H2.
 
 El objetivo es escribir filas de cualquier paso de Pentaho Data Integration (PDI) mediante una conexión configurada en Kettle. Una aplicación Java también podrá usar el motor de escritura sin instalar Pentaho. El primer caso será INSERT por lotes con JDBC. La compatibilidad con cada combinación de controlador, motor y plataforma se publicará después de probarla.
 
@@ -685,6 +685,29 @@ BATCH subió un 2,0 % en filas/s y JDBC bajó un 0,24 %. El control nativo sin c
 Pasaron 75 pruebas Java y las pruebas de integración y diálogo SWT. Las 72 cargas válidas produjeron la misma huella. En las ocho pruebas de error quedaron 800 filas confirmadas y tres sin confirmar. Quedan pendientes las mediciones en servidores externos, Linux y macOS.
 
 SHA-256 del ZIP 23.4 `2ea6abdc748a5ddbe4555cfcb30e3bb929b2c5016b71f33f3a0664fc441e39a6`.
+
+## 23.5 CPU del procesamiento JDBC
+
+Para cadenas simples no vacías de ValueMetaString a VARCHAR sin recorte ni relleno y dentro del límite de texto, el adaptador usa setString directamente. Se conserva la conversión de Pentaho para cadenas vacías y formatos especiales. Las conversiones de fechas y el uso de setObject se separaron del bucle de parámetros. No se modificaron las transacciones, las dependencias ni el XML.
+
+[Resultados de CPU](benchmark/output-cpu-23-5.csv). Windows, Java 8u202, PDI 8.3, H2 en memoria, lotes de 800, 400 003 filas y dos columnas. Se usó el mismo programa de medición para los paquetes 23.4, 23.5, 23.5 y 23.4, en ese orden. Medianas de 12 cargas por modo y versión tras los calentamientos de 23.3.
+
+| Modo | Versión | Bytes/fila | CPU hilo de salida ms | CPU JVM ms | Pico heap MiB | Filas/s |
+|---|---|---:|---:|---:|---:|---:|
+| NATIVE | 23.4 | 828.0 | 289.1 | 1304.7 | 259.2 | 475514.2 |
+| NATIVE | 23.5 | 827.8 | 296.9 | 1351.6 | 300.6 | 445346.7 |
+| JDBC | 23.4 | 385.5 | 85.9 | 960.9 | 243.9 | 404169.7 |
+| JDBC | 23.5 | 385.8 | 62.5 | 953.1 | 299.6 | 421670.7 |
+| BATCH | 23.4 | 426.0 | 70.3 | 882.8 | 320.0 | 392942.9 |
+| BATCH | 23.5 | 426.1 | 101.6 | 828.1 | 240.4 | 435013.7 |
+
+El nuevo campo output_thread_cpu_ms usa ThreadMXBean al finalizar el paso. Incluye el trabajo del controlador y de H2 en ese hilo. El valor -1 indica falta de medición. La resolución observada fue de unos 15,6 ms. El campo cpu_ms incluye todos los hilos de la JVM.
+
+Las filas/s aumentaron 4,33 % en JDBC y 10,71 % en BATCH. El control nativo sin cambios varió −6,34 %. La CPU del hilo bajó 27,27 % en JDBC y subió 44,44 % en BATCH. La CPU de la JVM bajó 0,81 % y 6,19 % respectivamente. Las mediciones no demuestran un ahorro uniforme de CPU. Conviene repetir BATCH con cargas más largas y perfilar el controlador antes de atribuir el cambio a una conversión específica.
+
+Pasaron las 75 pruebas Java, la integración y el diálogo SWT. Las 72 cargas correctas coincidieron en huella. Los ocho errores previstos dejaron 800 filas confirmadas y tres sin confirmar. Quedan pendientes pruebas con servidores externos, Linux y macOS.
+
+SHA-256 del ZIP 23.5 `9b3e2bbaac80a70d50de69db557fd1abf7758c52f4969966560001db4b51e73e`.
 
 ## Revisión antes de cerrar cada fase
 
