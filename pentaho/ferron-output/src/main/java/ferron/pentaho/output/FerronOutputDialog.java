@@ -1,5 +1,8 @@
 package ferron.pentaho.output;
 
+import ferron.database.jdbc.KeySql;
+import ferron.database.jdbc.KeySql.Operation;
+
 import ferron.database.jdbc.JdbcDialect;
 import ferron.database.jdbc.WriteSelection;
 import ferron.database.core.WritePlan;
@@ -25,7 +28,8 @@ public final class FerronOutputDialog extends BaseStepDialog implements StepDial
     private String result;
     private CCombo connection;
     private Label connectionStatus;
-    private Combo schema, table, mode;
+    private Combo schema, table, mode, operation;
+    private Text keys;
     private Combo buffer;
     private Button truncate, binaryCopy, doubleBuffer;
     private Text name, batch, interval;
@@ -80,6 +84,13 @@ public final class FerronOutputDialog extends BaseStepDialog implements StepDial
         catch (Exception e) { return new String[0]; }
     }
 
+    private void validateKeys(Operation op, java.util.List<String> targets) {
+        if (op != Operation.INSERT && (truncate.getSelection() || mode.getText().equals("BULK")
+                || !interval.getText().trim().isEmpty() || binaryCopy.getSelection() || doubleBuffer.getSelection()))
+            throw new IllegalArgumentException("Truncate, BULK and COPY options require INSERT");
+        KeySql.validate(op, keys.getText(), targets);
+    }
+
     private void checkMode(java.sql.Connection c, String namespace) throws java.sql.SQLException {
         if (transformation.isUsingUniqueConnections()) {
             connectionStatus.setText("Shared transaction. Check the selected mode in the execution log.");
@@ -107,6 +118,17 @@ public final class FerronOutputDialog extends BaseStepDialog implements StepDial
             if (size < 1) throw new NumberFormatException();
             if (interval.getText().trim().isEmpty() && (binaryCopy.getSelection() || doubleBuffer.getSelection())) {
                 connectionStatus.setText("Set Stream commit for binary COPY or double buffering.");
+                return;
+            }
+            Operation op = Operation.valueOf(operation.getText());
+            if (op != Operation.INSERT) {
+                try {
+                    java.util.List<String> mappedNames = new java.util.ArrayList<>();
+                    for (WritePlan.Column column : columns) mappedNames.add(column.target);
+                    validateKeys(op, mappedNames);
+                    WriteSelection selected = WriteSelection.keyed(c, plan, types, size, requested, op, keys.getText());
+                    connectionStatus.setText(op + " -> " + selected.mode);
+                } catch (IllegalArgumentException invalid) { connectionStatus.setText(invalid.getMessage()); }
                 return;
             }
             WriteSelection choice = PdiWriteSession.choose(c, plan, types, size, requested,
@@ -209,6 +231,12 @@ public final class FerronOutputDialog extends BaseStepDialog implements StepDial
         if (period.isEmpty() && (binaryCopy.getSelection() || doubleBuffer.getSelection())) {
             message("Set Stream commit (rows) for binary COPY or double buffering."); return;
         }
+        Operation op = Operation.valueOf(operation.getText());
+        try {
+            validateKeys(op, dst);
+        } catch (IllegalArgumentException invalid) { message(invalid.getMessage()); return; }
+        model.operation = op;
+        model.keys = keys.getText().trim();
         model.setTruncateTable(truncate.getSelection());
         model.binaryCopy = binaryCopy.getSelection();
         model.doubleBuffer = doubleBuffer.getSelection();
@@ -252,6 +280,13 @@ public final class FerronOutputDialog extends BaseStepDialog implements StepDial
         button(shell, "Browse", () -> inspect("schemas"));
         field("Table", table = new Combo(shell, SWT.DROP_DOWN), model.getTableName());
         button(shell, "Tables", () -> inspect("tables"));
+        operation = new Combo(shell, SWT.READ_ONLY);
+        for (Operation op : Operation.values()) operation.add(op.name());
+        field("Operation", operation, model.operation.name());
+        new Label(shell, SWT.NONE);
+        field("Key columns", keys = new Text(shell, SWT.BORDER), model.keys);
+        keys.setToolTipText("Mapped database names separated by commas. DELETE uses only these columns.");
+        new Label(shell, SWT.NONE);
         mode = new Combo(shell, SWT.READ_ONLY);
         for (Mode value : Mode.values()) mode.add(value.name());
         field("Write mode", mode, model.mode.name());
@@ -279,7 +314,7 @@ public final class FerronOutputDialog extends BaseStepDialog implements StepDial
         truncate = new Button(shell, SWT.CHECK);
         truncate.setText("Truncate table");
         truncate.setSelection(model.truncateTable());
-        for (Control control : new Control[]{schema, table, mode, batch, interval})
+        for (Control control : new Control[]{schema, table, mode, batch, interval, operation, keys})
             control.addListener(SWT.Modify, e -> connectionStatus.setText(""));
         for (Button option : new Button[]{truncate, binaryCopy, doubleBuffer})
             option.addListener(SWT.Selection, e -> connectionStatus.setText(""));

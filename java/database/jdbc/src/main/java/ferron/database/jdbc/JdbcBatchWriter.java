@@ -9,7 +9,7 @@ import java.util.function.BooleanSupplier;
 import static ferron.database.core.WriteFailure.Reason.*;
 
 /**
- * INSERT on an exclusively borrowed connection. One execute call is one
+ * Write on an exclusively borrowed connection. One execute call is one
  * transaction boundary for writer-managed plans, irrespective of batch size.
  * The owner must discard connections with uncertain transaction state.
  */
@@ -19,6 +19,9 @@ public final class JdbcBatchWriter implements WriteStrategy, BeforeFirstWrite {
     public interface ParameterBinder {
         boolean bind(PreparedStatement statement, int parameter, Object value) throws SQLException;
     }
+
+    private KeySql keyed;
+    void configure(KeySql keyed) { this.keyed = keyed; }
 
     private ParameterBinder binder;
     public void setParameterBinder(ParameterBinder binder) { this.binder = binder; }
@@ -45,19 +48,19 @@ public final class JdbcBatchWriter implements WriteStrategy, BeforeFirstWrite {
     }
 
     @Override public boolean supports(WritePlan plan) {
-        return plan.columns.size() == bindings.width();
+        return (keyed == null || keyed.supports(plan)) && plan.columns.size() == bindings.width();
     }
 
     private static void checkCancelled(BooleanSupplier cancelled) {
         if (cancelled.getAsBoolean()) throw new CancellationException();
     }
 
-    private static void flush(PreparedStatement statement, int size) throws SQLException {
+    private void flush(PreparedStatement statement, int size) throws SQLException {
         int[] counts = statement.executeBatch();
         if (counts == null || counts.length != size) throw new SQLException("Unexpected batch length");
         for (int count : counts) {
-            if (count != 1 && count != Statement.SUCCESS_NO_INFO)
-                throw new SQLException("Unexpected INSERT update count");
+            if (count != 1 && (keyed != null || count != Statement.SUCCESS_NO_INFO))
+                throw new SQLException("Unexpected write update count");
         }
         statement.clearBatch();
     }
@@ -73,7 +76,11 @@ public final class JdbcBatchWriter implements WriteStrategy, BeforeFirstWrite {
             if (!supports(plan) || (batch && !meta.supportsBatchUpdates()) || !meta.supportsTransactions()
                     || connection.getAutoCommit() != own)
                 throw new WriteFailure(UNSUPPORTED, unsent, null);
-            sql = InsertSql.build(plan, JdbcDialect.detect(meta));
+            if (keyed != null) {
+                for (Object[] row : rows) if (!keyed.valid(row))
+                    throw new WriteFailure(INVALID_ROW, unsent, null);
+                sql = keyed.sql;
+            } else sql = InsertSql.build(plan, JdbcDialect.detect(meta));
         } catch (SQLException e) {
             throw new WriteFailure(WRITE, unsent, e);
         } catch (IllegalArgumentException e) {
@@ -99,12 +106,13 @@ public final class JdbcBatchWriter implements WriteStrategy, BeforeFirstWrite {
                 int queued = 0;
                 for (Object[] row : rows) {
                     checkCancelled(cancelled);
-                    bindings.bind(statement, row, binder);
+                    if (keyed == null) bindings.bind(statement, row, binder);
+                    else bindings.bind(statement, row, null, keyed.order);
                     if (!batch) {
                         checkCancelled(cancelled);
                         sent++;
                         if (statement.executeUpdate() != 1)
-                            throw new SQLException("Unexpected INSERT update count");
+                            throw new SQLException("Unexpected write update count");
                         acknowledged = sent;
                         continue;
                     }

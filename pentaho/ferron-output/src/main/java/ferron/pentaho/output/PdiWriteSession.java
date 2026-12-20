@@ -108,6 +108,16 @@ public final class PdiWriteSession implements AutoCloseable, WriteStrategy {
         return false;
     }
 
+    WriteSelection selectKeyed(WritePlan plan, FerronOutputMeta m) throws KettleException {
+        try {
+            WriteSelection choice = WriteSelection.keyed(database.getConnection(), plan, sqlTypes, batchSize,
+                    m.mode, m.operation, m.keys);
+            writer = choice.strategy;
+            return choice;
+        } catch (IllegalArgumentException e) { throw new KettleException(e.getMessage()); }
+        catch (SQLException e) { throw new KettleException("Cannot select keyed JDBC mode", e); }
+    }
+
     WriteSelection select(WritePlan plan, WriteSelection.Mode mode, boolean streaming, boolean truncate)
             throws KettleException {
         WriteSelection choice = choose(database.getConnection(), plan, sqlTypes, batchSize, mode, streaming, truncate);

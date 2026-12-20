@@ -1,6 +1,6 @@
 # Ferron Database Output · Fase 22
 
-**Estado** - Fases 22.1 a 22.13 completadas. 22.14 en pruebas locales. 22.15 completada con H2. Fases 22.16 a 22.18 pendientes.
+**Estado** - Fases 22.1 a 22.13 completadas. 22.14 en pruebas locales. 22.15 y 22.16 validadas con H2. Fases 22.17 y 22.18 pendientes.
 
 El objetivo es escribir filas de cualquier paso de Pentaho Data Integration (PDI) mediante una conexión configurada en Kettle. Una aplicación Java también podrá usar el motor de escritura sin instalar Pentaho. El primer caso será INSERT por lotes con JDBC. La compatibilidad con cada combinación de controlador, motor y plataforma se publicará después de probarla.
 
@@ -420,6 +420,23 @@ Windows, Java 8, H2 1.2.131 de Pentaho. Tres conexiones escribieron simultáneam
 | 2000 | 8000 | 1000 | 1015 |
 
 La prueba exige al menos 1000 ms por conexión y 3000 filas al final. Para repetirla ejecuta `python scripts/pdi/test_output.py --integration --ui` con JAVA_HOME y PDI_HOME configurados tras compilar los módulos Java. Esta medición verifica el control de ritmo local. El consumo de recursos de servidores externos queda fuera de esta prueba.
+
+## 22.16 Operaciones por clave
+
+En Ferron Database Output selecciona **Operation** y escribe en **Key columns** los nombres exactos de las columnas de destino separadas por comas, por ejemplo `customer_id` o `tenant_id,customer_id`. Mapea cada clave a un campo de entrada. Usa una clave primaria o una combinación con restricción UNIQUE. El paso comprueba el mapeo y el número de filas afectadas, sin consultar la definición de índices.
+
+| Operation | Comportamiento |
+|---|---|
+| INSERT | Predeterminado para transformaciones nuevas y anteriores. Conserva los modos de carga existentes. |
+| UPDATE | Actualiza todos los campos mapeados salvo las claves. Omite del mapeo los campos que deban conservarse. |
+| DELETE | Elimina por todas las claves combinadas con AND. Basta con mapear las claves. |
+| UPSERT | Inserta o actualiza los campos que no son clave. PostgreSQL usa ON CONFLICT con una restricción única compatible y H2 usa MERGE KEY. Otros motores rechazan esta operación. |
+
+Las operaciones por clave admiten JDBC, BATCH y AUTO (BATCH si el controlador lo permite, JDBC en otro caso). Desactiva Truncate table, Binary COPY y Double buffer y deja Stream commit vacío. BULK queda reservado a INSERT. El KTR y el repositorio guardan `ferron_operation` y `ferron_key_columns`.
+
+Ferron rechaza claves vacías, repetidas, sin mapear o con valores nulos. UPDATE y UPSERT necesitan al menos un campo adicional. Cada ejecución debe informar exactamente una fila afectada. Cero filas, varias filas o un recuento desconocido producen error. Si el controlador devuelve SUCCESS_NO_INFO en BATCH, prueba JDBC. Algunos controladores devuelven cero al asignar el mismo valor. Con transacciones gestionadas por Ferron se revierte el lote fallido, conservando lotes ya confirmados. En transacciones compartidas la decisión corresponde al propietario de la conexión.
+
+**Validación local**. H2 en memoria cubrió altas y cambios por MERGE, UPDATE, DELETE, claves simples y compuestas, errores y rollback. Para PostgreSQL se comprobó la generación del SQL de UPSERT. Queda pendiente probarlo en un servidor real. Las pruebas de integración de Pentaho cubrieron la regresión de INSERT y el diálogo SWT.
 
 ## Revisión antes de cerrar cada fase
 

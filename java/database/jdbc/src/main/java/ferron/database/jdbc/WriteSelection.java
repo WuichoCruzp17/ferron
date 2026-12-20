@@ -47,6 +47,16 @@ public final class WriteSelection {
         return select(c, plan, types, size, requested, providers, false, false);
     }
 
+    public static WriteSelection keyed(Connection c, WritePlan plan, int[] types, int size, Mode mode,
+                                       KeySql.Operation operation, String keys) throws SQLException {
+        if (mode == Mode.BULK) throw new SQLFeatureNotSupportedException("BULK requires INSERT");
+        WriteSelection choice = select(c, plan, types, size, mode, Collections.emptyList());
+        DatabaseMetaData md = c.getMetaData();
+        ((JdbcBatchWriter)choice.strategy).configure(new KeySql(plan, JdbcDialect.detect(md),
+                md.getDatabaseProductName(), operation, keys));
+        return choice;
+    }
+
     private static boolean unsupported(SQLException failure) {
         return failure instanceof SQLFeatureNotSupportedException || "0A000".equals(failure.getSQLState());
     }

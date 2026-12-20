@@ -1,5 +1,8 @@
 package ferron.pentaho.output;
 
+import ferron.database.jdbc.KeySql;
+import ferron.database.jdbc.KeySql.Operation;
+
 import ferron.database.core.*;
 import ferron.database.jdbc.WriteSelection;
 import java.util.*;
@@ -15,6 +18,7 @@ public final class FerronOutput extends BaseStep implements StepInterface {
     private String catalog;
     private StreamingWrite.Stream stream;
     private OutputRate rate;
+    private Operation operation;
     private int size;
     private int[] indexes;
     private ValueMetaInterface[] fields;
@@ -25,7 +29,7 @@ public final class FerronOutput extends BaseStep implements StepInterface {
 
     private void begin(FerronOutputMeta m) throws KettleException {
         if (m.getDatabaseMeta() == null || m.isTableNameInField())
-            throw new KettleException("Select a fixed INSERT destination");
+            throw new KettleException("Select a fixed destination");
         if (m.truncateTable() && (getStepMeta().getCopies() != 1 || getStepMeta().isPartitioned()
                 || getStepMeta().isClustered() || getTrans().isPreview()))
             throw new KettleException("Truncate table requires one local step copy outside preview");
@@ -37,6 +41,14 @@ public final class FerronOutput extends BaseStep implements StepInterface {
         String[] source = m.getFieldStream(), target = m.getFieldDatabase();
         if (source == null || target == null || source.length != target.length || source.length == 0)
             throw new KettleException("Map at least one field");
+        operation = m.operation;
+        if (operation != Operation.INSERT) {
+            if (m.truncateTable() || m.mode == WriteSelection.Mode.BULK || !m.commitRows.isEmpty()
+                    || m.binaryCopy || m.doubleBuffer)
+                throw new KettleException("Truncate, BULK and COPY options require INSERT");
+            try { KeySql.validate(operation, m.keys, Arrays.asList(target)); }
+            catch (IllegalArgumentException e) { throw new KettleException(e.getMessage()); }
+        }
         indexes = new int[source.length];
         fields = new ValueMetaInterface[source.length];
         List<WritePlan.Column> columns = new ArrayList<>();
@@ -51,9 +63,10 @@ public final class FerronOutput extends BaseStep implements StepInterface {
         catalog = session.catalog();
         plan = new WritePlan(schema == null || schema.isEmpty() ? null : schema,
                 table, columns, session.transaction());
-        WriteSelection choice = session.select(plan, m.mode, !m.commitRows.isEmpty(), m.truncateTable());
-        logBasic("Ferron INSERT requested=" + m.mode + " selected=" + choice.mode + " reason=" + choice.reason);
-        session.configureParameters(fields);
+        WriteSelection choice = operation != Operation.INSERT ? session.selectKeyed(plan, m)
+                : session.select(plan, m.mode, !m.commitRows.isEmpty(), m.truncateTable());
+        logBasic("Ferron " + operation + " requested=" + m.mode + " selected=" + choice.mode + " reason=" + choice.reason);
+        if (operation == Operation.INSERT) session.configureParameters(fields);
         if (m.truncateTable()) session.truncateBeforeFirstWrite(plan);
         if ((m.binaryCopy || m.doubleBuffer) && m.commitRows.isEmpty())
             throw new KettleException("Set Stream commit for binary COPY or double buffering");
@@ -85,7 +98,7 @@ public final class FerronOutput extends BaseStep implements StepInterface {
             for (int i = 0; i < pending.size(); i++) incrementLinesOutput();
             pending.clear();
         } catch (WriteFailure failure) {
-            throw new KettleException("Ferron INSERT failed (" + failure.reason + ")."
+            throw new KettleException("Ferron " + operation + " failed (" + failure.reason + ")."
                     + WriteDiagnostic.describe(failure, catalog, plan)
                     + " committed=" + failure.result.committed + " rolledBack=" + failure.result.rolledBack
                     + " unknown=" + failure.result.unknown + " pending=" + failure.result.pending

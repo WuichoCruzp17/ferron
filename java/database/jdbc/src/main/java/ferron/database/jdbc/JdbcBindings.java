@@ -17,10 +17,15 @@ final class JdbcBindings {
     int width() { return types.length; }
 
     void bind(PreparedStatement statement, Object[] row, JdbcBatchWriter.ParameterBinder binder) throws SQLException {
+        bind(statement, row, binder, null);
+    }
+
+    void bind(PreparedStatement statement, Object[] row, JdbcBatchWriter.ParameterBinder binder, int[] order) throws SQLException {
         if (row.length != types.length) throw new IllegalArgumentException("Unexpected row width");
-        for (int i = 0; i < types.length; i++) {
-            Object value = row[i];
-            int type = types[i];
+        for (int i = 0; i < (order == null ? types.length : order.length); i++) {
+            int index = order == null ? i : order[i];
+            Object value = row[index];
+            int type = types[index];
             if (value == null) {
                 statement.setNull(i + 1, type);
                 continue;

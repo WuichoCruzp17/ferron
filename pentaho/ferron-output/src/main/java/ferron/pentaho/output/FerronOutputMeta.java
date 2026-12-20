@@ -1,5 +1,8 @@
 package ferron.pentaho.output;
 
+import ferron.database.jdbc.KeySql;
+import ferron.database.jdbc.KeySql.Operation;
+
 import org.pentaho.di.core.annotations.Step;
 import ferron.database.jdbc.WriteSelection.Mode;
 import java.util.List;
@@ -16,11 +19,13 @@ import org.pentaho.di.trans.steps.tableoutput.TableOutputMeta;
 // Reuse PDI's connection references, field mappings and KTR/repository codecs.
 @Step(id="FerronOutput", name="Ferron Database Output",
       categoryDescription="i18n:org.pentaho.di.trans.step:BaseStep.Category.Output",
-      description="Insert mapped rows in JDBC batches", image="output.svg",
+      description="Write mapped rows in JDBC batches", image="output.svg",
       isSeparateClassLoaderNeeded=false)
 public final class FerronOutputMeta extends TableOutputMeta {
     @Override public void setDefault() {
         super.setDefault();
+        operation = Operation.INSERT;
+        keys = "";
         mode = Mode.AUTO;
         binaryCopy = doubleBuffer = false;
         bufferKiB = 256;
@@ -32,6 +37,16 @@ public final class FerronOutputMeta extends TableOutputMeta {
         setUseBatchUpdate(true);
         setFieldStream(new String[0]);
         setFieldDatabase(new String[0]);
+    }
+
+    private static final String OP = "ferron_operation", KEYS = "ferron_key_columns";
+    Operation operation = Operation.INSERT;
+    String keys = "";
+
+    private void readOperation(String op, String fields) throws KettleXMLException {
+        try { operation = op == null || op.isEmpty() ? Operation.INSERT : Operation.valueOf(op); }
+        catch (IllegalArgumentException e) { throw new KettleXMLException("Invalid Ferron operation"); }
+        keys = fields == null ? "" : fields;
     }
 
     private static final String KEY = "ferron_write_mode";
@@ -59,13 +74,15 @@ public final class FerronOutputMeta extends TableOutputMeta {
     }
 
     @Override public String getXML() {
-        return super.getXML() + XMLHandler.addTagValue(KEY, mode.name()) + XMLHandler.addTagValue(COMMIT, commitRows)
+        return super.getXML() + XMLHandler.addTagValue(OP, operation.name()) + XMLHandler.addTagValue(KEYS, keys)
+                + XMLHandler.addTagValue(KEY, mode.name()) + XMLHandler.addTagValue(COMMIT, commitRows)
                 + XMLHandler.addTagValue(BUFFER, Integer.toString(bufferKiB))
                 + XMLHandler.addTagValue(BINARY, binaryCopy) + XMLHandler.addTagValue(DOUBLE, doubleBuffer);
     }
 
     @Override public void loadXML(Node node, List<DatabaseMeta> db, IMetaStore store) throws KettleXMLException {
         super.loadXML(node, db, store);
+        readOperation(XMLHandler.getTagValue(node, OP), XMLHandler.getTagValue(node, KEYS));
         binaryCopy = "Y".equalsIgnoreCase(XMLHandler.getTagValue(node, BINARY));
         doubleBuffer = "Y".equalsIgnoreCase(XMLHandler.getTagValue(node, DOUBLE));
         bufferKiB = buffer(XMLHandler.getTagValue(node, BUFFER));
@@ -76,6 +93,8 @@ public final class FerronOutputMeta extends TableOutputMeta {
     @Override public void saveRep(Repository repo, IMetaStore store, ObjectId trans, ObjectId step)
             throws KettleException {
         super.saveRep(repo, store, trans, step);
+        repo.saveStepAttribute(trans, step, OP, operation.name());
+        repo.saveStepAttribute(trans, step, KEYS, keys);
         repo.saveStepAttribute(trans, step, BINARY, binaryCopy);
         repo.saveStepAttribute(trans, step, DOUBLE, doubleBuffer);
         repo.saveStepAttribute(trans, step, BUFFER, Integer.toString(bufferKiB));
@@ -86,6 +105,7 @@ public final class FerronOutputMeta extends TableOutputMeta {
     @Override public void readRep(Repository repo, IMetaStore store, ObjectId step, List<DatabaseMeta> db)
             throws KettleException {
         super.readRep(repo, store, step, db);
+        readOperation(repo.getStepAttributeString(step, OP), repo.getStepAttributeString(step, KEYS));
         binaryCopy = repo.getStepAttributeBoolean(step, BINARY);
         doubleBuffer = repo.getStepAttributeBoolean(step, DOUBLE);
         bufferKiB = buffer(repo.getStepAttributeString(step, BUFFER));
