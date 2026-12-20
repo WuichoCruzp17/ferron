@@ -13,13 +13,14 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--ui", action="store_true", help="exercise the Spoon SWT dialog")
 parser.add_argument("--distribution", action="store_true", help="benchmark isolated output and verify rollback")
 parser.add_argument("--input-regression", action="store_true", help="also test with the installed input plugin")
+parser.add_argument("--package", type=Path, help="alternate output ZIP for comparison")
 args = parser.parse_args()
 root = Path(__file__).resolve().parents[2]
 jdk = Path(os.environ["JAVA_HOME"]).resolve() / "bin"
 pdi = Path(os.environ["PDI_HOME"]).resolve()
 platform = {"win32": "win64", "darwin": "osx64"}.get(sys.platform, "linux/x86_64")
 swt = Path(os.environ.get("SWT_JAR", pdi / "libswt" / platform / "swt.jar"))
-package = root / "target/pdi-output/ferron-output.zip"
+package = args.package.resolve() if args.package else root / "target/pdi-output/ferron-output.zip"
 print(sys.platform, hashlib.sha256(package.read_bytes()).hexdigest(), flush=True)
 subprocess.run([jdk / "java", "-version"], check=True)
 tests = root / "pentaho/ferron-output/src/test/java/ferron/pentaho/output"
@@ -52,7 +53,7 @@ with tempfile.TemporaryDirectory(prefix="ferron-platform-") as folder:
     run(prefix + "PanFixture", "verify")
     if args.distribution:
         run("-Xms256m", "-Xmx512m", prefix + "OutputDistributionTest")
-        shutil.copyfile(work / "distribution.csv", package.parent / "distribution.csv")
+        shutil.copyfile(work / "distribution.csv", root / "target/pdi-output/distribution.csv")
     if args.input_regression:
         shutil.copytree(pdi / "plugins/ferron-input", plugins / "ferron-input")
         (work / "customers.csv").write_text(sample, encoding="utf8")

@@ -16,6 +16,17 @@ public final class WriteExecutor {
 
     public WriteResult execute(WritePlan plan, List<Object[]> rows, BooleanSupplier cancelled)
             throws WriteFailure {
+        return execute(plan, rows, cancelled, false);
+    }
+
+    /** Borrow rows already arranged in target order for this synchronous call only. */
+    public WriteResult executeMapped(WritePlan plan, List<Object[]> rows, BooleanSupplier cancelled)
+            throws WriteFailure {
+        return execute(plan, rows, cancelled, true);
+    }
+
+    private WriteResult execute(WritePlan plan, List<Object[]> rows, BooleanSupplier cancelled, boolean mapped)
+            throws WriteFailure {
         Objects.requireNonNull(plan, "plan");
         Objects.requireNonNull(cancelled, "cancelled");
         int count = rows.size();
@@ -26,11 +37,19 @@ public final class WriteExecutor {
         if (!strategy.supports(plan))
             throw new WriteFailure(WriteFailure.Reason.UNSUPPORTED, unsent, null);
 
-        List<Object[]> projected = new ArrayList<>(count);
-        try {
-            for (Object[] row : rows) projected.add(plan.project(row));
-        } catch (IllegalArgumentException invalid) {
-            throw new WriteFailure(WriteFailure.Reason.INVALID_ROW, unsent, invalid);
+        List<Object[]> projected;
+        if (mapped) {
+            for (Object[] row : rows)
+                if (row == null || row.length != plan.columns.size())
+                    throw new WriteFailure(WriteFailure.Reason.INVALID_ROW, unsent, null);
+            projected = rows;
+        } else {
+            projected = new ArrayList<>(count);
+            try {
+                for (Object[] row : rows) projected.add(plan.project(row));
+            } catch (IllegalArgumentException invalid) {
+                throw new WriteFailure(WriteFailure.Reason.INVALID_ROW, unsent, invalid);
+            }
         }
         if (cancelled.getAsBoolean())
             throw new WriteFailure(WriteFailure.Reason.CANCELLED, unsent, null);

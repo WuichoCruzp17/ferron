@@ -122,6 +122,8 @@ public final class PdiWriteSession implements AutoCloseable, WriteStrategy {
             throws KettleException {
         WriteSelection choice = choose(database.getConnection(), plan, sqlTypes, batchSize, mode, streaming, truncate);
         writer = choice.strategy;
+        if (writer instanceof JdbcBatchWriter && transaction == WritePlan.Transaction.WRITER_MANAGED)
+            ((JdbcBatchWriter)writer).enableStatementReuse();
         return choice;
     }
 
@@ -195,6 +197,12 @@ public final class PdiWriteSession implements AutoCloseable, WriteStrategy {
         closed = true;
         // PDI owns grouped connections until the transformation finishes.
         // disconnect() can implicitly commit a non-grouped connection.
-        if (transaction == WritePlan.Transaction.WRITER_MANAGED) database.closeConnectionOnly();
+        try {
+            if (writer instanceof JdbcBatchWriter) ((JdbcBatchWriter)writer).close();
+        } catch (SQLException failure) {
+            throw new KettleException("Cannot close Ferron JDBC statement", failure);
+        } finally {
+            if (transaction == WritePlan.Transaction.WRITER_MANAGED) database.closeConnectionOnly();
+        }
     }
 }

@@ -63,6 +63,43 @@ class JdbcBatchWriterTest {
         });
     }
 
+    @Test void reuseOnlyWithinOnePlanAndCloseOnFailure() throws Exception {
+        List<PreparedStatement> statements = new ArrayList<>();
+        Connection tracked = intercept(Connection.class, db, (target, method, args) -> {
+            Object value = method.invoke(target, args);
+            if (method.getName().equals("prepareStatement")) statements.add((PreparedStatement)value);
+            return value;
+        });
+        WritePlan first = plan(WRITER_MANAGED);
+        try (JdbcBatchWriter writer = new JdbcBatchWriter(tracked, 2, Types.INTEGER, Types.VARCHAR)) {
+            writer.enableStatementReuse();
+            WriteExecutor executor = new WriteExecutor(writer);
+            executor.executeMapped(first, rows.subList(0,1), () -> false);
+            executor.executeMapped(first, rows.subList(1,2), () -> false);
+            assertEquals(1, statements.size());
+            assertFalse(statements.get(0).isClosed());
+            WritePlan next = plan(WRITER_MANAGED);
+            assertThrows(WriteFailure.class, () -> executor.executeMapped(next, rows.subList(0,1), () -> false));
+            assertEquals(2, statements.size());
+            assertTrue(statements.get(0).isClosed());
+            assertTrue(statements.get(1).isClosed());
+            assertEquals(2, count());
+            assertTrue(db.getAutoCommit());
+            executor.executeMapped(next, rows.subList(2,3), () -> false);
+        }
+        assertEquals(3, count());
+        assertTrue(statements.get(2).isClosed());
+        assertFalse(db.isClosed());
+    }
+
+    @Test void mappedRowsRequireExactWidthBeforeDispatch() throws Exception {
+        WriteFailure failure = assertThrows(WriteFailure.class, () -> executor(db).executeMapped(
+                plan(WRITER_MANAGED), Arrays.asList(rows.get(0), new Object[]{2}), () -> false));
+        assertEquals(WriteFailure.Reason.INVALID_ROW, failure.reason);
+        assertEquals(2, failure.result.unsent);
+        assertEquals(0, count());
+    }
+
     @Test void fullAndPartialBatches() throws Exception {
         List<Integer> sizes = new ArrayList<>();
         Connection wrapped = onBatch((s, m, args) -> {

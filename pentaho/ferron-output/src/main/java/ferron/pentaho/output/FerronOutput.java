@@ -15,6 +15,7 @@ public final class FerronOutput extends BaseStep implements StepInterface {
     private final List<Object[]> pending = new ArrayList<>();
     private PdiWriteSession session;
     private WritePlan plan;
+    private WriteExecutor executor;
     private String catalog;
     private StreamingWrite.Stream stream;
     private OutputRate rate;
@@ -60,6 +61,7 @@ public final class FerronOutput extends BaseStep implements StepInterface {
         }
         session = PdiWriteSession.openMapped(getTrans(), this, getPartitionID(),
                 m.getDatabaseMeta().getName(), size, schema, table, target);
+        executor = new WriteExecutor(session);
         catalog = session.catalog();
         plan = new WritePlan(schema == null || schema.isEmpty() ? null : schema,
                 table, columns, session.transaction());
@@ -94,8 +96,8 @@ public final class FerronOutput extends BaseStep implements StepInterface {
             return;
         }
         try {
-            new WriteExecutor(session).execute(plan, pending, this::isStopped);
-            for (int i = 0; i < pending.size(); i++) incrementLinesOutput();
+            executor.executeMapped(plan, pending, this::isStopped);
+            setLinesOutput(getLinesOutput() + pending.size());
             pending.clear();
         } catch (WriteFailure failure) {
             throw new KettleException("Ferron " + operation + " failed (" + failure.reason + ")."

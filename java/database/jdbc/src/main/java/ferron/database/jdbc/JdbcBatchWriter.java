@@ -13,11 +13,25 @@ import static ferron.database.core.WriteFailure.Reason.*;
  * transaction boundary for writer-managed plans, irrespective of batch size.
  * The owner must discard connections with uncertain transaction state.
  */
-public final class JdbcBatchWriter implements WriteStrategy, BeforeFirstWrite {
+public final class JdbcBatchWriter implements WriteStrategy, BeforeFirstWrite, AutoCloseable {
     /** Bind a 1-based parameter, returning false to use the target SQL type instead. */
     @FunctionalInterface
     public interface ParameterBinder {
         boolean bind(PreparedStatement statement, int parameter, Object value) throws SQLException;
+    }
+
+    // Opt in only for an exclusively owned session with an explicit close boundary.
+    private boolean reuse;
+    private PreparedStatement retained;
+    private WritePlan previous;
+
+    public void enableStatementReuse() { reuse = true; }
+
+    @Override public void close() throws SQLException {
+        PreparedStatement old = retained;
+        previous = null;
+        retained = null;
+        if (old != null) old.close();
     }
 
     private KeySql keyed;
@@ -70,17 +84,23 @@ public final class JdbcBatchWriter implements WriteStrategy, BeforeFirstWrite {
         int total = rows.size();
         boolean own = plan.transaction == WritePlan.Transaction.WRITER_MANAGED;
         WriteResult unsent = new WriteResult(0, 0, 0, 0, total);
-        String sql;
+        boolean keep = reuse && own;
+        String sql = null;
         try {
-            DatabaseMetaData meta = connection.getMetaData();
-            if (!supports(plan) || (batch && !meta.supportsBatchUpdates()) || !meta.supportsTransactions()
-                    || connection.getAutoCommit() != own)
+            if (retained != null && (!keep || previous != plan || initialization != null || retained.isClosed()))
+                close();
+            if (connection.getAutoCommit() != own || !supports(plan))
                 throw new WriteFailure(UNSUPPORTED, unsent, null);
             if (keyed != null) {
                 for (Object[] row : rows) if (!keyed.valid(row))
                     throw new WriteFailure(INVALID_ROW, unsent, null);
-                sql = keyed.sql;
-            } else sql = InsertSql.build(plan, JdbcDialect.detect(meta));
+            }
+            if (retained == null) {
+                DatabaseMetaData meta = connection.getMetaData();
+                if ((batch && !meta.supportsBatchUpdates()) || !meta.supportsTransactions())
+                    throw new WriteFailure(UNSUPPORTED, unsent, null);
+                sql = keyed != null ? keyed.sql : InsertSql.build(plan, JdbcDialect.detect(meta));
+            }
         } catch (SQLException e) {
             throw new WriteFailure(WRITE, unsent, e);
         } catch (IllegalArgumentException e) {
@@ -102,7 +122,12 @@ public final class JdbcBatchWriter implements WriteStrategy, BeforeFirstWrite {
                 initialization = null;
                 checkCancelled(cancelled);
             }
-            try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            if (keep && retained == null) {
+                retained = connection.prepareStatement(sql);
+                previous = plan;
+            }
+            try (PreparedStatement temporary = keep ? null : connection.prepareStatement(sql)) {
+                PreparedStatement statement = keep ? retained : temporary;
                 int queued = 0;
                 for (Object[] row : rows) {
                     checkCancelled(cancelled);
@@ -132,6 +157,8 @@ public final class JdbcBatchWriter implements WriteStrategy, BeforeFirstWrite {
             committing = true;
             connection.commit();
         } catch (SQLException | RuntimeException failure) {
+            try { close(); }
+            catch (SQLException | RuntimeException cleanup) { failure.addSuppressed(cleanup); }
             WriteFailure.Reason reason = committing ? COMMIT :
                     failure instanceof CancellationException ? CANCELLED : WRITE;
             int pending = own ? 0 : acknowledged;

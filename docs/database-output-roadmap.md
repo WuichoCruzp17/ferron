@@ -1,6 +1,6 @@
 # Ferron Database Output · Fase 22
 
-**Estado** - Fases 22.1 a 22.13 completadas. 22.14 en pruebas locales. 22.15 y 22.16 validadas con H2. 22.17 parcial (Windows y Pan en Ubuntu WSL). 22.18 validada en Windows con H2.
+**Estado** - Fases 22.1 a 22.13 completadas. 22.14 en pruebas locales. 22.15 y 22.16 validadas con H2. 22.17 parcial (Windows y Pan en Ubuntu WSL). 22.18 y 23.1 validadas en Windows con H2.
 
 El objetivo es escribir filas de cualquier paso de Pentaho Data Integration (PDI) mediante una conexión configurada en Kettle. Una aplicación Java también podrá usar el motor de escritura sin instalar Pentaho. El primer caso será INSERT por lotes con JDBC. La compatibilidad con cada combinación de controlador, motor y plataforma se publicará después de probarla.
 
@@ -488,6 +488,31 @@ El ensayo extrajo el ZIP en un directorio temporal y comprobó que Ferron Input 
 Con JAVA_HOME, PDI_HOME y el ZIP de la sección anterior, ejecuta `py -3.12 scripts/pdi/platform_output.py --distribution --input-regression` en Windows. En Linux usa `python3`. El informe se guarda en `target/pdi-output/distribution.csv`. Los dos fallos de clave duplicada son intencionales. Comprueba que aparezca `Distribution and rollback checks passed`. Omite `--input-regression` si Ferron Input no está instalado.
 
 Para distribuir el plugin usa `target/pdi-output/ferron-output.zip`. Con Spoon cerrado, respalda la versión anterior fuera de plugins y extrae la carpeta ferron-output en plugins. Conserva su subcarpeta lib y utiliza los controladores JDBC de Pentaho. No se necesita Ferron Input para instalar la salida.
+
+## 23.1 Optimización del JDBC genérico en Windows
+
+Ferron Output reutiliza la sentencia preparada y el SQL de INSERT entre lotes JDBC y BATCH de la misma sesión dedicada. Al cambiar de plan, encontrar la sentencia cerrada o preparar un truncado, vuelve a prepararla. Una excepción durante la escritura descarta la sentencia sin reintentar datos. Las conexiones con transacción compartida mantienen el ciclo de preparación y cierre por llamada. El plugin conserva los commits por lote y no requiere cambios en el KTR.
+
+El paso entrega directamente sus filas ya ordenadas por columna de destino a `WriteExecutor.executeMapped`. Este método comprueba el ancho y toma prestadas las filas durante la llamada síncrona. Para filas de origen que necesiten proyección se conserva `execute`. El contador de salida se actualiza una vez por lote completado.
+
+### Comparación con la fase 22.18
+
+Windows, Java 8u202, PDI 8.3 y H2 en memoria. Mismo ensayo de 400 003 filas por carga y lotes de 800. Cada serie incluyó dos calentamientos por modo y seis cargas medidas en orden rotativo. Se alternaron los paquetes en orden original, optimizado, optimizado, original, en JVM separadas. [CSV de las cuatro series](benchmark/output-jdbc-23-1.csv). Cada columna muestra una mediana independiente de doce ejecuciones válidas por modo y versión.
+
+| Modo | ms antes | ms después | Filas/s antes | Filas/s después | CPU ms antes | CPU ms después | Heap MiB antes | Heap MiB después |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| NATIVE | 829.5 | 896.9 | 482320 | 446098 | 1453.1 | 1421.9 | 246.6 | 240.5 |
+| JDBC | 921.6 | 996.0 | 434029 | 401616 | 1171.9 | 1054.7 | 280.8 | 277.0 |
+| BATCH | 954.0 | 943.9 | 419369 | 423858 | 1171.9 | 937.5 | 320.5 | 314.5 |
+
+BATCH registró un 1,1 % más de filas/s y un 20 % menos de tiempo de CPU. JDBC registró un 7,5 % menos de filas/s y un 10 % menos de tiempo de CPU. El control NATIVE, sin cambios de código, también perdió un 7,5 % de rendimiento entre series. La variación del control limita las conclusiones sobre velocidad. CPU y pico de heap incluyen toda la JVM con H2. Los resultados dependen del controlador, la base de datos y la carga.
+
+Las 72 cargas válidas coincidieron en contenido y huella. En los ocho ensayos de clave duplicada quedaron 800 filas y se revirtieron las tres del lote final. Se comprobaron el cierre tras un fallo, el cambio de plan, la reutilización y el rechazo de filas con ancho incorrecto. También pasaron las pruebas de Pan, diálogo SWT y regresión con Ferron CSV Input.
+
+Para repetir la comparación conserva ambos ZIP y ejecuta `py -3.12 scripts/pdi/platform_output.py --distribution --package ruta/al/paquete.zip` por cada serie. Guarda el archivo `target/pdi-output/distribution.csv` después de cada ejecución. Los paquetes probados se identifican por su SHA-256.
+
+- Original: `d2d377be698f60bb5d84f8cc2afbf81d054301752e0e92aa580bfe20e04f8637`
+- Optimizado: `00dbd02ea799491435b246ca93b4ad740bf3e185e31d5bde185d69b58c087cb1`
 
 ## Revisión antes de cerrar cada fase
 
