@@ -1,6 +1,6 @@
 # Ferron Database Output · Fase 22
 
-**Estado** - Fases 22.1 a 22.13 completadas. 22.14 en pruebas locales. 22.15 y 22.16 validadas con H2. 22.17 parcial (Windows y Pan en Ubuntu WSL). 22.18, 23.1, 23.2, 23.2.1 y 23.2.2 probadas en Windows con H2.
+**Estado** - Fases 22.1 a 22.13 completadas. 22.14 en pruebas locales. 22.15 y 22.16 validadas con H2. 22.17 parcial (Windows y Pan en Ubuntu WSL). 22.18, 23.1, 23.2, 23.2.1, 23.2.2 y 23.2.3 probadas en Windows con H2.
 
 El objetivo es escribir filas de cualquier paso de Pentaho Data Integration (PDI) mediante una conexión configurada en Kettle. Una aplicación Java también podrá usar el motor de escritura sin instalar Pentaho. El primer caso será INSERT por lotes con JDBC. La compatibilidad con cada combinación de controlador, motor y plataforma se publicará después de probarla.
 
@@ -579,9 +579,35 @@ La prueba ParameterPlanTest procesó dos lotes en cada combinación de JDBC y BA
 
 El ensayo de distribución verificó las huellas de 18 cargas y el rollback de dos lotes con clave duplicada. También pasaron el diálogo SWT, Pan y la integración con Ferron CSV Input. La comparación de tiempos con y sin caché queda para la fase 23.2.4.
 
+## 23.2.3 Escritura directa de campos compatibles
+
+En INSERT con JDBC o BATCH, Ferron delega los valores compatibles al método JDBC elegido al preparar la columna. No requiere cambios en el KTR. Los controladores y metadatos personalizados conservan las conversiones de Pentaho cuando son necesarias.
+
+| Entrada estándar de PDI | Destino JDBC | Método y condiciones |
+|---|---|---|
+| String | VARCHAR | setString para texto no vacío sin recorte ni relleno y dentro del límite declarado de texto de Pentaho |
+| BigNumber | DECIMAL o NUMERIC | setBigDecimal para BigDecimal sin conversión a double |
+| Boolean | BOOLEAN | setBoolean cuando la conexión admite booleanos |
+| Binary | VARBINARY | setBytes para byte[] |
+
+Se conserva la ruta de Pentaho para cadenas vacías o con formato, fechas, marcas de tiempo y booleanos destinados a texto. Los nulos se vinculan por tipo SQL. La escritura directa mantiene los controles de error y las transacciones existentes.
+
+### Resultados en Windows, Pentaho 8.3, Java 8 y H2
+
+[CSV de las cuatro series](benchmark/output-jdbc-23-2-3.csv). Se compararon los ZIP de 23.2.2 y 23.2.3 en orden anterior, nuevo, nuevo, anterior. Medianas independientes de doce ejecuciones por modo y versión, con 400 003 filas y lotes de 800. El control NATIVE usa Table Output sin cambios.
+
+| Modo | ms antes | ms después | Filas/s antes | Filas/s después | CPU ms antes | CPU ms después | Heap MiB antes | Heap MiB después |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| NATIVE | 836.4 | 796.9 | 478276 | 501924 | 1820.3 | 1640.6 | 252.1 | 239.1 |
+| JDBC | 781.0 | 708.4 | 512303 | 564670 | 1304.7 | 1296.9 | 241.4 | 279.1 |
+| BATCH | 699.6 | 703.9 | 571770 | 568259 | 1117.2 | 992.2 | 314.1 | 321.9 |
+
+JDBC ganó un 10,2 % en filas/s y el control nativo ganó un 4,9 %. BATCH perdió un 0,6 % en filas/s y registró un 11,2 % menos de CPU. La mediana del pico de heap aumentó un 15,6 % en JDBC y un 2,5 % en BATCH. CPU y heap incluyen toda la JVM y H2. El ensayo mide la ruta de identificador y texto con CSV nativo. No permite aislar la contribución del cambio ni extrapolar a motores externos. Los demás tipos se verificaron funcionalmente.
+
+Las 72 cargas válidas produjeron la misma huella. En ocho pruebas de error se conservaron 800 filas y se revirtieron las tres del lote final. Pasaron la paridad de tipos, el diálogo SWT, Pan y la regresión de Ferron CSV Input. El ZIP probado tiene SHA-256 `5e2ec46f2ab46581b838e8f759ae1474d7f643a36bf94820e1bb9ad59962decf`.
+
 ### Próximas fases
 
-- 23.2.3 Ampliar la escritura directa de campos compatibles.
 - 23.2.4 Comparar tiempos de inicio y ejecución con y sin caché.
 
 ## Revisión antes de cerrar cada fase

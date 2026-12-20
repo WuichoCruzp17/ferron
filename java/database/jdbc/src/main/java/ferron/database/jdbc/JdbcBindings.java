@@ -45,6 +45,18 @@ final class JdbcBindings {
                     s.setDouble(p, (Double)v);
                     return true;
                 };
+            case Types.BOOLEAN:
+                return (s, p, v) -> {
+                    if (!(v instanceof Boolean)) return false;
+                    s.setBoolean(p, (Boolean)v);
+                    return true;
+                };
+            case Types.VARBINARY:
+                return (s, p, v) -> {
+                    if (!(v instanceof byte[])) return false;
+                    s.setBytes(p, (byte[])v);
+                    return true;
+                };
             case Types.NUMERIC:
             case Types.DECIMAL:
                 return (s, p, v) -> {

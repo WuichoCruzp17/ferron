@@ -1,5 +1,7 @@
 package ferron.pentaho.output;
 
+import java.math.BigDecimal;
+import org.pentaho.di.core.row.value.*;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.Types;
@@ -18,11 +20,11 @@ final class PdiParameterBinder implements JdbcBatchWriter.ParameterBinder {
         parameters = new JdbcBatchWriter.ParameterBinder[types.length];
         for (int i = 0; i < types.length; i++) {
             if (compatible(sources[i].getType(), types[i]))
-                parameters[i] = prepare(database, sources[i]);
+                parameters[i] = prepare(database, sources[i], types[i]);
         }
     }
 
-    private static JdbcBatchWriter.ParameterBinder prepare(DatabaseMeta database, ValueMetaInterface source) {
+    private static JdbcBatchWriter.ParameterBinder prepare(DatabaseMeta database, ValueMetaInterface source, int target) {
         ValueMetaInterface field = (ValueMetaInterface)source.clone();
         field.setStorageType(STORAGE_TYPE_NORMAL);
         JdbcBatchWriter.ParameterBinder nativeBinding = (statement, parameter, value) -> {
@@ -33,13 +35,29 @@ final class PdiParameterBinder implements JdbcBatchWriter.ParameterBinder {
                 throw new SQLException("PDI parameter conversion failed at position " + parameter, e);
             }
         };
-        if (field.getClass() == org.pentaho.di.core.row.value.ValueMetaInteger.class && database.supportsSetLong())
+        // Returning false delegates to the exact typed setter prepared by JdbcBindings.
+        // Preserve PDI handling for custom metadata and noncanonical runtime values.
+        Class<?> kind = field.getClass();
+        if (kind == ValueMetaString.class && target == Types.VARCHAR
+                && field.getTrimType() == TRIM_TYPE_NONE && !field.isOutputPaddingEnabled()
+                && field.getLength() <= database.getMaxTextFieldLength())
+            return (s, p, v) -> {
+                if (v instanceof String && !((String)v).isEmpty()) return false;
+                return nativeBinding.bind(s, p, v);
+            };
+        if (kind == ValueMetaBigNumber.class)
+            return delegateExact(BigDecimal.class, nativeBinding);
+        if (kind == ValueMetaBinary.class && target == Types.VARBINARY)
+            return delegateExact(byte[].class, nativeBinding);
+        if (kind == ValueMetaBoolean.class && target == Types.BOOLEAN && database.supportsBooleanDataType())
+            return delegateExact(Boolean.class, nativeBinding);
+        if (kind == ValueMetaInteger.class && database.supportsSetLong())
             return (s, p, v) -> {
                 if (!(v instanceof Long)) return nativeBinding.bind(s, p, v);
                 s.setLong(p, (Long)v);
                 return true;
             };
-        if (field.getClass() == org.pentaho.di.core.row.value.ValueMetaNumber.class
+        if (kind == ValueMetaNumber.class
                 && !database.supportsFloatRoundingOnUpdate())
             return (s, p, v) -> {
                 if (!(v instanceof Double)) return nativeBinding.bind(s, p, v);
@@ -47,6 +65,11 @@ final class PdiParameterBinder implements JdbcBatchWriter.ParameterBinder {
                 return true;
             };
         return nativeBinding;
+    }
+
+    private static JdbcBatchWriter.ParameterBinder delegateExact(Class<?> expected,
+            JdbcBatchWriter.ParameterBinder fallback) {
+        return (s, p, v) -> !expected.isInstance(v) && fallback.bind(s, p, v);
     }
 
     private static boolean compatible(int source, int target) {

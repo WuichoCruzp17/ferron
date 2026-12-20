@@ -132,6 +132,18 @@ class JdbcBatchWriterTest {
         }
     }
 
+    @Test void directBooleanAndBytesOnlyForExactSqlTypes() throws Exception {
+        List<String> calls = new ArrayList<>();
+        PreparedStatement statement = intercept(PreparedStatement.class, null, (target, method, args) -> {
+            calls.add(method.getName());
+            return null;
+        });
+        JdbcBindings bindings = new JdbcBindings(new int[]{Types.BOOLEAN, Types.VARBINARY, Types.BIT,
+                Types.BINARY, Types.BOOLEAN, Types.VARBINARY});
+        bindings.bind(statement, new Object[]{false, new byte[0], true, new byte[]{1}, "Y", null}, null);
+        assertEquals(Arrays.asList("setBoolean", "setBytes", "setObject", "setObject", "setObject", "setNull"), calls);
+    }
+
     @Test void fullAndPartialBatches() throws Exception {
         List<Integer> sizes = new ArrayList<>();
         Connection wrapped = onBatch((s, m, args) -> {

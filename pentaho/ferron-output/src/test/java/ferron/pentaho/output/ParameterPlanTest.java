@@ -11,7 +11,37 @@ import org.pentaho.di.core.row.value.*;
 import org.pentaho.di.trans.Trans;
 
 final class ParameterPlanTest {
+    private static void verifyBindings(DatabaseMeta db, Connection observer) throws Exception {
+        ValueMetaString trimmed = new ValueMetaString("trimmed");
+        trimmed.setTrimType(ValueMetaInterface.TRIM_TYPE_BOTH);
+        ValueMetaString padded = new ValueMetaString("padded");
+        padded.setLength(5);
+        padded.setOutputPaddingEnabled(true);
+        ValueMetaInterface[] fields = {new ValueMetaString("text"), trimmed, padded,
+                new ValueMetaBigNumber("amount"), new ValueMetaBinary("bytes"),
+                new ValueMetaBoolean("flag"), new ValueMetaBoolean("character")};
+        int[] types = {Types.VARCHAR, Types.VARCHAR, Types.VARCHAR, Types.DECIMAL,
+                Types.VARBINARY, Types.BOOLEAN, Types.CHAR};
+        PdiParameterBinder binder = new PdiParameterBinder(db, fields, types);
+        try (PreparedStatement s = observer.prepareStatement("SELECT ?,?,?,?,?,?,?")) {
+            if (binder.bind(s,1,"  plain  ") || binder.bind(s,4,new BigDecimal("3.50"))
+                    || binder.bind(s,5,new byte[]{1}) || binder.bind(s,6,true) == db.supportsBooleanDataType())
+                throw new AssertionError("Unexpected direct binding decision");
+            if (!binder.bind(s,1,"") || !binder.bind(s,2,"  abc ") || !binder.bind(s,3,"xy")
+                    || !binder.bind(s,7,true))
+                throw new AssertionError("Lost PDI conversion");
+            s.setBigDecimal(4,BigDecimal.ONE);
+            s.setBytes(5,new byte[0]);
+            s.setBoolean(6,true);
+            try (ResultSet rs=s.executeQuery()) {
+                if (!rs.next() || !"abc".equals(rs.getString(2)) || !"xy   ".equals(rs.getString(3)))
+                    throw new AssertionError("Lost trimming or padding");
+            }
+        }
+    }
+
     static void run(Trans trans, DatabaseMeta db, Connection observer) throws Exception {
+        verifyBindings(db, observer);
         String[] names = {"ID", "N", "D", "TXT", "F"};
         ValueMetaInterface[] fields = {new ValueMetaString("ID"), new ValueMetaInteger("N"),
                 new ValueMetaBigNumber("D"), new ValueMetaString("TXT"), new ValueMetaNumber("F")};
