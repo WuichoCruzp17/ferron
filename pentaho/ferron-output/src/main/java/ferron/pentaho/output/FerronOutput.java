@@ -15,6 +15,7 @@ import org.pentaho.di.trans.step.*;
 public final class FerronOutput extends BaseStep implements StepInterface {
     private List<Object[]> pending = new ArrayList<>();
     private JdbcRows jdbcRows;
+    private int copyOffset = -1;
     private BatchProfile profile;
     private final java.util.function.BooleanSupplier stopped = this::isStopped;
     private final java.util.function.BooleanSupplier cancelWait = () -> isStopped() || getTrans().getErrors() != 0;
@@ -84,6 +85,8 @@ public final class FerronOutput extends BaseStep implements StepInterface {
         if (choice.mode == WriteSelection.Mode.JDBC || choice.mode == WriteSelection.Mode.BATCH) {
             jdbcRows = new JdbcRows(indexes.length);
             pending = jdbcRows;
+            if (Boolean.parseBoolean(getVariable("FERRON_OUTPUT_RANGE_COPY")))
+                copyOffset = JdbcRows.contiguousOffset(indexes, decode.length);
             if (choice.mode == WriteSelection.Mode.BATCH
                     && Boolean.parseBoolean(getVariable("FERRON_OUTPUT_PROFILE")))
                 profile = session.enableBatchProfile();
@@ -145,11 +148,15 @@ public final class FerronOutput extends BaseStep implements StepInterface {
         }
         if (session == null) begin((FerronOutputMeta) meta);
         long start = profile == null ? 0 : System.nanoTime();
-        Object[] values = jdbcRows == null ? new Object[indexes.length] : jdbcRows.acquire();
-        for (int i : direct) values[i] = row[indexes[i]];
-        for (int i : decode) values[i] = fields[i].convertToNormalStorageType(row[indexes[i]]);
+        if (copyOffset >= 0) {
+            jdbcRows.copyFrom(row, copyOffset);
+        } else {
+            Object[] values = jdbcRows == null ? new Object[indexes.length] : jdbcRows.acquire();
+            for (int i : direct) values[i] = row[indexes[i]];
+            for (int i : decode) values[i] = fields[i].convertToNormalStorageType(row[indexes[i]]);
+            if (jdbcRows == null) pending.add(values);
+        }
         if (profile != null) profile.prepared(System.nanoTime() - start);
-        if (jdbcRows == null) pending.add(values);
         if (pending.size() >= size) flush();
         return true;
     }

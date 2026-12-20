@@ -17,7 +17,13 @@ parser.add_argument("--ui", action="store_true", help="exercise the Spoon SWT di
 parser.add_argument("--distribution", action="store_true", help="benchmark isolated output and verify rollback")
 parser.add_argument("--input-regression", action="store_true", help="also test with the installed input plugin")
 parser.add_argument("--package", type=Path, help="alternate output ZIP for comparison")
+parser.add_argument("--ordered-input", action="store_true", help="profile ordered fields without lazy storage")
+parser.add_argument("--wide-input", action="store_true", help="use twelve ordered fields")
 args = parser.parse_args()
+if args.wide_input and not args.ordered_input:
+    parser.error("--wide-input requires --ordered-input")
+if args.ordered_input and not args.batch_profile:
+    parser.error("--ordered-input requires --batch-profile")
 root = Path(__file__).resolve().parents[2]
 jdk = Path(os.environ["JAVA_HOME"]).resolve() / "bin"
 pdi = Path(os.environ["PDI_HOME"]).resolve()
@@ -56,7 +62,8 @@ with tempfile.TemporaryDirectory(prefix="ferron-platform-") as folder:
     run(prefix + "PanFixture", "verify")
     if args.batch_profile:
         result = subprocess.run([*java, "-Xms256m", "-Xmx512m", "-Dtest.batchProfile=true",
-                                 prefix + "OutputDistributionTest"], cwd=work, stdout=subprocess.PIPE,
+                                 "-Dtest.wideInput=" + str(args.wide_input).lower(),
+                                 "-Dtest.orderedInput=" + str(args.ordered_input).lower(), prefix + "OutputDistributionTest"], cwd=work, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, timeout=180)
         log = result.stdout.decode(errors="replace")
         print(log)

@@ -16,6 +16,8 @@ import org.pentaho.di.trans.steps.tableoutput.TableOutputMeta;
 
 /** Consumes the native CSV fixture created by OutputIntegrationTest in an isolated working directory. */
 public final class OutputDistributionTest {
+    private static final boolean WIDE = Boolean.getBoolean("test.wideInput");
+    private static final String EXTRA = ",a,b,c,d,e,f,g,h";
     private static final int SIZE = 800;
     private static final String[] MODES = {"NATIVE", "JDBC", "BATCH"};
     private static final MemoryMXBean MEMORY = ManagementFactory.getMemoryMXBean();
@@ -26,20 +28,25 @@ public final class OutputDistributionTest {
 
     private static void csv(int rows, boolean duplicate) throws IOException {
         try (BufferedWriter file = Files.newBufferedWriter(Paths.get("customers.csv"), UTF_8)) {
-            file.write("id,name,balance,active\n");
+            file.write("id,name,balance,active" + (WIDE ? EXTRA : "") + "\n");
             for (int i=1; i<=rows; i++) {
                 int id = duplicate && i == rows ? 1 : i;
-                file.write(id + ",\"" + label(id) + "\",2,true\n");
+                file.write(id + ",\"" + label(id) + "\",2,true" + (WIDE ? EXTRA : "") + "\n");
             }
         }
     }
 
     private static String verify(Statement s, int expected) throws Exception {
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
-        try (ResultSet r = s.executeQuery("SELECT ID,LABEL FROM ITEMS ORDER BY ID")) {
+        try (ResultSet r = s.executeQuery("SELECT * FROM ITEMS ORDER BY ID")) {
             for (int i=1; i<=expected; i++) {
                 if (!r.next() || r.getInt(1)!=i || !label(i).equals(r.getString(2)))
                     throw new AssertionError("Unexpected destination at row " + i);
+                if (WIDE) {
+                    String[] values = {"2","true","a","b","c","d","e","f","g","h"};
+                    for (int k=0;k<values.length;k++)
+                        if (!values[k].equals(r.getString(k+3))) throw new AssertionError("Wrong wide field " + k);
+                }
                 digest.update((i + "\t" + r.getString(2) + "\n").getBytes(UTF_8));
             }
             if (r.next()) throw new AssertionError("Extra destination row");
@@ -98,9 +105,15 @@ public final class OutputDistributionTest {
         if (mode.equals("NATIVE") ? step.getClass()!=TableOutputMeta.class :
                 !step.getXML().contains("<ferron_write_mode>"+mode+"</ferron_write_mode>"))
             throw new AssertionError("Wrong step or mode");
+        if (Boolean.getBoolean("test.orderedInput")) {
+            step.setFieldStream(WIDE ? ("id,name,balance,active" + EXTRA).split(",") : new String[]{"id", "name"});
+            step.setFieldDatabase(WIDE ? ("ID,LABEL,V1,V2,V3,V4,V5,V6,V7,V8,V9,V10").split(",") : new String[]{"ID", "LABEL"});
+        }
         step.setCommitSize(SIZE);
         step.setUseBatchUpdate(true);
         Trans t = new Trans(meta);
+        if (Boolean.getBoolean("test.orderedInput"))
+            t.setVariable("FERRON_OUTPUT_RANGE_COPY", "true");
         if (Boolean.getBoolean("test.batchProfile"))
             t.setVariable("FERRON_OUTPUT_PROFILE", Boolean.toString(trial % 4 == 1 || trial % 4 == 0));
         AtomicLong peak = new AtomicLong();
@@ -137,10 +150,22 @@ public final class OutputDistributionTest {
         String xml = new String(Files.readAllBytes(Paths.get("roundtrip.ktr")), UTF_8);
         if (!xml.contains("jdbc:h2:mem:output") || !xml.contains("<type>CsvInput</type>"))
             throw new AssertionError("Expected local native CSV fixture");
+        if (Boolean.getBoolean("test.orderedInput")) {
+            String normal = xml.replace("<lazy_conversion>Y</lazy_conversion>", "<lazy_conversion>N</lazy_conversion>");
+            if (normal.equals(xml)) throw new AssertionError("Missing lazy conversion setting");
+            if (WIDE) {
+                int end = normal.indexOf("</fields>", normal.indexOf("<type>CsvInput</type>"));
+                StringBuilder extra = new StringBuilder();
+                for (String field : EXTRA.substring(1).split(","))
+                    extra.append("<field><name>").append(field).append("</name><type>String</type></field>");
+                normal = normal.substring(0,end) + extra + normal.substring(end);
+            }
+            xml = normal;
+        }
         try (Connection c=DriverManager.getConnection("jdbc:h2:mem:output","sa","");
              Statement s=c.createStatement();
              PrintWriter out=new PrintWriter(Files.newBufferedWriter(Paths.get("distribution.csv"),UTF_8))) {
-            s.execute("CREATE TABLE ITEMS(ID INTEGER PRIMARY KEY, LABEL VARCHAR(100))");
+            s.execute("CREATE TABLE ITEMS(ID INTEGER PRIMARY KEY, LABEL VARCHAR(100)" + (WIDE ? ",V1 VARCHAR,V2 VARCHAR,V3 VARCHAR,V4 VARCHAR,V5 VARCHAR,V6 VARCHAR,V7 VARCHAR,V8 VARCHAR,V9 VARCHAR,V10 VARCHAR" : "") + ")");
             out.println("mode,trial,input_rows,verified_rows,uncommitted_rows,errors,wall_ms,cpu_ms,peak_heap_mib,verified_rows_s,sha256,output_thread_bytes,gc_count,gc_ms,output_thread_cpu_ms");
             csv(100000,false);
             if (Boolean.getBoolean("test.batchProfile")) {

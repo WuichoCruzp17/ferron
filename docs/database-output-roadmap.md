@@ -1,6 +1,6 @@
 # Ferron Database Output · Fase 22
 
-**Estado** - Fases 22.1 a 22.13 completadas. 22.14 en pruebas locales. 22.15 y 22.16 validadas con H2. 22.17 parcial (Windows y Pan en Ubuntu WSL). 22.18, 23.1, 23.2, 23.2.1, 23.2.2, 23.2.3, 23.2.4, 23.3, 23.4, 23.5 y 23.6 probadas en Windows con H2.
+**Estado** - Fases 22.1 a 22.13 completadas. 22.14 en pruebas locales. 22.15 y 22.16 validadas con H2. 22.17 parcial (Windows y Pan en Ubuntu WSL). 22.18, 23.1, 23.2, 23.2.1, 23.2.2, 23.2.3, 23.2.4, 23.3, 23.4, 23.5, 23.6 y 23.7 probadas en Windows con H2.
 
 El objetivo es escribir filas de cualquier paso de Pentaho Data Integration (PDI) mediante una conexión configurada en Kettle. Una aplicación Java también podrá usar el motor de escritura sin instalar Pentaho. El primer caso será INSERT por lotes con JDBC. La compatibilidad con cada combinación de controlador, motor y plataforma se publicará después de probarla.
 
@@ -726,6 +726,21 @@ En Spoon define la variable de transformación `FERRON_OUTPUT_PROFILE=true` y se
 Los intervalos son tiempo transcurrido con System.nanoTime e incluyen pausas y coste del reloj. Excluyen getRow, validación de conteos, clearBatch y otras tareas. Las medianas independientes no suman la duración total ni miden CPU. El tiempo total mediano pasó de 966,46 a 1 045,95 ms (+8,22 %) al activar el perfil. La velocidad mediana pasó de 413 887 a 382 910 filas/s. El perfil sirve para diagnóstico. Conviene medir rendimiento con el perfil apagado y repetir con el controlador de destino antes de extrapolar.
 
 SHA-256 del ZIP 23.6 `d709ac8fe2d072ef0e4476714e1bf0f4bd98e94c06f56497cd2b830b88a03954`.
+
+## 23.7 Preparación de campos consecutivos
+
+Opción experimental de JDBC y BATCH. En Spoon, `FERRON_OUTPUT_RANGE_COPY=true` copia con System.arraycopy las columnas consecutivas en orden y con almacenamiento normal. Cada fila conserva su propio arreglo reutilizable. Las columnas separadas, repetidas, reordenadas o con conversión pendiente mantienen el procesamiento anterior. Se respetan los tipos JDBC, conversiones de destino y límites de transacción. Sin cambios de XML ni dependencias. La opción queda apagada por defecto porque no se observó una mejora global.
+
+Prueba BATCH en Windows, Java 8, PDI 8.3 y H2 en memoria. Se comparó 23.6 con la candidata 23.7 con copia activa antes de añadir el interruptor. Orden de paquetes A, B, B, A por escenario. Medianas de 12 cargas por versión y estado del perfil, 400 003 filas por carga y lotes de 800. Se midió preparación con perfil y velocidad sin perfil.
+
+| Campos | Preparación 23.6 ms | Preparación 23.7 ms | Filas/s 23.6 | Filas/s 23.7 |
+|---|---:|---:|---:|---:|
+| [2](benchmark/output-ordered-23-7.csv) | 15,99 | 16,09 | 441 372 | 427 471 |
+| [12](benchmark/output-wide-23-7.csv) | 33,47 | 20,42 | 359 290 | 347 994 |
+
+En doce columnas la preparación bajó un 39 %, mientras que la velocidad total bajó un 3,14 %. El perfil introduce sobrecarga y los tiempos por etapa no predicen el resultado global. Se verificaron los valores de las doce columnas sintéticas. La huella cubre ID y LABEL. Las 96 cargas correctas y los ocho casos de rollback pasaron. El [paquete final con la opción activa](benchmark/output-wide-final-23-7.csv) se verificó por separado con doce cargas y un rollback. Pasaron las pruebas Java, de integración y de interfaz.
+
+Para reproducir usa `py -3.12 scripts/pdi/platform_output.py --batch-profile --ordered-input` y agrega `--wide-input` para doce campos. El programa activa la copia en las pruebas ordenadas y acepta `--package` para comparar ZIP. No modifica la instalación de Spoon.
 
 ## Revisión antes de cerrar cada fase
 

@@ -13,6 +13,20 @@ final class JdbcRows extends AbstractList<Object[]> implements RandomAccess {
 
     JdbcRows(int width) { this.width = width; }
 
+    // Only normal storage can be copied without a PDI conversion.
+    static int contiguousOffset(int[] indexes, int decodedFields) {
+        if (decodedFields != 0 || indexes.length == 0) return -1;
+        int offset = indexes[0];
+        for (int i = 1; i < indexes.length; i++)
+            if (indexes[i] != offset + i) return -1;
+        return offset;
+    }
+
+    void copyFrom(Object[] row, int offset) {
+        // Snapshot the mapped range even when the producer reuses its row array.
+        System.arraycopy(row, offset, acquire(), 0, width);
+    }
+
     Object[] acquire() {
         if (used == slots.size()) slots.add(new Object[width]);
         modCount++;
