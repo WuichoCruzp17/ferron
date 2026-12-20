@@ -1,6 +1,6 @@
 # Ferron Database Output · Fase 22
 
-**Estado** - Fases 22.1 a 22.13 completadas. 22.14 en pruebas locales. 22.15 y 22.16 validadas con H2. 22.17 parcial (Windows y Pan en Ubuntu WSL). 22.18, 23.1, 23.2, 23.2.1, 23.2.2, 23.2.3, 23.2.4, 23.3, 23.4 y 23.5 probadas en Windows con H2.
+**Estado** - Fases 22.1 a 22.13 completadas. 22.14 en pruebas locales. 22.15 y 22.16 validadas con H2. 22.17 parcial (Windows y Pan en Ubuntu WSL). 22.18, 23.1, 23.2, 23.2.1, 23.2.2, 23.2.3, 23.2.4, 23.3, 23.4, 23.5 y 23.6 probadas en Windows con H2.
 
 El objetivo es escribir filas de cualquier paso de Pentaho Data Integration (PDI) mediante una conexión configurada en Kettle. Una aplicación Java también podrá usar el motor de escritura sin instalar Pentaho. El primer caso será INSERT por lotes con JDBC. La compatibilidad con cada combinación de controlador, motor y plataforma se publicará después de probarla.
 
@@ -708,6 +708,24 @@ Las filas/s aumentaron 4,33 % en JDBC y 10,71 % en BATCH. El control nativo sin 
 Pasaron las 75 pruebas Java, la integración y el diálogo SWT. Las 72 cargas correctas coincidieron en huella. Los ocho errores previstos dejaron 800 filas confirmadas y tres sin confirmar. Quedan pendientes pruebas con servidores externos, Linux y macOS.
 
 SHA-256 del ZIP 23.5 `9b3e2bbaac80a70d50de69db557fd1abf7758c52f4969966560001db4b51e73e`.
+
+## 23.6 Perfil de procesamiento BATCH
+
+En Spoon define la variable de transformación `FERRON_OUTPUT_PROFILE=true` y selecciona BATCH. Si AUTO elige BATCH también funciona. Busca `Ferron BATCH profile` en Logging a nivel Basic al completar la carga. Desactívala después de medir. Por defecto está desactivada. Cada copia informa sus propios contadores sin datos de filas. En una transacción compartida los commits externos quedan fuera del perfil. No se modifican el XML ni los límites de transacción.
+
+[Mediciones completas](benchmark/output-profile-23-6.csv). Ejecuta `py -3.12 scripts/pdi/platform_output.py --batch-profile` con JAVA_HOME y PDI_HOME configurados y el ZIP compilado. El resultado queda en target/pdi-output/batch-profile.csv. Windows, PDI 8.3, Java 8, CSV nativo, H2 en memoria, dos columnas y lotes de 800. Tras tres calentamientos se alternaron doce cargas de 400 003 filas en tres bloques activo, inactivo, inactivo, activo. Las huellas coincidieron. Cada carga perfilada registró 501 lotes y 501 commits. La prueba adicional de clave duplicada conservó 800 filas y revirtió tres. No emite perfil final ni participa en las medianas.
+
+| Campo en nanosegundos | Operación | Mediana acumulada por carga (ms) |
+|---|---|---:|
+| prepareNs | Obtener espacio, mapear campos y convertir almacenamiento PDI cuando corresponde | 91,25 |
+| bindNs | Conversiones de destino y asignación de parámetros JDBC | 49,99 |
+| addBatchNs | Añadir las filas al lote | 18,84 |
+| executeBatchNs | Ejecutar los lotes en el controlador | 103,00 |
+| commitNs | Confirmar transacciones propias | 0,78 |
+
+Los intervalos son tiempo transcurrido con System.nanoTime e incluyen pausas y coste del reloj. Excluyen getRow, validación de conteos, clearBatch y otras tareas. Las medianas independientes no suman la duración total ni miden CPU. El tiempo total mediano pasó de 966,46 a 1 045,95 ms (+8,22 %) al activar el perfil. La velocidad mediana pasó de 413 887 a 382 910 filas/s. El perfil sirve para diagnóstico. Conviene medir rendimiento con el perfil apagado y repetir con el controlador de destino antes de extrapolar.
+
+SHA-256 del ZIP 23.6 `d709ac8fe2d072ef0e4476714e1bf0f4bd98e94c06f56497cd2b830b88a03954`.
 
 ## Revisión antes de cerrar cada fase
 

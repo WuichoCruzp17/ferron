@@ -101,6 +101,8 @@ public final class OutputDistributionTest {
         step.setCommitSize(SIZE);
         step.setUseBatchUpdate(true);
         Trans t = new Trans(meta);
+        if (Boolean.getBoolean("test.batchProfile"))
+            t.setVariable("FERRON_OUTPUT_PROFILE", Boolean.toString(trial % 4 == 1 || trial % 4 == 0));
         AtomicLong peak = new AtomicLong();
         ScheduledExecutorService sampler = Executors.newSingleThreadScheduledExecutor();
         sampler.scheduleAtFixedRate(() -> peak.accumulateAndGet(MEMORY.getHeapMemoryUsage().getUsed(), Math::max),
@@ -141,6 +143,15 @@ public final class OutputDistributionTest {
             s.execute("CREATE TABLE ITEMS(ID INTEGER PRIMARY KEY, LABEL VARCHAR(100))");
             out.println("mode,trial,input_rows,verified_rows,uncommitted_rows,errors,wall_ms,cpu_ms,peak_heap_mib,verified_rows_s,sha256,output_thread_bytes,gc_count,gc_ms,output_thread_cpu_ms");
             csv(100000,false);
+            if (Boolean.getBoolean("test.batchProfile")) {
+                for (int i=-2; i<=0; i++) measure(s,xml,"BATCH",i,100000,false,out);
+                csv(400003,false);
+                for (int i=1; i<=12; i++) measure(s,xml,"BATCH",i,400003,false,out);
+                csv(SIZE+3,true);
+                measure(s,xml,"BATCH",13,SIZE+3,true,out);
+                if (out.checkError()) throw new IOException("Cannot write profile");
+                return;
+            }
             for (int round=0; round<2; round++)
                 for (String mode : MODES) measure(s,xml,mode,0,100000,false,out);
             csv(400003,false);

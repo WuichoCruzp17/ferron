@@ -1,5 +1,7 @@
 """Exercise the packaged output plugin in an isolated PDI runtime."""
 import argparse
+import csv
+import re
 import hashlib
 import os
 from pathlib import Path
@@ -10,6 +12,7 @@ import tempfile
 import zipfile
 
 parser = argparse.ArgumentParser()
+parser.add_argument("--batch-profile", action="store_true", help="alternate BATCH profiling on and off")
 parser.add_argument("--ui", action="store_true", help="exercise the Spoon SWT dialog")
 parser.add_argument("--distribution", action="store_true", help="benchmark isolated output and verify rollback")
 parser.add_argument("--input-regression", action="store_true", help="also test with the installed input plugin")
@@ -51,6 +54,30 @@ with tempfile.TemporaryDirectory(prefix="ferron-platform-") as folder:
     run(prefix + "PanFixture", "prepare")
     run("org.pentaho.di.pan.Pan", "-initialDir", folder + os.sep, "-file=" + str(work / "pan.ktr"), "-level=Basic")
     run(prefix + "PanFixture", "verify")
+    if args.batch_profile:
+        result = subprocess.run([*java, "-Xms256m", "-Xmx512m", "-Dtest.batchProfile=true",
+                                 prefix + "OutputDistributionTest"], cwd=work, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, timeout=180)
+        log = result.stdout.decode(errors="replace")
+        print(log)
+        result.check_returncode()
+        profiles = [dict(re.findall(r"([A-Za-z]+)=([0-9]+)", line))
+                    for line in log.splitlines() if "Ferron BATCH profile rows=400003 " in line]
+        if len(profiles) != 6 or any(p["batches"] != "501" or p["commits"] != "501" for p in profiles):
+            raise RuntimeError("Unexpected BATCH profile counts")
+        with (work / "distribution.csv").open() as stream:
+            rows = list(csv.DictReader(stream))
+        if len(rows) != 13 or len({r["sha256"] for r in rows[:-1]}) != 1 or rows[-1]["verified_rows"] != "800":
+            raise RuntimeError("Profile verification failed")
+        dest = root / "target/pdi-output/batch-profile.csv"
+        with dest.open("w", newline="") as stream:
+            writer = csv.DictWriter(stream, fieldnames=[*rows[0], "profiling", *profiles[0]], lineterminator="\n")
+            writer.writeheader()
+            for row in rows:
+                enabled = int(row["trial"]) % 4 in (0, 1)
+                if enabled and row["errors"] == "0":
+                    row.update(profiles.pop(0))
+                writer.writerow(dict(row, profiling=int(enabled)))
     if args.distribution:
         run("-Xms256m", "-Xmx512m", prefix + "OutputDistributionTest")
         shutil.copyfile(work / "distribution.csv", root / "target/pdi-output/distribution.csv")

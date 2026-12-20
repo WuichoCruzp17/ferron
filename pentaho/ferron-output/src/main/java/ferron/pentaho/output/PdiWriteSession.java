@@ -147,6 +147,10 @@ public final class PdiWriteSession implements AutoCloseable, WriteStrategy {
         }
     }
 
+    BatchProfile enableBatchProfile() {
+        return ((JdbcBatchWriter)writer).enableBatchProfile();
+    }
+
     void configureParameters(org.pentaho.di.core.row.ValueMetaInterface[] fields) {
         if (writer instanceof JdbcBatchWriter)
             ((JdbcBatchWriter)writer).setParameterBinder(

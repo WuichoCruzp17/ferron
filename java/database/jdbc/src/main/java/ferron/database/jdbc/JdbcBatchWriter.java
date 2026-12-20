@@ -23,6 +23,13 @@ public final class JdbcBatchWriter implements WriteStrategy, BeforeFirstWrite, A
 
     // Opt in only for an exclusively owned session with an explicit close boundary.
     private boolean reuse;
+    private BatchProfile profile;
+
+    public BatchProfile enableBatchProfile() {
+        if (!batch) throw new IllegalStateException("Requires BATCH mode");
+        if (profile == null) profile = new BatchProfile();
+        return profile;
+    }
     private PreparedStatement retained;
     private WritePlan previous;
 
@@ -96,7 +103,9 @@ public final class JdbcBatchWriter implements WriteStrategy, BeforeFirstWrite, A
     }
 
     private void flush(PreparedStatement statement, int size) throws SQLException {
+        long start = profile == null ? 0 : System.nanoTime();
         int[] counts = statement.executeBatch();
+        if (profile != null) profile.executed(System.nanoTime() - start);
         if (counts == null || counts.length != size) throw new SQLException("Unexpected batch length");
         for (int count : counts) {
             if (count != 1 && (keyed != null || count != Statement.SUCCESS_NO_INFO))
@@ -161,8 +170,18 @@ public final class JdbcBatchWriter implements WriteStrategy, BeforeFirstWrite, A
                         int size = Math.min(batchSize, total - sent);
                         for (int i = 0; i < size; i++) {
                             checkCancelled(cancelled);
-                            bindRow(statement, source.next());
-                            statement.addBatch();
+                            Object[] row = source.next();
+                            if (profile == null) {
+                                bindRow(statement, row);
+                                statement.addBatch();
+                            } else {
+                                long start = System.nanoTime();
+                                bindRow(statement, row);
+                                long bound = System.nanoTime();
+                                statement.addBatch();
+                                profile.added(System.nanoTime() - bound);
+                                profile.bound(bound - start);
+                            }
                         }
                         checkCancelled(cancelled);
                         sent += size;
@@ -184,7 +203,9 @@ public final class JdbcBatchWriter implements WriteStrategy, BeforeFirstWrite, A
             checkCancelled(cancelled);
             if (!own) return new WriteResult(0, total, 0, 0, 0);
             committing = true;
+            long start = profile == null ? 0 : System.nanoTime();
             connection.commit();
+            if (profile != null) profile.committed(System.nanoTime() - start);
         } catch (SQLException | RuntimeException failure) {
             try { closeStatement(); }
             catch (SQLException | RuntimeException cleanup) { failure.addSuppressed(cleanup); }
