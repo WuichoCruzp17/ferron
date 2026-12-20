@@ -40,6 +40,8 @@ with tempfile.TemporaryDirectory(dir=out) as tmp:
     subprocess.run([jdk / "java", f"-DKETTLE_HOME={work}", f"-DKETTLE_PLUGIN_BASE_FOLDERS={plugins}",
                     "-cp", cp, "ferron.pentaho.output.PdiWriteSessionTest", work], cwd=work,
                    check=True, timeout=90)
+    subprocess.run([jdk / "java", "-cp", cp, "ferron.pentaho.output.OutputRateTest"],
+                   cwd=work, check=True, timeout=30)
     package = plugins / "ferron-output"
     (package / "lib").mkdir(parents=True)
     for dependency in jars:

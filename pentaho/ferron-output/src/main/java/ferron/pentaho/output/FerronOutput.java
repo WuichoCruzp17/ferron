@@ -14,6 +14,7 @@ public final class FerronOutput extends BaseStep implements StepInterface {
     private WritePlan plan;
     private String catalog;
     private StreamingWrite.Stream stream;
+    private OutputRate rate;
     private int size;
     private int[] indexes;
     private ValueMetaInterface[] fields;
@@ -28,6 +29,8 @@ public final class FerronOutput extends BaseStep implements StepInterface {
         if (m.truncateTable() && (getStepMeta().getCopies() != 1 || getStepMeta().isPartitioned()
                 || getStepMeta().isClustered() || getTrans().isPreview()))
             throw new KettleException("Truncate table requires one local step copy outside preview");
+        rate = new OutputRate(getVariable("FERRON_OUTPUT_ROWS_PER_SECOND"),
+                getVariable("FERRON_OUTPUT_BYTES_PER_SECOND"));
         size = Integer.parseInt(environmentSubstitute(m.getCommitSize()));
         String schema = environmentSubstitute(m.getSchemaName());
         String table = environmentSubstitute(m.getTableName());
@@ -72,6 +75,7 @@ public final class FerronOutput extends BaseStep implements StepInterface {
 
     private void flush() throws KettleException {
         if (pending.isEmpty()) return;
+        rate.await(pending, () -> isStopped() || getTrans().getErrors() != 0);
         if (stream != null) {
             streamRows(false);
             return;

@@ -1,6 +1,6 @@
 # Ferron Database Output · Fase 22
 
-**Estado** - Fases 22.1 a 22.13 completadas. 22.14 en pruebas locales. Fases 22.15 a 22.18 pendientes.
+**Estado** - Fases 22.1 a 22.13 completadas. 22.14 en pruebas locales. 22.15 completada con H2. Fases 22.16 a 22.18 pendientes.
 
 El objetivo es escribir filas de cualquier paso de Pentaho Data Integration (PDI) mediante una conexión configurada en Kettle. Una aplicación Java también podrá usar el motor de escritura sin instalar Pentaho. El primer caso será INSERT por lotes con JDBC. La compatibilidad con cada combinación de controlador, motor y plataforma se publicará después de probarla.
 
@@ -393,6 +393,33 @@ Tras compilar el ZIP con `scripts/pdi/test_output.py`, define JAVA_HOME y PDI_HO
 La prueba crea una tabla temporal global con nombre aleatorio y datos privados de sesión. Compara 10 000 filas por modo en lotes de 1000, verifica los valores y comprueba el rollback de BULK con una clave duplicada. Solo vacía y elimina la tabla que creó. Los tiempos incluyen escritura y commit. Excluyen conexión, creación de tabla y verificación. Una ejecución sirve como diagnóstico inicial.
 
 Pasaron las pruebas locales de Maven, H2, integración de Pentaho y carga del controlador. Quedan pendientes la ejecución de PL/SQL y las mediciones reales en Oracle.
+
+## 22.15 Control de recursos por copia de Ferron Output
+
+En Spoon abre las propiedades de la transformación, declara estos parámetros y asigna sus valores al ejecutar. También se admiten variables de Pentaho. Cada copia lee los valores al recibir la primera fila, antes de abrir la conexión.
+
+| Variable | Unidad | Ejemplo |
+|---|---|---:|
+| `FERRON_OUTPUT_ROWS_PER_SECOND` | Filas por segundo | 20000 |
+| `FERRON_OUTPUT_BYTES_PER_SECOND` | Bytes estimados por segundo | 5242880 |
+
+Un valor vacío, ausente o cero desactiva el límite correspondiente. Solo se admiten enteros no negativos. Las transformaciones existentes conservan su comportamiento sin configuración adicional.
+
+Antes de entregar cada lote a JDBC, BATCH o BULK, incluido el último lote parcial, Ferron espera el mayor de los tiempos requeridos por ambos límites activos, descontando el tiempo transcurrido desde la entrega anterior. Si ya transcurrió ese tiempo, envía el lote sin acumular crédito. Dos copias con 20 000 filas/s cada una pueden entregar juntas hasta 40 000 filas/s en promedio. Para reducir ráfagas usa lotes más pequeños. Con 20 000 filas/s, un lote de 1000 requiere al menos 50 ms entre entregas.
+
+Los bytes se calculan sobre los campos mapeados. Los binarios cuentan por longitud, los nulos aportan cero y los demás valores se cuentan según su representación de texto en UTF-8. Esta estimación excluye protocolo, compresión, índices y registros de transacciones. El envío físico y el commit dependen de los búferes y del controlador. Las esperas pueden prolongar las transacciones abiertas. El cálculo de bytes se omite cuando ese límite está desactivado.
+
+### Prueba concurrente con H2 en memoria
+
+Windows, Java 8, H2 1.2.131 de Pentaho. Tres conexiones escribieron simultáneamente en la misma tabla mediante JDBC por lotes. Cada conexión envió diez lotes de 100 filas de ocho bytes por fila. Una ejecución midió la espera y la escritura con commit.
+
+| Filas/s | Bytes/s | Filas confirmadas | Tiempo (ms) |
+|---:|---:|---:|---:|
+| 1000 | 0 | 1000 | 1016 |
+| 0 | 8000 | 1000 | 1015 |
+| 2000 | 8000 | 1000 | 1015 |
+
+La prueba exige al menos 1000 ms por conexión y 3000 filas al final. Para repetirla ejecuta `python scripts/pdi/test_output.py --integration --ui` con JAVA_HOME y PDI_HOME configurados tras compilar los módulos Java. Esta medición verifica el control de ritmo local. El consumo de recursos de servidores externos queda fuera de esta prueba.
 
 ## Revisión antes de cerrar cada fase
 
