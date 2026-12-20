@@ -1,6 +1,6 @@
 # Ferron Database Output · Fase 22
 
-**Estado** - Fases 22.1 a 22.13 completadas. 22.14 en pruebas locales. 22.15 y 22.16 validadas con H2. 22.17 parcial (Windows y Pan en Ubuntu WSL). 22.18 y 23.1 validadas en Windows con H2.
+**Estado** - Fases 22.1 a 22.13 completadas. 22.14 en pruebas locales. 22.15 y 22.16 validadas con H2. 22.17 parcial (Windows y Pan en Ubuntu WSL). 22.18, 23.1 y 23.2 probadas en Windows con H2.
 
 El objetivo es escribir filas de cualquier paso de Pentaho Data Integration (PDI) mediante una conexión configurada en Kettle. Una aplicación Java también podrá usar el motor de escritura sin instalar Pentaho. El primer caso será INSERT por lotes con JDBC. La compatibilidad con cada combinación de controlador, motor y plataforma se publicará después de probarla.
 
@@ -513,6 +513,30 @@ Para repetir la comparación conserva ambos ZIP y ejecuta `py -3.12 scripts/pdi/
 
 - Original: `d2d377be698f60bb5d84f8cc2afbf81d054301752e0e92aa580bfe20e04f8637`
 - Optimizado: `00dbd02ea799491435b246ca93b4ad740bf3e185e31d5bde185d69b58c087cb1`
+
+## 23.2 Conversión de tipos y parámetros JDBC
+
+Ferron comprueba al iniciar el paso si los campos mapeados ya están en almacenamiento normal. La conversión de Pentaho continúa para entradas diferidas o indexadas. Para metadatos estándar de enteros y números se consulta una vez si el controlador admite setLong o requiere redondeo. Las fechas, los decimales, los textos y las conversiones específicas de PDI mantienen su tratamiento.
+
+El adaptador JDBC usa setInt, setLong, setDouble y setString para coincidencias exactas de tipos. Para INTEGER también vincula directamente cadenas ASCII decimales canónicas dentro del rango de 32 bits. Espacios, signo positivo, ceros iniciales, fracciones y desbordamientos quedan a cargo del controlador. Los nulos conservan el tipo SQL de destino. No se requieren cambios en el KTR.
+
+### Resultados de Windows y H2
+
+Se repitió la metodología de 23.1 con ambos paquetes en el orden original, candidato, candidato, original (before2, b1, b2, before3). Cada columna muestra la mediana de doce ejecuciones válidas por modo y versión. NATIVE es el control sin cambios.
+
+| Modo | ms antes | ms después | Filas/s antes | Filas/s después | CPU ms antes | CPU ms después | Heap MiB antes | Heap MiB después |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| NATIVE | 859.6 | 932.8 | 465339 | 428914 | 1437.5 | 1492.2 | 294.7 | 241.9 |
+| JDBC | 1018.0 | 1001.1 | 392924 | 399572 | 914.1 | 984.4 | 247.4 | 244.8 |
+| BATCH | 947.1 | 989.4 | 422360 | 404433 | 750.0 | 796.9 | 317.1 | 321.5 |
+
+JDBC registró un 1,7 % más de filas/s y BATCH un 4,2 % menos. El control nativo perdió un 7,8 %. El tiempo de CPU de la JVM aumentó un 7,7 % en JDBC y un 6,3 % en BATCH. La variación del control supera los cambios de rendimiento de Ferron. Este ensayo no demuestra una mejora general. El CSV mide sobre todo texto e identificadores enteros. Las pruebas de paridad validan los otros tipos sin estimar su rendimiento individual.
+
+[Datos completos de las siete series](benchmark/output-jdbc-23-2.csv). La primera variante (after y after2) incluía una ruta adicional de texto en Pentaho y se descartó. Comparada con before y before2, redujo el rendimiento de JDBC y BATCH un 4,3 % y un 8,0 %. Si para la variante final se usan esas mismas referencias iniciales, los resultados son -2,4 % y -6,2 %. Se añadió before3 para cerrar la comparación de la variante final con una ejecución del original inmediatamente posterior.
+
+Las cargas válidas coincidieron en huella. Ante una clave duplicada se conservaron 800 filas y se revirtieron tres por prueba. Pasaron las pruebas de tipos, el diálogo SWT, Pan y la integración con Ferron CSV Input. No se midieron servidores externos.
+
+ZIP candidato de 23.2 (SHA-256) `a24225c386474c77155bd31fe26c54b92b2c24953619eac2a9c11818c3f92b6f`.
 
 ## Revisión antes de cerrar cada fase
 

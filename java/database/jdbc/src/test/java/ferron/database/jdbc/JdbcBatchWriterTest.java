@@ -100,6 +100,38 @@ class JdbcBatchWriterTest {
         assertEquals(0, count());
     }
 
+    @Test void typedParametersPreserveNullsFallbackAndKeyOrder() throws Exception {
+        List<String> calls = new ArrayList<>();
+        PreparedStatement statement = intercept(PreparedStatement.class, null, (target, method, args) -> {
+            calls.add(method.getName() + ":" + args[0] + ":" + args[1]);
+            return null;
+        });
+        JdbcBindings bindings = new JdbcBindings(new int[]{Types.INTEGER, Types.VARCHAR, Types.BIGINT,
+                Types.DOUBLE, Types.DECIMAL, Types.VARCHAR, Types.INTEGER});
+        Object[] values = {7, "value", 9007199254740993L, -1.25, new BigDecimal("1.230"), null, "003"};
+        bindings.bind(statement, values, null, new int[]{1,2,3,4,5,6,0});
+        assertEquals(Arrays.asList("setString:1:value", "setLong:2:9007199254740993", "setDouble:3:-1.25",
+                "setBigDecimal:4:1.230", "setNull:5:" + Types.VARCHAR, "setObject:6:003", "setInt:7:7"), calls);
+    }
+
+    @Test void canonicalIntegersAndDriverFallback() throws Exception {
+        List<String> calls = new ArrayList<>();
+        PreparedStatement statement = intercept(PreparedStatement.class, null, (target, method, args) -> {
+            calls.add(method.getName() + ":" + args[1]);
+            return null;
+        });
+        JdbcBindings bindings = new JdbcBindings(new int[]{Types.INTEGER});
+        for (String text : Arrays.asList("0", "123", "-2147483648", "2147483647")) {
+            bindings.bind(statement, new Object[]{text}, null);
+            assertEquals("setInt:" + text, calls.remove(0));
+        }
+        for (String text : Arrays.asList("", "-", "-0", "00", "12.5", "+3", " 4", "2147483648",
+                "-2147483649", "100000000000", "1e3", "2,000")) {
+            bindings.bind(statement, new Object[]{text}, null);
+            assertEquals("setObject:" + text, calls.remove(0));
+        }
+    }
+
     @Test void fullAndPartialBatches() throws Exception {
         List<Integer> sizes = new ArrayList<>();
         Connection wrapped = onBatch((s, m, args) -> {

@@ -23,6 +23,7 @@ public final class FerronOutput extends BaseStep implements StepInterface {
     private int size;
     private int[] indexes;
     private ValueMetaInterface[] fields;
+    private boolean normalStorage = true;
 
     FerronOutput(StepMeta step, StepDataInterface data, int copy, TransMeta meta, Trans trans) {
         super(step, data, copy, meta, trans);
@@ -57,6 +58,8 @@ public final class FerronOutput extends BaseStep implements StepInterface {
             indexes[i] = getInputRowMeta().indexOfValue(source[i]);
             if (indexes[i] < 0) throw new KettleException("Missing input field " + source[i]);
             fields[i] = getInputRowMeta().getValueMeta(indexes[i]);
+            if (fields[i].getStorageType() != ValueMetaInterface.STORAGE_TYPE_NORMAL)
+                normalStorage = false;
             columns.add(new WritePlan.Column(i, target[i]));
         }
         session = PdiWriteSession.openMapped(getTrans(), this, getPartitionID(),
@@ -123,8 +126,12 @@ public final class FerronOutput extends BaseStep implements StepInterface {
         }
         if (session == null) begin((FerronOutputMeta) meta);
         Object[] values = new Object[indexes.length];
-        for (int i = 0; i < indexes.length; i++)
-            values[i] = fields[i].convertToNormalStorageType(row[indexes[i]]);
+        if (normalStorage) {
+            for (int i = 0; i < indexes.length; i++) values[i] = row[indexes[i]];
+        } else {
+            for (int i = 0; i < indexes.length; i++)
+                values[i] = fields[i].convertToNormalStorageType(row[indexes[i]]);
+        }
         pending.add(values);
         if (pending.size() >= size) flush();
         return true;

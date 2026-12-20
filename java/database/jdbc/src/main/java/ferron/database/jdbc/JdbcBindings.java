@@ -14,6 +14,25 @@ final class JdbcBindings {
         this.types = types.clone();
     }
 
+    // Fast path only for canonical ASCII integers. Leave formatting and overflow to the driver.
+    private static boolean bindInteger(PreparedStatement statement, int parameter, String text) throws SQLException {
+        int length = text.length();
+        if (length == 0 || length > 11) return false;
+        boolean negative = text.charAt(0) == '-';
+        int start = negative ? 1 : 0;
+        if (start == length || (text.charAt(start) == '0' && length != 1)) return false;
+        long number = 0;
+        for (int i = start; i < length; i++) {
+            int digit = text.charAt(i) - '0';
+            if (digit < 0 || digit > 9) return false;
+            number = number * 10 + digit;
+        }
+        if (negative) number = -number;
+        if (number < Integer.MIN_VALUE || number > Integer.MAX_VALUE) return false;
+        statement.setInt(parameter, (int)number);
+        return true;
+    }
+
     int width() { return types.length; }
 
     void bind(PreparedStatement statement, Object[] row, JdbcBatchWriter.ParameterBinder binder) throws SQLException {
@@ -31,6 +50,25 @@ final class JdbcBindings {
                 continue;
             }
             if (binder != null && binder.bind(statement, i + 1, value)) continue;
+            // Only bypass setObject when the setter has the same JDBC type.
+            if (type == Types.INTEGER && value instanceof String
+                    && bindInteger(statement, i + 1, (String)value)) continue;
+            if (type == Types.VARCHAR && value instanceof String) {
+                statement.setString(i + 1, (String)value);
+                continue;
+            }
+            if (type == Types.INTEGER && value instanceof Integer) {
+                statement.setInt(i + 1, (Integer)value);
+                continue;
+            }
+            if (type == Types.BIGINT && value instanceof Long) {
+                statement.setLong(i + 1, (Long)value);
+                continue;
+            }
+            if (type == Types.DOUBLE && value instanceof Double) {
+                statement.setDouble(i + 1, (Double)value);
+                continue;
+            }
             if (value instanceof LocalDate) value = Date.valueOf((LocalDate) value);
             else if (value instanceof LocalDateTime) value = Timestamp.valueOf((LocalDateTime) value);
             else if (value instanceof LocalTime) value = Time.valueOf((LocalTime) value);
