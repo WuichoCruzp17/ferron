@@ -1,6 +1,6 @@
 # Ferron Database Output · Fase 22
 
-**Estado** - Fases 22.1 a 22.13 completadas. 22.14 en pruebas locales. 22.15 y 22.16 validadas con H2. 22.17 parcial (Windows y Pan en Ubuntu WSL). 22.18, 23.1, 23.2, 23.2.1, 23.2.2 y 23.2.3 probadas en Windows con H2.
+**Estado** - Fases 22.1 a 22.13 completadas. 22.14 en pruebas locales. 22.15 y 22.16 validadas con H2. 22.17 parcial (Windows y Pan en Ubuntu WSL). 22.18, 23.1, 23.2, 23.2.1, 23.2.2, 23.2.3 y 23.2.4 probadas en Windows con H2.
 
 El objetivo es escribir filas de cualquier paso de Pentaho Data Integration (PDI) mediante una conexión configurada en Kettle. Una aplicación Java también podrá usar el motor de escritura sin instalar Pentaho. El primer caso será INSERT por lotes con JDBC. La compatibilidad con cada combinación de controlador, motor y plataforma se publicará después de probarla.
 
@@ -606,9 +606,41 @@ JDBC ganó un 10,2 % en filas/s y el control nativo ganó un 4,9 %. BATCH perdi�
 
 Las 72 cargas válidas produjeron la misma huella. En ocho pruebas de error se conservaron 800 filas y se revirtieron las tres del lote final. Pasaron la paridad de tipos, el diálogo SWT, Pan y la regresión de Ferron CSV Input. El ZIP probado tiene SHA-256 `5e2ec46f2ab46581b838e8f759ae1474d7f643a36bf94820e1bb9ad59962decf`.
 
-### Próximas fases
+## 23.2.4 Medición de la caché de metadatos
 
-- 23.2.4 Comparar tiempos de inicio y ejecución con y sin caché.
+Se usó el mismo ZIP de 23.2.3 en Windows, Java 8u202, PDI 8.3 y H2 1.2.131 en memoria. [Resultados individuales en nanosegundos](benchmark/output-cache-23-2-4.csv).
+
+| Modo | Filas | Caché | Consultas | Preparación ms | Escritura ms | Cierre ms | Total ms |
+|---|---:|---|---:|---:|---:|---:|---:|
+| JDBC | 10 | Desactivada | 1 | 0.9503 | 0.1925 | 0.0185 | 1.1583 |
+| JDBC | 10 | Activa | 0 | 0.8123 | 0.1920 | 0.0190 | 0.9875 |
+| JDBC | 10 | Con validación | 1 | 0.9231 | 0.1903 | 0.0215 | 1.1259 |
+| JDBC | 100003 | Desactivada | 1 | 0.7860 | 82.6385 | 0.0741 | 83.5598 |
+| JDBC | 100003 | Activa | 0 | 0.6787 | 80.3810 | 0.0554 | 81.0654 |
+| JDBC | 100003 | Con validación | 1 | 0.9578 | 79.4464 | 0.0586 | 80.5721 |
+| BATCH | 10 | Desactivada | 1 | 0.8380 | 0.1867 | 0.0170 | 1.0416 |
+| BATCH | 10 | Activa | 0 | 0.7436 | 0.2122 | 0.0168 | 0.9559 |
+| BATCH | 10 | Con validación | 1 | 0.9644 | 0.2175 | 0.0203 | 1.2295 |
+| BATCH | 100003 | Desactivada | 1 | 0.7823 | 72.3787 | 0.0619 | 73.2569 |
+| BATCH | 100003 | Activa | 0 | 0.7344 | 75.4811 | 0.0498 | 76.4038 |
+| BATCH | 100003 | Con validación | 1 | 0.8112 | 73.6344 | 0.0544 | 74.4282 |
+
+Cada columna temporal muestra su mediana independiente. El total se calcula desde la apertura hasta el cierre de cada sesión. La suma de las medianas puede diferir del total.
+
+- **Preparación** incluye abrir la conexión de Pentaho, resolver los tipos, seleccionar la estrategia y configurar los parámetros. La preparación de la sentencia en el primer lote cuenta como escritura.
+- **Consultas** cuenta los SELECT de estructura con WHERE 1=0 en la conexión de salida. El controlador de prueba intercepta las llamadas JDBC y comprueba el recuento esperado en cada sesión.
+- **Escritura** incluye vincular parámetros, ejecutar INSERT y confirmar los lotes de hasta 800 filas. Se mide la sesión de salida del plugin con filas ya mapeadas, sin leer CSV ni iniciar Spoon.
+- **Cierre** mide la liberación de la sentencia y la conexión. Se excluyen la generación de filas, la captura y lectura inicial del XML, la limpieza de la tabla temporal y la verificación posterior.
+
+Se alternaron JDBC y BATCH y se rotó el orden de las tres políticas. Cada combinación tuvo 9 calentamientos y 30 mediciones con 10 filas, y 3 calentamientos y 9 mediciones con 100 003 filas. Las 234 cargas medidas confirmaron 5 401 962 filas. Se verificaron todas las claves, textos con Unicode y nulos, importes decimales y booleanos.
+
+**Interpretación.** La caché sin validación eliminó una consulta por sesión. Frente a OFF, la reducción mediana de preparación fue de 0,048 a 0,138 ms en H2 local. El tiempo total de las cargas grandes bajó en JDBC y subió en BATCH. La caché afecta a la preparación y la variación de escritura supera el ahorro de inicio. Esta prueba no demuestra una aceleración general ni cuantifica la latencia de un servidor remoto.
+
+Para tablas estables se puede reutilizar la caché. Con cambios frecuentes conviene activar Validate on execution y conservar la comprobación de estructura. Truncate table fuerza esa comprobación al reutilizar una caché válida. La prueba se ejecutó sin truncado del plugin.
+
+### Reproducción
+
+Con JAVA_HOME y PDI_HOME configurados y el ZIP en target/pdi-output, ejecutar `py -3.12 scripts/pdi/cache_benchmark.py`. El programa de prueba extrae el paquete en una carpeta temporal, ejecuta CacheBenchmark con una JVM de 256 a 512 MiB de heap y escribe `target/pdi-output/cache.csv`. No requiere credenciales externas ni Ferron CSV Input. Los tiempos de conexión incluyen el controlador de prueba que cuenta consultas.
 
 ## Revisión antes de cerrar cada fase
 
