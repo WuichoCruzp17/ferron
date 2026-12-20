@@ -114,6 +114,10 @@ public class PostgresBench {
                         try (ResultSet r = s.executeQuery("SELECT count(*) FROM pg_stat_activity WHERE cardinality(pg_blocking_pids(pid)) > 0")) {
                             r.next();
                             counts.merge("blockedSessions", r.getInt(1), Integer::sum);
+                            if (Boolean.getBoolean("bench.stress")) {
+                                counts.merge("observations", 1, Integer::sum);
+                                counts.merge("withBlockers", r.getInt(1) > 0 ? 1 : 0, Integer::sum);
+                            }
                         }
                     }
                     try (ResultSet r = s.executeQuery(sampleSql)) {
@@ -137,6 +141,58 @@ public class PostgresBench {
                             + " peakHeapBytes=" + peakHeap + " samples=" + counts);
                 }
             }
+        }
+    }
+
+    // Disposable cluster only. Three clients saturate a single transaction lock.
+    private static final class Stress implements AutoCloseable {
+        private final java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(3);
+        private final java.util.concurrent.CountDownLatch ready = new java.util.concurrent.CountDownLatch(3);
+        private final java.util.List<java.util.concurrent.Future<Integer>> workers = new java.util.ArrayList<>();
+        private volatile boolean stop;
+
+        Stress(Statement stmt, String url, String table) throws Exception {
+            stmt.execute("CREATE OR REPLACE FUNCTION bench_delay() RETURNS trigger LANGUAGE plpgsql AS $$ "
+                    + "BEGIN PERFORM pg_advisory_xact_lock(2317); "
+                    + "PERFORM pg_sleep((NEW.source_index / 10000 % 4) * 0.020); RETURN NEW; END $$");
+            stmt.execute("CREATE TRIGGER delay_insert BEFORE INSERT ON public." + table
+                    + " FOR EACH ROW WHEN (NEW.source_index % 10000 = 0) EXECUTE FUNCTION bench_delay()");
+            try {
+                for (int i = 0; i < 3; i++) workers.add(pool.submit(() -> {
+                    int calls = 0;
+                    try (Connection c = DriverManager.getConnection(url, System.getenv("FERRON_PG_USER"),
+                            System.getenv("FERRON_PG_PASSWORD")); Statement st = c.createStatement()) {
+                        st.setQueryTimeout(10);
+                        long deadline = System.nanoTime() + 300_000_000_000L;
+                        while (!stop && System.nanoTime() < deadline) {
+                            try (ResultSet rs = st.executeQuery("SELECT pg_advisory_xact_lock(2317), pg_sleep(0.008)")) {
+                                if (!rs.next()) throw new SQLException("Missing stress result");
+                            }
+                            if (++calls == 1) ready.countDown();
+                        }
+                        if (!stop) throw new SQLException("Stress deadline exceeded");
+                    }
+                    return calls;
+                }));
+                if (!ready.await(15, java.util.concurrent.TimeUnit.SECONDS))
+                    throw new SQLException("Stress startup failed");
+            } catch (Exception failure) {
+                stop = true;
+                pool.shutdownNow();
+                throw failure;
+            }
+        }
+
+        @Override public void close() throws Exception {
+            stop = true;
+            pool.shutdown();
+            if (!pool.awaitTermination(15, java.util.concurrent.TimeUnit.SECONDS)) {
+                pool.shutdownNow();
+                throw new SQLException("Stress clients did not stop");
+            }
+            int total = 0;
+            for (java.util.concurrent.Future<Integer> worker : workers) total += worker.get();
+            System.out.println("STRESS clients=3 queries=" + total);
         }
     }
 
@@ -272,7 +328,9 @@ public class PostgresBench {
                 throw new AssertionError("Expected matching batch settings");
             long walStart = compare ? walPosition(stmt) : 0;
             long elapsed;
-            try (CopySampler monitor = (split || Boolean.getBoolean("bench.phase262")) && !rollbackTest
+            try (Stress stress = Boolean.getBoolean("bench.stress") && !rollbackTest
+                    ? new Stress(stmt, url, table) : null;
+                 CopySampler monitor = (split || Boolean.getBoolean("bench.phase262")) && !rollbackTest
                     ? new CopySampler(db, table, probe) : null) {
                 if (probe != null) probe.samples.add("start," + System.currentTimeMillis() + ",0");
                 long start = System.nanoTime();

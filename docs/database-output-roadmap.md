@@ -1,6 +1,6 @@
 # Ferron Database Output · Fase 22
 
-**Estado** - Fases 22.1 a 22.13 completadas. 22.14 en pruebas locales. 22.15 y 22.16 validadas con H2. 22.17 parcial (Windows y Pan en Ubuntu WSL). 22.18, 23.1, 23.2, 23.2.1, 23.2.2, 23.2.3, 23.2.4, 23.3, 23.4, 23.5, 23.6, 23.7, 23.8, 23.9 y 23.10 probadas en Windows con H2. 23.11, 23.12 y 23.13 probadas en Windows con PostgreSQL 17. 23.14 probada en Windows con H2. 23.15 y 23.16 probadas en Windows con PostgreSQL 17.
+**Estado** - Fases 22.1 a 22.13 completadas. 22.14 en pruebas locales. 22.15 y 22.16 validadas con H2. 22.17 parcial (Windows y Pan en Ubuntu WSL). 22.18, 23.1, 23.2, 23.2.1, 23.2.2, 23.2.3, 23.2.4, 23.3, 23.4, 23.5, 23.6, 23.7, 23.8, 23.9 y 23.10 probadas en Windows con H2. 23.11, 23.12 y 23.13 probadas en Windows con PostgreSQL 17. 23.14 probada en Windows con H2. 23.15, 23.16 y 23.17 probadas en Windows con PostgreSQL 17.
 
 El objetivo es escribir filas de cualquier paso de Pentaho Data Integration (PDI) mediante una conexión configurada en Kettle. Una aplicación Java también podrá usar el motor de escritura sin instalar Pentaho. El primer caso será INSERT por lotes con JDBC. La compatibilidad con cada combinación de controlador, motor y plataforma se publicará después de probarla.
 
@@ -936,6 +936,30 @@ Pasaron 82 pruebas Java, las pruebas de integración y el diálogo SWT. En H2, a
 Los envíos adaptativos pasaron de 401,5 en la serie anterior a 388 en esta. Las series se ejecutaron en momentos distintos. En esta comparación directa el modo adaptativo tardó un 6,62 % más que el fijo y su pico medio de heap fue 7,1 MiB mayor. La segunda ronda favoreció al adaptativo por solo 129 ms. Se recomienda mantener el modo fijo para esta carga. Estas pruebas no demuestran una mejora general ni simulan presión sostenida de memoria en PostgreSQL.
 
 Las cuatro tablas coincidieron con la huella histórica. Las dos pruebas de clave duplicada verificaron el rollback con cero filas almacenadas. Se retiró el clúster temporal. SHA-256 del ZIP `bd655d290aba931121fec3f04df7c3ad18a23fe03f0764b40878d1089d93040a`.
+
+## 23.17 Estrés combinado de memoria, latencia y contención en PostgreSQL
+
+[Mediciones por carga](benchmark/output-stress-23-17.csv). Se usó el ZIP de 23.16 sin modificar el plugin. Windows, PDI 8.3, PostgreSQL 17 local aislado, CSV de dos millones de clientes, BATCH con límite e intervalo de confirmación de 10 000, cola de 10 000, perfil activo y bloques de entrada de 800. Cada carga arrancó en una JVM nueva con -Xmx256m, frente a los 2 048 MiB de la fase anterior.
+
+Tres conexiones compitieron por el mismo bloqueo transaccional de PostgreSQL y lo retuvieron unos 8 ms por consulta. En cada índice múltiplo de 10 000 un trigger de la tabla aislada adquirió ese bloqueo y añadió una espera rotatoria de 0, 20, 40 o 60 ms. Se introdujo latencia en el servidor, visible desde JDBC. No se modificó el controlador ni se simuló pérdida de red. Se registraron 8 494 consultas de los tres clientes y hubo al menos una sesión bloqueada en las 1 796 muestras. Se saturó ese recurso compartido. Las muestras incluyen los clientes de estrés y no demuestran saturación global ni que el escritor estuviera bloqueado siempre.
+
+| Orden | Modo | Tiempo s | Envíos | Pico de executeBatch ms | P95 consulta antes / durante µs |
+|---:|---|---:|---:|---:|---:|
+| 1 | Fijo | 48,700 | 200 | 243,65 | 503 / 391 |
+| 2 | Adaptativo | 47,435 | 401 | 211,49 | 595 / 375 |
+| 3 | Adaptativo | 47,725 | 411 | 210,90 | 560 / 360 |
+| 4 | Fijo | 49,987 | 200 | 4 060,38 | 549 / 402 |
+
+| Modo | Tiempo s | Filas/s | Envíos | Pico heap MiB | GC ms | WAL MiB | executeBatch s | commit s | P95 consulta µs |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Fijo | 49.3435 | 40532 | 200.0 | 194.4 | 2290.5 | 560.8 | 37.277 | 8.386 | 396.5 |
+| Adaptativo | 47.5800 | 42034 | 406.0 | 196.3 | 1966.5 | 561.9 | 36.553 | 7.269 | 367.5 |
+
+Se muestran medias por modo y velocidad agregada como en 23.16. El adaptativo tardó un 3,57 % menos, con un pico medio de heap 1,9 MiB mayor. El GC acumulado bajó un 14,1 %. La llamada de 4,06 s en la última carga fija supera la diferencia acumulada de 3,527 s entre los dos modos. Se conservó esa medición. Con dos rondas y tres factores combinados no se puede atribuir una ventaja estable al algoritmo ni identificar qué factor la produjo. La consulta indexada de control usa una tabla independiente y no compite por el bloqueo. El pico de heap de la JVM se muestreó aproximadamente cada 100 ms. Limitar el heap no garantiza haber activado el umbral del 90 % de la política.
+
+Las cuatro tablas coincidieron con la huella histórica y las cuatro ejecuciones hicieron 200 commits cada una. Después de las cargas, dos pruebas adicionales sin contención inyectada verificaron el rollback ante una clave duplicada y cero filas almacenadas. Se eliminó el clúster temporal. Se recomienda conservar el modo fijo como predeterminado y repetir por separado los factores antes de activar el ajuste en producción.
+
+Reproducción con `./scripts/pdi/postgres.ps1 -Csv docs/customers.csv -Phase2317 -ExpectedDigest 'AAJl1ReRlW073kKTQdBgnSvqQxBkSqajLQCjkUsSQHE='`. El directorio de ejecución bajo target conserva results.csv, las sondas probe-N.csv y los registros de cada paso. En el CSV publicado, queries cuenta las consultas de estrés, blockedSessions suma sesiones bloqueadas por muestra, withBlockers cuenta muestras con bloqueos y observations el total de muestras.
 
 ## Revisión antes de cerrar cada fase
 

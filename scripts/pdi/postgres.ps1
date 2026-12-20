@@ -17,9 +17,14 @@ param(
     [switch]$Phase2312,
     [switch]$Phase2313,
     [switch]$Phase2315,
+    [switch]$Phase2317,
     [switch]$TestTruncate
 )
 $ErrorActionPreference = 'Stop'
+if ($Phase2317) {
+    if ($Phase2315) { throw 'Choose one benchmark suite' }
+    $Phase2315 = $true
+}
 if ($Phase2315) {
     if ($Phase2313) { throw 'Choose one benchmark suite' }
     $Phase2313 = $true
@@ -147,6 +152,7 @@ try {
     } else {
         $modes += @('duplicate','invaliddate')
     }
+    if ($Phase2317) { $heap = '-Xmx256m' }
     $run = 0
     foreach ($mode in $modes) {
         $run++
@@ -158,7 +164,7 @@ try {
         }
         $limit = if ($Phase2313) { $limits[$run-1] } else { 0 }
         $adaptive = $Phase2315 -and ($run -in 2,3,6)
-        $opts = @($heap,"-Dbench.phase2315=$Phase2315","-Dbench.adaptive=$adaptive","-Dbench.sendLimit=$limit","-Dbench.phase2312=$Phase2312","-Dbench.phase2311=$Phase2311","-Dbench.phase264=$Phase264","-Dbench.phase263=$Phase263","-Dbench.variant=$format","-Dbench.phase262=$Phase262","-Dbench.kib=$kib","-Dbench.truncate=$TestTruncate","-Dbench.phase261=$Phase261","-Dbench.phase26=$Phase26","-Dbench.phase21=$Phase21","-DKETTLE_HOME=$dir","-DKETTLE_PLUGIN_BASE_FOLDERS=$dir\plugins",'-cp',"$dir;$libs",
+        $opts = @($heap,"-Dbench.stress=$Phase2317","-Dbench.phase2315=$Phase2315","-Dbench.adaptive=$adaptive","-Dbench.sendLimit=$limit","-Dbench.phase2312=$Phase2312","-Dbench.phase2311=$Phase2311","-Dbench.phase264=$Phase264","-Dbench.phase263=$Phase263","-Dbench.variant=$format","-Dbench.phase262=$Phase262","-Dbench.kib=$kib","-Dbench.truncate=$TestTruncate","-Dbench.phase261=$Phase261","-Dbench.phase26=$Phase26","-Dbench.phase21=$Phase21","-DKETTLE_HOME=$dir","-DKETTLE_PLUGIN_BASE_FOLDERS=$dir\plugins",'-cp',"$dir;$libs",
             'PostgresBench',$mode,$Rows,$dir,$marker,$run) | ForEach-Object { '"' + $_ + '"' }
         $profile = $Phase264 -and $mode -eq "stream_10000"
         $java = Start-Process -FilePath "$JdkHome\bin\java.exe" -WindowStyle Hidden -PassThru -Wait:(!$profile) -ArgumentList $opts -RedirectStandardOutput $log -RedirectStandardError "$log.err"
