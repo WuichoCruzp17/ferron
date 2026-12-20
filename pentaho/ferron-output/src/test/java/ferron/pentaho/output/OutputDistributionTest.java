@@ -112,6 +112,8 @@ public final class OutputDistributionTest {
         step.setCommitSize(SIZE);
         step.setUseBatchUpdate(true);
         Trans t = new Trans(meta);
+        if (Boolean.getBoolean("test.batchProfile"))
+            t.setVariable("FERRON_JDBC_BATCH_LIMIT", System.getProperty("test.jdbcBatchLimit", ""));
         if (Boolean.getBoolean("test.orderedInput"))
             t.setVariable("FERRON_OUTPUT_RANGE_COPY", "true");
         if (Boolean.getBoolean("test.batchProfile"))

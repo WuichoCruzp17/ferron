@@ -87,9 +87,11 @@ public final class FerronOutput extends BaseStep implements StepInterface {
             pending = jdbcRows;
             if (Boolean.parseBoolean(getVariable("FERRON_OUTPUT_RANGE_COPY")))
                 copyOffset = JdbcRows.contiguousOffset(indexes, decode.length);
-            if (choice.mode == WriteSelection.Mode.BATCH
-                    && Boolean.parseBoolean(getVariable("FERRON_OUTPUT_PROFILE")))
-                profile = session.enableBatchProfile();
+            if (choice.mode == WriteSelection.Mode.BATCH) {
+                session.limitBatchSize(getVariable("FERRON_JDBC_BATCH_LIMIT"));
+                if (Boolean.parseBoolean(getVariable("FERRON_OUTPUT_PROFILE")))
+                    profile = session.enableBatchProfile();
+            }
         }
         logBasic("Ferron " + operation + " requested=" + m.mode + " selected=" + choice.mode + " reason=" + choice.reason);
         if (operation == Operation.INSERT) session.configureParameters(fields);
@@ -114,7 +116,9 @@ public final class FerronOutput extends BaseStep implements StepInterface {
 
     private void flush() throws KettleException {
         if (pending.isEmpty()) return;
+        long rateStart = profile == null ? 0 : System.nanoTime();
         rate.await(pending, cancelWait);
+        if (profile != null) profile.rateChecked(System.nanoTime() - rateStart);
         if (stream != null) {
             streamRows(false);
             return;
@@ -133,7 +137,10 @@ public final class FerronOutput extends BaseStep implements StepInterface {
     }
 
     @Override public boolean processRow(StepMetaInterface meta, StepDataInterface data) throws KettleException {
+        // The first row determines the strategy, so its initial wait is excluded.
+        long inputStart = profile == null ? 0 : System.nanoTime();
         Object[] row = getRow();
+        if (profile != null) profile.received(System.nanoTime() - inputStart);
         if (row == null) {
             if (!isStopped() && getTrans().getErrors() == 0) {
                 flush();

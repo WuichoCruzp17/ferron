@@ -72,7 +72,13 @@ public final class JdbcBatchWriter implements WriteStrategy, BeforeFirstWrite, A
     @Override public void beforeFirstWrite(Action action) { initialization = action; }
 
     private final Connection connection;
-    private final int batchSize;
+    private int batchSize;
+
+    /** Cap each executeBatch call without changing the transaction boundary. */
+    public void limitBatchSize(int limit) {
+        if (!batch || limit < 1) throw new IllegalArgumentException("Expected a positive JDBC batch limit");
+        batchSize = Math.min(batchSize, limit);
+    }
     private final boolean batch;
     private final JdbcBindings bindings;
 

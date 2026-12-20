@@ -147,6 +147,15 @@ public final class PdiWriteSession implements AutoCloseable, WriteStrategy {
         }
     }
 
+    void limitBatchSize(String value) throws KettleException {
+        if (value == null || value.trim().isEmpty()) return;
+        try {
+            ((JdbcBatchWriter)writer).limitBatchSize(Integer.parseInt(value.trim()));
+        } catch (IllegalArgumentException invalid) {
+            throw new KettleException("FERRON_JDBC_BATCH_LIMIT must be a positive integer");
+        }
+    }
+
     BatchProfile enableBatchProfile() {
         return ((JdbcBatchWriter)writer).enableBatchProfile();
     }

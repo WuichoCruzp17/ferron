@@ -63,6 +63,29 @@ class JdbcBatchWriterTest {
         });
     }
 
+    @Test void smallerDriverBatchesStayInOneTransaction() throws Exception {
+        AtomicInteger sends = new AtomicInteger();
+        Connection tracked = onBatch((s, m, a) -> {
+            sends.incrementAndGet();
+            return m.invoke(s, a);
+        });
+        try (JdbcBatchWriter writer = new JdbcBatchWriter(tracked, 800, Types.INTEGER, Types.VARCHAR)) {
+            assertThrows(IllegalArgumentException.class, () -> writer.limitBatchSize(0));
+            writer.limitBatchSize(2);
+            writer.limitBatchSize(900);
+            WritePlan plan = plan(WRITER_MANAGED);
+            List<Object[]> duplicate = Arrays.asList(rows.get(0), rows.get(1), rows.get(0));
+            assertThrows(WriteFailure.class, () -> writer.write(plan, duplicate, () -> false));
+            assertEquals(2, sends.get());
+            assertEquals(0, count());
+            BatchProfile profile = writer.enableBatchProfile();
+            writer.write(plan, rows, () -> false);
+            assertEquals(4, sends.get());
+            assertEquals(3, count());
+            assertTrue(profile.toString().contains("rows=3 batches=2 commits=1"));
+        }
+    }
+
     @Test void dedicatedSessionCommitsEachWriteWithOnePairOfModeChanges() throws Exception {
         List<String> calls = new ArrayList<>();
         Connection tracked = intercept(Connection.class, db, (target, method, args) -> {

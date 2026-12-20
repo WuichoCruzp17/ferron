@@ -19,7 +19,10 @@ parser.add_argument("--input-regression", action="store_true", help="also test w
 parser.add_argument("--package", type=Path, help="alternate output ZIP for comparison")
 parser.add_argument("--ordered-input", action="store_true", help="profile ordered fields without lazy storage")
 parser.add_argument("--wide-input", action="store_true", help="use twelve ordered fields")
+parser.add_argument("--jdbc-batch-limit", type=int, help="limit rows per executeBatch in profile tests")
 args = parser.parse_args()
+if args.jdbc_batch_limit is not None and (not args.batch_profile or not 1 <= args.jdbc_batch_limit <= 2147483647):
+    parser.error("Use --batch-profile and a positive Java integer for --jdbc-batch-limit")
 if args.wide_input and not args.ordered_input:
     parser.error("--wide-input requires --ordered-input")
 if args.ordered_input and not args.batch_profile:
@@ -62,6 +65,7 @@ with tempfile.TemporaryDirectory(prefix="ferron-platform-") as folder:
     run(prefix + "PanFixture", "verify")
     if args.batch_profile:
         result = subprocess.run([*java, "-Xms256m", "-Xmx512m", "-Dtest.batchProfile=true",
+                                 "-Dtest.jdbcBatchLimit=" + str(args.jdbc_batch_limit or ""),
                                  "-Dtest.wideInput=" + str(args.wide_input).lower(),
                                  "-Dtest.orderedInput=" + str(args.ordered_input).lower(), prefix + "OutputDistributionTest"], cwd=work, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, timeout=180)
@@ -70,7 +74,9 @@ with tempfile.TemporaryDirectory(prefix="ferron-platform-") as folder:
         result.check_returncode()
         profiles = [dict(re.findall(r"([A-Za-z]+)=([0-9]+)", line))
                     for line in log.splitlines() if "Ferron BATCH profile rows=400003 " in line]
-        if len(profiles) != 6 or any(p["batches"] != "501" or p["commits"] != "501" for p in profiles):
+        limit = min(800, args.jdbc_batch_limit or 800)
+        expected_batches = 500 * ((800 + limit - 1) // limit) + (3 + limit - 1) // limit
+        if len(profiles) != 6 or any(p["batches"] != str(expected_batches) or p["commits"] != "501" for p in profiles):
             raise RuntimeError("Unexpected BATCH profile counts")
         with (work / "distribution.csv").open() as stream:
             rows = list(csv.DictReader(stream))

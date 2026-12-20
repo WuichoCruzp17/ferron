@@ -1,6 +1,6 @@
 # Ferron Database Output · Fase 22
 
-**Estado** - Fases 22.1 a 22.13 completadas. 22.14 en pruebas locales. 22.15 y 22.16 validadas con H2. 22.17 parcial (Windows y Pan en Ubuntu WSL). 22.18, 23.1, 23.2, 23.2.1, 23.2.2, 23.2.3, 23.2.4, 23.3, 23.4, 23.5, 23.6 y 23.7 probadas en Windows con H2.
+**Estado** - Fases 22.1 a 22.13 completadas. 22.14 en pruebas locales. 22.15 y 22.16 validadas con H2. 22.17 parcial (Windows y Pan en Ubuntu WSL). 22.18, 23.1, 23.2, 23.2.1, 23.2.2, 23.2.3, 23.2.4, 23.3, 23.4, 23.5, 23.6, 23.7 y 23.8 probadas en Windows con H2.
 
 El objetivo es escribir filas de cualquier paso de Pentaho Data Integration (PDI) mediante una conexión configurada en Kettle. Una aplicación Java también podrá usar el motor de escritura sin instalar Pentaho. El primer caso será INSERT por lotes con JDBC. La compatibilidad con cada combinación de controlador, motor y plataforma se publicará después de probarla.
 
@@ -741,6 +741,27 @@ Prueba BATCH en Windows, Java 8, PDI 8.3 y H2 en memoria. Se comparó 23.6 con l
 En doce columnas la preparación bajó un 39 %, mientras que la velocidad total bajó un 3,14 %. El perfil introduce sobrecarga y los tiempos por etapa no predicen el resultado global. Se verificaron los valores de las doce columnas sintéticas. La huella cubre ID y LABEL. Las 96 cargas correctas y los ocho casos de rollback pasaron. El [paquete final con la opción activa](benchmark/output-wide-final-23-7.csv) se verificó por separado con doce cargas y un rollback. Pasaron las pruebas Java, de integración y de interfaz.
 
 Para reproducir usa `py -3.12 scripts/pdi/platform_output.py --batch-profile --ordered-input` y agrega `--wide-input` para doce campos. El programa activa la copia en las pruebas ordenadas y acepta `--package` para comparar ZIP. No modifica la instalación de Spoon.
+
+## 23.8 Envíos BATCH al controlador JDBC
+
+La variable de transformación opcional `FERRON_JDBC_BATCH_LIMIT` limita las filas por llamada a executeBatch cuando el modo seleccionado es BATCH, también con AUTO. Si queda vacía se usa el tamaño de lote configurado. Acepta enteros positivos hasta 2147483647. Un límite mayor que el lote no lo amplía. Los valores inválidos detienen el paso antes de truncar o escribir. No cambia el XML, el tamaño de la cola de Pentaho ni las transacciones compartidas.
+
+Por ejemplo, con Batch size de 800 y límite de 200, el escritor dedicado ejecuta cuatro envíos y un commit. Un error en un envío posterior revierte los anteriores de esa misma transacción si el controlador admite rollback y este termina correctamente. El límite controla llamadas JDBC. El controlador decide cómo agruparlas en la red.
+
+Con `FERRON_OUTPUT_PROFILE=true`, getRowNs acumula tiempo dentro de getRow desde la segunda llamada hasta el fin de entrada. Incluye esperas y trabajo de Pentaho. rateNs mide el control de velocidad, incluidas las pausas configuradas. maxExecuteBatchNs registra la llamada exitosa más larga. Son nanosegundos transcurridos. El perfil está apagado por defecto.
+
+[Datos de las cuatro series](benchmark/output-driver-23-8.csv). Windows, PDI 8.3, Java 8 y H2 en memoria. CSV nativo con conversión diferida y dos campos reordenados. Cada carga procesó 400 003 filas con transacciones de 800. Se probaron límites de 800, 200, 200 y 800 en ese orden. Por límite se usaron 12 cargas sin perfil para velocidad y 12 con perfil para tiempos internos. Cada celda muestra la mediana independiente.
+
+| Filas por envío | Filas/s | Total ms | Envíos | Commits | getRow ms | Control de velocidad ms | executeBatch acumulado ms | Máximo por carga ms | Commit acumulado ms |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 800 | 414 260,50 | 965,771 | 501 | 501 | 522,824 | 0,052 | 97,423 | 13,712 | 0,737 |
+| 200 | 421 785,25 | 948,431 | 2 001 | 501 | 490,299 | 0,047 | 96,810 | 12,692 | 0,698 |
+
+La velocidad subió un 1,82 % con 200 filas. El tiempo acumulado de executeBatch apenas cambió. H2 local no reproduce la latencia de red. Se conserva el valor predeterminado. El mayor intervalo medido fue getRow, que por sí solo no identifica la causa de la espera.
+
+Las 48 cargas válidas coincidieron en huella. Las cuatro pruebas con duplicados conservaron 800 filas y revirtieron tres. Una prueba Java adicional provocó un duplicado en el segundo envío y verificó el rollback del primero. Pasaron 76 pruebas Java y la integración y el diálogo SWT. Reproduce con `py -3.12 scripts/pdi/platform_output.py --batch-profile --jdbc-batch-limit 200` y repite con 800. Guarda target/pdi-output/batch-profile.csv después de cada ejecución.
+
+SHA-256 del ZIP `a305ab2b8f2ef7e54913d802d7a6d7389b62a1ad3aad21146a4a1cf572bf1112`.
 
 ## Revisión antes de cerrar cada fase
 
