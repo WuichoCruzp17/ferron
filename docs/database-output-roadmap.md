@@ -1,6 +1,6 @@
 # Ferron Database Output · Fase 22
 
-**Estado** - Fases 22.1 a 22.13 completadas. 22.14 en pruebas locales. 22.15 y 22.16 validadas con H2. 22.17 parcial (Windows y Pan en Ubuntu WSL). 22.18, 23.1, 23.2, 23.2.1, 23.2.2, 23.2.3, 23.2.4, 23.3, 23.4, 23.5, 23.6, 23.7, 23.8, 23.9 y 23.10 probadas en Windows con H2. 23.11 probada en Windows con PostgreSQL 17.
+**Estado** - Fases 22.1 a 22.13 completadas. 22.14 en pruebas locales. 22.15 y 22.16 validadas con H2. 22.17 parcial (Windows y Pan en Ubuntu WSL). 22.18, 23.1, 23.2, 23.2.1, 23.2.2, 23.2.3, 23.2.4, 23.3, 23.4, 23.5, 23.6, 23.7, 23.8, 23.9 y 23.10 probadas en Windows con H2. 23.11 y 23.12 probadas en Windows con PostgreSQL 17.
 
 El objetivo es escribir filas de cualquier paso de Pentaho Data Integration (PDI) mediante una conexión configurada en Kettle. Una aplicación Java también podrá usar el motor de escritura sin instalar Pentaho. El primer caso será INSERT por lotes con JDBC. La compatibilidad con cada combinación de controlador, motor y plataforma se publicará después de probarla.
 
@@ -830,6 +830,27 @@ En esta ronda COPY tardó un 13,5 % menos que Table Output y BATCH un 34,8 % má
 Cada destino contenía 2 000 000 de filas. Se verificó la misma huella SHA-256 de las doce columnas ordenadas por source_index, coincidente con la fase 21. Dos pruebas independientes de COPY continuo con 4 001 filas cada una, una con clave duplicada y otra con fecha inválida, revirtieron toda la carga.
 
 Para reproducir desde PowerShell con JAVA_HOME y los dos plugins compilados, ejecuta `./scripts/pdi/postgres.ps1 -Csv docs/customers.csv -Phase2311`. El script crea un clúster aislado, comprueba su identificador antes de crear las tablas, guarda results.csv en el directorio de ejecución dentro de target y retira los datos del servidor temporal al finalizar. No requiere modificar Spoon.
+
+## 23.12 Ajuste de Ferron BATCH frente a Table Output
+
+Para esta carga de PostgreSQL, prueba Batch size de 10 000 en Ferron Database Output, modo BATCH, cola de 10 000 entre pasos y reWriteBatchedInserts=true en la conexión pgJDBC. Mantén FERRON_JDBC_BATCH_LIMIT vacío. El tamaño de entrada de Ferron CSV Input sigue en 800. La optimización es de configuración. No cambia el código de producción ni las transformaciones existentes.
+
+[Mediciones de las dos rondas](benchmark/output-postgres-23-12.csv). Se repitió el entorno de 23.11 con el mismo ZIP, la misma entrada y tablas nuevas. Una JVM por carga y orden inverso en la segunda ronda. Cada celda de tiempo incluye la transformación completa sin la verificación posterior. La velocidad agregada es 4 000 000 filas divididas por la suma de segundos de ambas cargas.
+
+| Paso | Lote | Ronda 1 (s) | Ronda 2 (s) | Media (s) | Filas/s agregadas |
+|---|---:|---:|---:|---:|---:|
+| Ferron BATCH | 800 | 34.783 | 32.187 | 33.4850 | 59728 |
+| Ferron BATCH | 10000 | 31.983 | 28.810 | 30.3965 | 65797 |
+| Table Output | 800 | 37.153 | 38.033 | 37.5930 | 53201 |
+| Table Output | 10000 | 31.252 | 37.889 | 34.5705 | 57853 |
+
+El lote mayor redujo el tiempo medio de Ferron un 9,2 % y los grupos de confirmación previstos de 2 500 a 200 por carga. Aumenta la cantidad de filas pendientes en memoria y la unidad de rollback. La prueba cambia a la vez el tamaño del envío y de la transacción, por lo que no puede separar sus efectos.
+
+La desventaja de Ferron de 23.11 no se reprodujo con 800. A 10 000 el paso nativo fue más rápido en la primera ronda y Ferron en la segunda. La diferencia media del 12,1 % a favor de Ferron se basa en dos observaciones por configuración. No justifica cambiar valores predeterminados para otros escenarios.
+
+wal_bytes mide el avance de pg_current_wal_insert_lsn() del clúster aislado durante la transformación, incluyendo actividad de fondo. El rango entre las ocho cargas fue inferior al 0,3 % del mínimo. No mide latencia de disco ni tráfico de red. Las ocho tablas coincidieron con la huella de referencia de 23.11. Las dos comprobaciones adicionales de rollback de COPY continuo dejaron cero filas y no forman parte de la comparación BATCH.
+
+Para reproducir usa `./scripts/pdi/postgres.ps1 -Csv docs/customers.csv -Phase2312 -ExpectedDigest 'AAJl1ReRlW073kKTQdBgnSvqQxBkSqajLQCjkUsSQHE='`. El directorio temporal de ejecución en target conserva results.csv y un archivo wal-N.txt por carga, numerado en orden de ejecución desde 1. La instancia PostgreSQL de pruebas se detiene y se eliminan sus datos.
 
 ## Revisión antes de cerrar cada fase
 

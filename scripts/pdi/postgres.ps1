@@ -14,9 +14,14 @@ param(
     [switch]$Phase263,
     [switch]$Phase264,
     [switch]$Phase2311,
+    [switch]$Phase2312,
     [switch]$TestTruncate
 )
 $ErrorActionPreference = 'Stop'
+if ($Phase2312) {
+    if ($Phase2311) { throw 'Choose one benchmark suite' }
+    $Phase2311 = $true
+}
 if ($Phase2311) {
     if ($Phase262 -or $Phase263 -or $Phase264 -or $TestTruncate) { throw 'Choose one benchmark suite' }
     $Phase261 = $true
@@ -112,6 +117,10 @@ try {
         $width = 4
         $modes = @('stream_800','ferron_800','rewrite_800','jdbc_800')
     }
+    if ($Phase2312) {
+        $modes = @('rewrite_800','ferron_800','ferron_10000','rewrite_10000',
+                   'rewrite_10000','ferron_10000','ferron_800','rewrite_800')
+    }
     $modes += @('duplicate','invaliddate')
     $run = 0
     foreach ($mode in $modes) {
@@ -122,7 +131,7 @@ try {
         if ($Phase263) {
             $format = if ($run -le $variants.Count) { $variants[$run-1] } else { 'binary_double' }
         }
-        $opts = @($heap,"-Dbench.phase2311=$Phase2311","-Dbench.phase264=$Phase264","-Dbench.phase263=$Phase263","-Dbench.variant=$format","-Dbench.phase262=$Phase262","-Dbench.kib=$kib","-Dbench.truncate=$TestTruncate","-Dbench.phase261=$Phase261","-Dbench.phase26=$Phase26","-Dbench.phase21=$Phase21","-DKETTLE_HOME=$dir","-DKETTLE_PLUGIN_BASE_FOLDERS=$dir\plugins",'-cp',"$dir;$libs",
+        $opts = @($heap,"-Dbench.phase2312=$Phase2312","-Dbench.phase2311=$Phase2311","-Dbench.phase264=$Phase264","-Dbench.phase263=$Phase263","-Dbench.variant=$format","-Dbench.phase262=$Phase262","-Dbench.kib=$kib","-Dbench.truncate=$TestTruncate","-Dbench.phase261=$Phase261","-Dbench.phase26=$Phase26","-Dbench.phase21=$Phase21","-DKETTLE_HOME=$dir","-DKETTLE_PLUGIN_BASE_FOLDERS=$dir\plugins",'-cp',"$dir;$libs",
             'PostgresBench',$mode,$Rows,$dir,$marker,$run) | ForEach-Object { '"' + $_ + '"' }
         $profile = $Phase264 -and $mode -eq "stream_10000"
         $java = Start-Process -FilePath "$JdkHome\bin\java.exe" -WindowStyle Hidden -PassThru -Wait:(!$profile) -ArgumentList $opts -RedirectStandardOutput $log -RedirectStandardError "$log.err"

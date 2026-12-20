@@ -136,6 +136,14 @@ public class PostgresBench {
         }
     }
 
+    private static long walPosition(Statement stmt) throws SQLException {
+        try (ResultSet result = stmt.executeQuery(
+                "SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(), '0/0')")) {
+            if (!result.next()) throw new SQLException("Missing WAL position");
+            return result.getLong(1);
+        }
+    }
+
     static void run(String[] args) throws Exception {
         String mode = args[0];
         if (!mode.matches("buffered|duplicate|invaliddate|copy|(?:batch|rewrite|bulk|ferron|stream|window|jdbc)_(?:800|1000|10000)")) throw new IllegalArgumentException(mode);
@@ -247,6 +255,11 @@ public class PostgresBench {
                     Thread.sleep(100);
                 }
             }
+            boolean compare = Boolean.getBoolean("bench.phase2312") && !rollbackTest;
+            if (compare && (!rewrite || !xml.contains("<use_batch>Y</use_batch>")
+                    || !xml.contains("<commit>" + mode.split("_")[1] + "</commit>")))
+                throw new AssertionError("Expected matching batch settings");
+            long walStart = compare ? walPosition(stmt) : 0;
             long elapsed;
             try (CopySampler monitor = Boolean.getBoolean("bench.phase262") && !rollbackTest
                     ? new CopySampler(db, table, probe) : null) {
@@ -276,6 +289,11 @@ public class PostgresBench {
             }
             if (trans.getErrors() != 0 || trans.findRunThread("Write customers").getLinesRead() != expected)
                 throw new AssertionError("Transformation failed");
+            if (compare) {
+                long wal = walPosition(stmt) - walStart;
+                System.out.println("WAL_BYTES " + wal);
+                Files.write(Paths.get(args[2], "wal-" + run + ".txt"), Long.toString(wal).getBytes(UTF_8));
+            }
             System.out.println("LOADED " + mode + " " + elapsed);
             String hash = digest(db, table, expected);
             System.out.println("RESULT " + mode + " " + elapsed + " " + hash);
