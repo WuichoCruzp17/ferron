@@ -1,6 +1,6 @@
 # Ferron Database Output · Fase 22
 
-**Estado** - Fases 22.1 a 22.13 completadas. 22.14 en pruebas locales. 22.15 y 22.16 validadas con H2. Fases 22.17 y 22.18 pendientes.
+**Estado** - Fases 22.1 a 22.13 completadas. 22.14 en pruebas locales. 22.15 y 22.16 validadas con H2. 22.17 parcial (Windows y Pan en Ubuntu WSL). 22.18 pendiente.
 
 El objetivo es escribir filas de cualquier paso de Pentaho Data Integration (PDI) mediante una conexión configurada en Kettle. Una aplicación Java también podrá usar el motor de escritura sin instalar Pentaho. El primer caso será INSERT por lotes con JDBC. La compatibilidad con cada combinación de controlador, motor y plataforma se publicará después de probarla.
 
@@ -437,6 +437,27 @@ Las operaciones por clave admiten JDBC, BATCH y AUTO (BATCH si el controlador lo
 Ferron rechaza claves vacías, repetidas, sin mapear o con valores nulos. UPDATE y UPSERT necesitan al menos un campo adicional. Cada ejecución debe informar exactamente una fila afectada. Cero filas, varias filas o un recuento desconocido producen error. Si el controlador devuelve SUCCESS_NO_INFO en BATCH, prueba JDBC. Algunos controladores devuelven cero al asignar el mismo valor. Con transacciones gestionadas por Ferron se revierte el lote fallido, conservando lotes ya confirmados. En transacciones compartidas la decisión corresponde al propietario de la conexión.
 
 **Validación local**. H2 en memoria cubrió altas y cambios por MERGE, UPDATE, DELETE, claves simples y compuestas, errores y rollback. Para PostgreSQL se comprobó la generación del SQL de UPSERT. Queda pendiente probarlo en un servidor real. Las pruebas de integración de Pentaho cubrieron la regresión de INSERT y el diálogo SWT.
+
+## 22.17 Compatibilidad de Ferron Output con Pentaho 8.3.0.0-371
+
+Se probó el mismo ZIP de 22.16 en entornos aislados con H2 y el CSV nativo. SHA-256 del paquete: `d2d377be698f60bb5d84f8cc2afbf81d054301752e0e92aa580bfe20e04f8637`.
+
+| Sistema | JDK | JDBC y BATCH | Pan UPSERT | Diálogo SWT de Spoon |
+|---|---|---|---|---|
+| Windows x64 | Oracle 8u202 | Pasó | Pasó | Pasó |
+| Windows x64 | Oracle 21.0.12 con ajuste JVM | Pasó | Pasó | Pasó |
+| Ubuntu 22.04.1 x64 en WSL | Temurin 8u514 | Pasó | Pasó | Pendiente por falta de entorno gráfico |
+| macOS | Pendiente | Pendiente | Pendiente | Pendiente |
+
+El ensayo compara tipos con Table Output y ejecuta INSERT en memoria. Pan ejecuta un KTR generado con UPSERT en modo AUTO, seleccionado como BATCH. Otra JVM verifica que se actualizó una fila y se insertaron dos en una base H2 temporal. La prueba SWT abre el diálogo del paso y verifica conexiones y mapeos. No cubre el arranque completo de Spoon, los lanzadores de cada sistema ni servidores externos.
+
+En Windows con Java 21 sin ajustes, Pan terminó y los datos coincidieron, pero KettleURLClassLoader registró InaccessibleObjectException al acceder a JarURLConnection.factory. Para repetir el ensayo sin esa excepción se estableció `JDK_JAVA_OPTIONS=--add-opens=java.base/sun.net.www.protocol.jar=ALL-UNNAMED` solo para la prueba con Java 21. No se requiere este ajuste en Java 8.
+
+### Reproducción
+
+1. Usa el mismo archivo `target/pdi-output/ferron-output.zip` en cada sistema. Define JAVA_HOME para un JDK y PDI_HOME para la instalación de Pentaho con el controlador H2.
+2. Ejecuta `python3 scripts/pdi/platform_output.py` (en Windows, `py -3 scripts/pdi/platform_output.py`). Verifica el hash impreso y el mensaje final `Pan UPSERT passed`.
+3. Añade `--ui` en una sesión gráfica para probar el diálogo. Si el JAR SWT de la plataforma está en otra ubicación, define SWT_JAR. En macOS la prueba gráfica utiliza `-XstartOnFirstThread` y requiere un SWT compatible con la arquitectura del JDK.
 
 ## Revisión antes de cerrar cada fase
 

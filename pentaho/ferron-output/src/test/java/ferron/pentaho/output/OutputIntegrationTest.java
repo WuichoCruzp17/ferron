@@ -42,7 +42,7 @@ public class OutputIntegrationTest {
             throw new AssertionError("Legacy mode changed");
         step.setDefault();
         if (step.truncateTable()) throw new AssertionError("Truncate must default to off");
-        step.setTruncateTable(!ferron);
+        step.setTruncateTable(!ferron && !Boolean.getBoolean("test.platform"));
         step.setDatabaseMeta(db);
         step.setSchemaName("PUBLIC");
         step.setTableName("ITEMS");
@@ -52,6 +52,15 @@ public class OutputIntegrationTest {
         String configured = meta.getXML();
         if (!configured.contains("<ferron_stream_buffer_kib>256</ferron_stream_buffer_kib>"))
             throw new AssertionError("Default buffer changed");
+        if (Boolean.getBoolean("test.platform")) {
+            String pan = configured.replace(URL, "jdbc:h2:./pan-test")
+                    .replace("<ferron_operation>INSERT</ferron_operation>",
+                            "<ferron_operation>UPSERT</ferron_operation>")
+                    .replaceFirst("(?s)<ferron_key_columns[^>]*?>.*?</ferron_key_columns>|<ferron_key_columns */>",
+                            "<ferron_key_columns>ID</ferron_key_columns>")
+                    .replace("<truncate>Y</truncate>", "<truncate>N</truncate>");
+            Files.write(dir.resolve("pan.ktr"), pan.getBytes(UTF_8));
+        }
         String withInterval = configured.replace("<ferron_stream_buffer_kib>256",
                 "<ferron_stream_buffer_kib>4096").replaceFirst("(?s)<ferron_stream_commit[^>]*>.*?</ferron_stream_commit>|<ferron_stream_commit\\s*/>",
                 "<ferron_stream_commit>100000</ferron_stream_commit>");
@@ -73,7 +82,11 @@ public class OutputIntegrationTest {
         if (!loaded.getClass().getSimpleName().equals("FerronOutputMeta")
                 || !"2".equals(loaded.getCommitSize()) || !"LABEL".equals(loaded.getFieldDatabase()[0]))
             throw new AssertionError("KTR mapping lost");
-        if (ferron && Boolean.getBoolean("test.ui")) {
+        if ((ferron || Boolean.getBoolean("test.platform")) && Boolean.getBoolean("test.ui")) {
+            if (Boolean.getBoolean("test.platform")) {
+                sql.execute("DELETE FROM ITEMS");
+                sql.execute("INSERT INTO ITEMS VALUES(1,'a'), (2,'b'), (3,'c')");
+            }
             loaded.setDatabaseMeta(null);
             dialog(saved, loaded);
             try (ResultSet check = sql.executeQuery("SELECT COUNT(*) FROM ITEMS")) {
@@ -87,9 +100,9 @@ public class OutputIntegrationTest {
                 throw new AssertionError("Expected a connection reference only");
         }
         if (!loaded.getXML().contains("<ferron_write_mode>" +
-                (ferron && Boolean.getBoolean("test.ui") ? "JDBC" : "AUTO") + "</ferron_write_mode>"))
+                ((ferron || Boolean.getBoolean("test.platform")) && Boolean.getBoolean("test.ui") ? "JDBC" : "AUTO") + "</ferron_write_mode>"))
             throw new AssertionError("Write mode lost");
-        if (loaded.truncateTable() != (!ferron || Boolean.getBoolean("test.ui")))
+        if (loaded.truncateTable() != (!ferron && !Boolean.getBoolean("test.platform") || Boolean.getBoolean("test.ui")))
             throw new AssertionError("Truncate flag lost");
         sql.execute("DELETE FROM ITEMS");
         if (loaded.truncateTable()) sql.execute("INSERT INTO ITEMS VALUES(1, 'old')");
@@ -260,7 +273,7 @@ public class OutputIntegrationTest {
                 s.execute("CREATE TABLE ITEMS(ID INTEGER PRIMARY KEY, LABEL VARCHAR(100))");
                 OutputTypeParityTest.run(s, URL);
                 run(Paths.get(args[0]), false, s);
-                run(Paths.get(args[0]), true, s);
+                if (!Boolean.getBoolean("test.platform")) run(Paths.get(args[0]), true, s);
             }
             System.exit(0);
         } catch (Throwable e) {
