@@ -100,6 +100,7 @@ public final class PdiWriteSessionTest {
         t.setVariable("OUTPUT_NAME", "Local");
         try (Connection observer = DriverManager.getConnection(URL, "sa", "");
              Statement sql = observer.createStatement()) {
+            ParameterPlanTest.run(t, local, observer);
             sql.execute("CREATE TABLE ITEMS(ID INTEGER PRIMARY KEY)");
             sql.execute("CREATE SCHEMA S_1");
             sql.execute("CREATE SCHEMA SX1");

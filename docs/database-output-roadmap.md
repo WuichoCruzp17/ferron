@@ -1,6 +1,6 @@
 # Ferron Database Output · Fase 22
 
-**Estado** - Fases 22.1 a 22.13 completadas. 22.14 en pruebas locales. 22.15 y 22.16 validadas con H2. 22.17 parcial (Windows y Pan en Ubuntu WSL). 22.18, 23.1, 23.2 y 23.2.1 probadas en Windows con H2.
+**Estado** - Fases 22.1 a 22.13 completadas. 22.14 en pruebas locales. 22.15 y 22.16 validadas con H2. 22.17 parcial (Windows y Pan en Ubuntu WSL). 22.18, 23.1, 23.2, 23.2.1 y 23.2.2 probadas en Windows con H2.
 
 El objetivo es escribir filas de cualquier paso de Pentaho Data Integration (PDI) mediante una conexión configurada en Kettle. Una aplicación Java también podrá usar el motor de escritura sin instalar Pentaho. El primer caso será INSERT por lotes con JDBC. La compatibilidad con cada combinación de controlador, motor y plataforma se publicará después de probarla.
 
@@ -560,9 +560,27 @@ Sin validación, un cambio externo en la tabla puede dejar los tipos desactualiz
 
 Windows, Java 8 y Pentaho 8.3 con H2. La captura y dos reutilizaciones del XML requirieron una sola consulta de estructura. Se probaron cambios de conexión, tabla, mapeo, tipo de entrada, versión, precisión y controlador sin catálogo. Un cambio de VARCHAR(50) a VARCHAR(70) activó el bloqueo con validación o truncado. Se verificaron el diálogo SWT, la reapertura del KTR, la serialización del atributo de repositorio, la paridad de tipos y Pan. No se midió la velocidad de carga ni se probó un servidor de repositorio externo.
 
+## 23.2.2 Preparación de conversiones por columna
+
+Ferron Output prepara las conversiones al recibir la primera fila de cada copia del paso. Usa los tipos JDBC de la caché válida o los obtenidos de la tabla. Las funciones se crean en memoria para el controlador y los metadatos de entrada actuales. No hace falta modificar el KTR ni renovar la caché por esta actualización.
+
+| Momento | Trabajo realizado |
+|---|---|
+| Inicio del paso | Separar las posiciones de entrada normales de las diferidas o indexadas. |
+| Selección de JDBC o BATCH | Preparar las funciones para INTEGER, VARCHAR, BIGINT, DOUBLE, NUMERIC y DECIMAL. Conservar la conversión genérica para los demás tipos. |
+| Configuración de INSERT | Elegir por columna el tratamiento de Pentaho según el tipo de origen, el destino y las opciones del controlador. |
+| Cada fila | Decodificar solo los campos que lo requieren, tratar nulos y comprobar el valor real antes de usar una función especializada. |
+
+En operaciones por clave, la función JDBC se elige según el índice de la columna mapeada y se aplica en la posición del parámetro SQL. Los adaptadores BULK mantienen sus propios mecanismos de escritura.
+
+### Pruebas en Windows, Java 8 y H2
+
+La prueba ParameterPlanTest procesó dos lotes en cada combinación de JDBC y BATCH con metadatos en vivo y recuperados del XML. Verificó enteros de 64 bits, texto convertido a INTEGER, decimales de nueve posiciones, Unicode, números de punto flotante y nulos. La prueba de paridad con Table Output también cubrió fechas, marcas de tiempo, booleanos y binarios.
+
+El ensayo de distribución verificó las huellas de 18 cargas y el rollback de dos lotes con clave duplicada. También pasaron el diálogo SWT, Pan y la integración con Ferron CSV Input. La comparación de tiempos con y sin caché queda para la fase 23.2.4.
+
 ### Próximas fases
 
-- 23.2.2 Preparar las conversiones por columna a partir de los metadatos.
 - 23.2.3 Ampliar la escritura directa de campos compatibles.
 - 23.2.4 Comparar tiempos de inicio y ejecución con y sin caché.
 

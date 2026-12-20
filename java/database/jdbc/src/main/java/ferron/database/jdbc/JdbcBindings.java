@@ -9,9 +9,52 @@ import java.time.LocalTime;
 /** SQL types follow the target columns, including for null values. */
 final class JdbcBindings {
     private final int[] types;
+    private final JdbcBatchWriter.ParameterBinder[] setters;
 
     JdbcBindings(int[] types) {
         this.types = types.clone();
+        setters = new JdbcBatchWriter.ParameterBinder[types.length];
+        for (int i = 0; i < types.length; i++) setters[i] = prepare(types[i]);
+    }
+
+    // The SQL type is stable for the writer. Runtime values can still differ between rows.
+    private static JdbcBatchWriter.ParameterBinder prepare(int type) {
+        switch (type) {
+            case Types.INTEGER:
+                return (s, p, v) -> {
+                    if (v instanceof String) return bindInteger(s, p, (String)v);
+                    if (!(v instanceof Integer)) return false;
+                    s.setInt(p, (Integer)v);
+                    return true;
+                };
+            case Types.VARCHAR:
+                return (s, p, v) -> {
+                    if (!(v instanceof String)) return false;
+                    s.setString(p, (String)v);
+                    return true;
+                };
+            case Types.BIGINT:
+                return (s, p, v) -> {
+                    if (!(v instanceof Long)) return false;
+                    s.setLong(p, (Long)v);
+                    return true;
+                };
+            case Types.DOUBLE:
+                return (s, p, v) -> {
+                    if (!(v instanceof Double)) return false;
+                    s.setDouble(p, (Double)v);
+                    return true;
+                };
+            case Types.NUMERIC:
+            case Types.DECIMAL:
+                return (s, p, v) -> {
+                    if (!(v instanceof BigDecimal)) return false;
+                    // setObject with a target type may imply scale zero.
+                    s.setBigDecimal(p, (BigDecimal)v);
+                    return true;
+                };
+            default: return null;
+        }
     }
 
     // Fast path only for canonical ASCII integers. Leave formatting and overflow to the driver.
@@ -50,25 +93,8 @@ final class JdbcBindings {
                 continue;
             }
             if (binder != null && binder.bind(statement, i + 1, value)) continue;
-            // Only bypass setObject when the setter has the same JDBC type.
-            if (type == Types.INTEGER && value instanceof String
-                    && bindInteger(statement, i + 1, (String)value)) continue;
-            if (type == Types.VARCHAR && value instanceof String) {
-                statement.setString(i + 1, (String)value);
-                continue;
-            }
-            if (type == Types.INTEGER && value instanceof Integer) {
-                statement.setInt(i + 1, (Integer)value);
-                continue;
-            }
-            if (type == Types.BIGINT && value instanceof Long) {
-                statement.setLong(i + 1, (Long)value);
-                continue;
-            }
-            if (type == Types.DOUBLE && value instanceof Double) {
-                statement.setDouble(i + 1, (Double)value);
-                continue;
-            }
+            JdbcBatchWriter.ParameterBinder setter = setters[index];
+            if (setter != null && setter.bind(statement, i + 1, value)) continue;
             if (value instanceof LocalDate) value = Date.valueOf((LocalDate) value);
             else if (value instanceof LocalDateTime) value = Timestamp.valueOf((LocalDateTime) value);
             else if (value instanceof LocalTime) value = Time.valueOf((LocalTime) value);
@@ -79,11 +105,7 @@ final class JdbcBindings {
                 else if (type == Types.TIMESTAMP && !(value instanceof Timestamp))
                     value = new Timestamp(millis);
             }
-            // The three-argument setObject can imply scale zero on some drivers.
-            if (value instanceof BigDecimal && (type == Types.DECIMAL || type == Types.NUMERIC))
-                statement.setBigDecimal(i + 1, (BigDecimal) value);
-            else
-                statement.setObject(i + 1, value, type);
+            statement.setObject(i + 1, value, type);
         }
     }
 }

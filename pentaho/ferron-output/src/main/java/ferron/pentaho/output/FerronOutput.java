@@ -23,7 +23,7 @@ public final class FerronOutput extends BaseStep implements StepInterface {
     private int size;
     private int[] indexes;
     private ValueMetaInterface[] fields;
-    private boolean normalStorage = true;
+    private int[] direct, decode;
 
     FerronOutput(StepMeta step, StepDataInterface data, int copy, TransMeta meta, Trans trans) {
         super(step, data, copy, meta, trans);
@@ -53,15 +53,21 @@ public final class FerronOutput extends BaseStep implements StepInterface {
         }
         indexes = new int[source.length];
         fields = new ValueMetaInterface[source.length];
+        int[] encoded = new int[source.length];
+        int[] plain = new int[source.length];
+        int count = 0, plainCount = 0;
         List<WritePlan.Column> columns = new ArrayList<>();
         for (int i = 0; i < source.length; i++) {
             indexes[i] = getInputRowMeta().indexOfValue(source[i]);
             if (indexes[i] < 0) throw new KettleException("Missing input field " + source[i]);
             fields[i] = getInputRowMeta().getValueMeta(indexes[i]);
             if (fields[i].getStorageType() != ValueMetaInterface.STORAGE_TYPE_NORMAL)
-                normalStorage = false;
+                encoded[count++] = i;
+            else plain[plainCount++] = i;
             columns.add(new WritePlan.Column(i, target[i]));
         }
+        direct = Arrays.copyOf(plain, plainCount);
+        decode = Arrays.copyOf(encoded, count);
         session = PdiWriteSession.openMapped(getTrans(), this, getPartitionID(),
                 m, size, schema, table, fields);
         executor = new WriteExecutor(session);
@@ -126,12 +132,8 @@ public final class FerronOutput extends BaseStep implements StepInterface {
         }
         if (session == null) begin((FerronOutputMeta) meta);
         Object[] values = new Object[indexes.length];
-        if (normalStorage) {
-            for (int i = 0; i < indexes.length; i++) values[i] = row[indexes[i]];
-        } else {
-            for (int i = 0; i < indexes.length; i++)
-                values[i] = fields[i].convertToNormalStorageType(row[indexes[i]]);
-        }
+        for (int i : direct) values[i] = row[indexes[i]];
+        for (int i : decode) values[i] = fields[i].convertToNormalStorageType(row[indexes[i]]);
         pending.add(values);
         if (pending.size() >= size) flush();
         return true;
