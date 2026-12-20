@@ -12,6 +12,7 @@ import tempfile
 import zipfile
 
 parser = argparse.ArgumentParser()
+parser.add_argument("--batch-matrix", action="store_true", help="compare PDI queue and BATCH sizes in H2")
 parser.add_argument("--batch-profile", action="store_true", help="alternate BATCH profiling on and off")
 parser.add_argument("--ui", action="store_true", help="exercise the Spoon SWT dialog")
 parser.add_argument("--distribution", action="store_true", help="benchmark isolated output and verify rollback")
@@ -22,6 +23,8 @@ parser.add_argument("--wide-input", action="store_true", help="use twelve ordere
 parser.add_argument("--jdbc-batch-limit", type=int, help="limit rows per executeBatch in profile tests")
 parser.add_argument("--rowset-size", type=int, help="PDI queue capacity in the isolated BATCH benchmark")
 args = parser.parse_args()
+if args.batch_matrix and (args.batch_profile or args.distribution or args.ui):
+    parser.error("Run --batch-matrix separately from other benchmark modes and --ui")
 if args.rowset_size is not None and (not args.batch_profile or not 1 <= args.rowset_size <= 400003):
     parser.error("--rowset-size requires --batch-profile and a capacity from 1 to 400003")
 if args.jdbc_batch_limit is not None and (not args.batch_profile or not 1 <= args.jdbc_batch_limit <= 2147483647):
@@ -66,6 +69,28 @@ with tempfile.TemporaryDirectory(prefix="ferron-platform-") as folder:
     run(prefix + "PanFixture", "prepare")
     run("org.pentaho.di.pan.Pan", "-initialDir", folder + os.sep, "-file=" + str(work / "pan.ktr"), "-level=Basic")
     run(prefix + "PanFixture", "verify")
+    if args.batch_matrix:
+        subprocess.run([*java, "-Xms256m", "-Xmx512m", "-Dtest.batchMatrix=true",
+                        prefix + "OutputDistributionTest"], cwd=work, check=True, timeout=600)
+        with (work / "distribution.csv").open() as stream:
+            rows = list(csv.DictReader(stream))
+        expected = {(q, b, i) for q in (1000, 5000, 10000, 20000)
+                    for b in (200, 800, 2000) for i in range(1, 8)}
+        hashes = set()
+        for row in rows:
+            queue, batch, trial = (int(row[k]) for k in ("rowset_size", "batch_size", "trial"))
+            expected.remove((queue, batch, trial))
+            counts = tuple(int(row[k]) for k in ("input_rows", "verified_rows", "uncommitted_rows", "errors"))
+            if trial == 7:
+                if counts != (batch + 3, batch, 3, 1):
+                    raise RuntimeError("Unexpected rollback counts")
+            elif counts == (400003, 400003, 0, 0):
+                hashes.add(row["sha256"])
+            else:
+                raise RuntimeError("Unexpected matrix result")
+        if expected or len(hashes) != 1:
+            raise RuntimeError("Missing trials or inconsistent destination data")
+        shutil.copyfile(work / "distribution.csv", root / "target/pdi-output/batch-matrix.csv")
     if args.batch_profile:
         result = subprocess.run([*java, "-Xms256m", "-Xmx512m", "-Dtest.batchProfile=true",
                                  "-Dtest.rowsetSize=" + str(args.rowset_size or 0),

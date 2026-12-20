@@ -1,6 +1,6 @@
 # Ferron Database Output · Fase 22
 
-**Estado** - Fases 22.1 a 22.13 completadas. 22.14 en pruebas locales. 22.15 y 22.16 validadas con H2. 22.17 parcial (Windows y Pan en Ubuntu WSL). 22.18, 23.1, 23.2, 23.2.1, 23.2.2, 23.2.3, 23.2.4, 23.3, 23.4, 23.5, 23.6, 23.7, 23.8 y 23.9 probadas en Windows con H2.
+**Estado** - Fases 22.1 a 22.13 completadas. 22.14 en pruebas locales. 22.15 y 22.16 validadas con H2. 22.17 parcial (Windows y Pan en Ubuntu WSL). 22.18, 23.1, 23.2, 23.2.1, 23.2.2, 23.2.3, 23.2.4, 23.3, 23.4, 23.5, 23.6, 23.7, 23.8, 23.9 y 23.10 probadas en Windows con H2.
 
 El objetivo es escribir filas de cualquier paso de Pentaho Data Integration (PDI) mediante una conexión configurada en Kettle. Una aplicación Java también podrá usar el motor de escritura sin instalar Pentaho. El primer caso será INSERT por lotes con JDBC. La compatibilidad con cada combinación de controlador, motor y plataforma se publicará después de probarla.
 
@@ -784,6 +784,33 @@ La cola mayor alcanzó 2,70 veces el rendimiento y redujo el tiempo total un 63,
 Las 48 cargas correctas coincidieron en huella y las cuatro pruebas de error conservaron 800 filas y revirtieron tres. Pasaron 76 pruebas Java, la prueba de muestreo, la integración y el diálogo SWT. Ejecuta `py -3.12 scripts/pdi/platform_output.py --batch-profile --rowset-size 10000` y repite con 1000. Conserva target/pdi-output/batch-profile.csv tras cada serie.
 
 SHA-256 del ZIP `f419d01fc17a38d8e38777fd3ab37cc084b20e16693eae906b8228652837dc50`.
+
+## 23.10 Capacidad de cola y tamaño del lote BATCH
+
+Como punto de partida para esta carga, prueba una cola de 10 000 filas y un lote de 800. En Spoon abre las propiedades de una copia de la transformación (Ctrl+T), configura Rowset size y ajusta Batch size en Ferron Database Output. La cola se aplica a los enlaces entre pasos. El lote determina tanto el envío JDBC como la transacción del escritor dedicado cuando FERRON_JDBC_BATCH_LIMIT está vacío. El perfil y la copia de rangos se desactivaron. No se cambiaron los valores predeterminados del plugin.
+
+[Resultados individuales](benchmark/output-matrix-23-10.csv). Windows, PDI 8.3, Java 8, heap de 256 a 512 MiB, CSV nativo, dos campos reordenados con conversión diferida y H2 en memoria. Dos JVM independientes. En cada una se calentó cada combinación con 100 000 filas y se midieron seis rondas con 400 003 filas por carga. Cada ronda impar usó un orden aleatorio reproducible y la siguiente invirtió el orden. La duración incluye la ejecución de la transformación y excluye la comprobación posterior de la tabla.
+
+Medianas independientes de 12 cargas por combinación. La dispersión es la mediana de las desviaciones absolutas de velocidad respecto a su mediana, dividida por esa mediana y multiplicada por 100. El pico de heap se muestreó cada 10 ms para la JVM completa, incluido H2. Depende también de la recolección de basura y no mide la memoria exclusiva de la cola.
+
+| Cola | Lote | Filas/s | Dispersión % | Tiempo ms | Pico heap MiB |
+|---:|---:|---:|---:|---:|---:|
+| 1000 | 200 | 502402 | 9.1 | 796.53 | 328.6 |
+| 1000 | 800 | 407182 | 5.6 | 982.37 | 284.8 |
+| 1000 | 2000 | 433500 | 7.2 | 922.75 | 237.7 |
+| 5000 | 200 | 941610 | 12.3 | 425.03 | 377.7 |
+| 5000 | 800 | 1131910 | 7.9 | 353.58 | 322.4 |
+| 5000 | 2000 | 1060251 | 12.8 | 378.44 | 325.8 |
+| 10000 | 200 | 1100566 | 5.5 | 363.50 | 320.5 |
+| 10000 | 800 | 1137024 | 4.7 | 351.80 | 276.1 |
+| 10000 | 2000 | 1107774 | 7.7 | 361.10 | 337.5 |
+| 20000 | 200 | 1104973 | 3.0 | 362.00 | 282.0 |
+| 20000 | 800 | 940613 | 13.5 | 425.26 | 336.5 |
+| 20000 | 2000 | 1110589 | 4.4 | 360.23 | 324.9 |
+
+La mayor mediana fue 10 000/800, con 2,79 veces la velocidad de 1 000/800. Su ventaja sobre 5 000/800 fue de solo 0,45 %. No ganó en ambas JVM por separado. Las mayores medianas individuales fueron 20 000/2 000 y 5 000/800. La menor dispersión relativa se observó con 20 000/200. El menor pico mediano de heap fue 1 000/2 000, con menor velocidad. Repite en la base de destino y con el ancho de fila real antes de adoptar un ajuste.
+
+Las 144 cargas válidas coincidieron en huella. En los 24 errores intencionales por clave duplicada se conservó el primer lote y se revirtieron las tres filas finales. Para reproducir ejecuta dos veces `py -3.12 scripts/pdi/platform_output.py --batch-matrix` con JAVA_HOME y PDI_HOME configurados y guarda target/pdi-output/batch-matrix.csv después de cada ejecución. La prueba usa una transformación temporal y el ZIP de 23.9. Cada serie añade 12 filas de error esperado al informe tras las 72 cargas correctas.
 
 ## Revisión antes de cerrar cada fase
 

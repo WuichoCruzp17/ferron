@@ -95,13 +95,17 @@ public final class OutputDistributionTest {
 
     private static void measure(Statement s, String xml, String mode, int trial, int rows,
                                 boolean duplicate, PrintWriter report) throws Exception {
+        measure(s, xml, mode, trial, rows, duplicate, report, Integer.getInteger("test.rowsetSize", 0), SIZE);
+    }
+
+    private static void measure(Statement s, String xml, String mode, int trial, int rows,
+                                boolean duplicate, PrintWriter report, int rowsetSize, int batch) throws Exception {
         s.execute("TRUNCATE TABLE ITEMS");
         String config = mode.equals("NATIVE") ? xml.replace("<type>FerronOutput</type>", "<type>TableOutput</type>")
                 : xml.replace("<ferron_write_mode>AUTO", "<ferron_write_mode>" + mode);
         Path file = Paths.get("trial.ktr").toAbsolutePath();
         Files.write(file, config.getBytes(UTF_8));
         TransMeta meta = new TransMeta(file.toString());
-        int rowsetSize = Integer.getInteger("test.rowsetSize", 0);
         if (rowsetSize > 0) meta.setSizeRowset(rowsetSize);
         TableOutputMeta step = (TableOutputMeta)meta.findStep("Valid rows").getStepMetaInterface();
         if (mode.equals("NATIVE") ? step.getClass()!=TableOutputMeta.class :
@@ -111,9 +115,14 @@ public final class OutputDistributionTest {
             step.setFieldStream(WIDE ? ("id,name,balance,active" + EXTRA).split(",") : new String[]{"id", "name"});
             step.setFieldDatabase(WIDE ? ("ID,LABEL,V1,V2,V3,V4,V5,V6,V7,V8,V9,V10").split(",") : new String[]{"ID", "LABEL"});
         }
-        step.setCommitSize(SIZE);
+        step.setCommitSize(batch);
         step.setUseBatchUpdate(true);
         Trans t = new Trans(meta);
+        if (Boolean.getBoolean("test.batchMatrix")) {
+            t.setVariable("FERRON_OUTPUT_PROFILE", "false");
+            t.setVariable("FERRON_JDBC_BATCH_LIMIT", "");
+            t.setVariable("FERRON_OUTPUT_RANGE_COPY", "false");
+        }
         if (Boolean.getBoolean("test.batchProfile"))
             t.setVariable("FERRON_JDBC_BATCH_LIMIT", System.getProperty("test.jdbcBatchLimit", ""));
         if (Boolean.getBoolean("test.orderedInput"))
@@ -139,11 +148,34 @@ public final class OutputDistributionTest {
         if ((t.getErrors()!=0)!=duplicate) throw new AssertionError("Unexpected transformation status");
         collections = collections < 0 ? -1 : gc(false) - collections;
         gcMillis = gcMillis < 0 ? -1 : gc(true) - gcMillis;
-        int expected = duplicate ? SIZE : rows;
+        int expected = duplicate ? batch : rows;
         String hash = verify(s,expected);
+        if (trial > 0 && Boolean.getBoolean("test.batchMatrix")) report.print(rowsetSize + "," + batch + ",");
         if (trial>0) report.printf(Locale.ROOT,"%s,%d,%d,%d,%d,%d,%.3f,%.3f,%.3f,%.1f,%s,%d,%d,%d,%.3f%n",
                 mode,trial,rows,expected,rows-expected,t.getErrors(),elapsed/1e6,cpu/1e6,
                 peak.get()/1048576.0,expected*1e9/elapsed,hash,allocations.bytes,collections,gcMillis,allocations.cpuMs);
+    }
+
+    private static void matrix(Statement s, String xml, PrintWriter out) throws Exception {
+        List<int[]> cases = new ArrayList<>();
+        for (int queue : new int[]{1000, 5000, 10000, 20000})
+            for (int batch : new int[]{200, 800, 2000}) {
+                cases.add(new int[]{queue, batch});
+                measure(s, xml, "BATCH", 0, 100000, false, out, queue, batch);
+            }
+        csv(400003, false);
+        Random random = new Random(2310);
+        for (int round = 1; round <= 6; round++) {
+            if (round % 2 == 1) Collections.shuffle(cases, random);
+            else Collections.reverse(cases);
+            for (int[] c : cases) measure(s, xml, "BATCH", round, 400003, false, out, c[0], c[1]);
+            System.out.println("Matrix round " + round + " passed");
+        }
+        for (int[] c : cases) {
+            csv(c[1] + 3, true);
+            measure(s, xml, "BATCH", 7, c[1] + 3, true, out, c[0], c[1]);
+        }
+        if (out.checkError()) throw new IOException("Cannot write matrix");
     }
 
     private static void test() throws Exception {
@@ -170,8 +202,13 @@ public final class OutputDistributionTest {
              Statement s=c.createStatement();
              PrintWriter out=new PrintWriter(Files.newBufferedWriter(Paths.get("distribution.csv"),UTF_8))) {
             s.execute("CREATE TABLE ITEMS(ID INTEGER PRIMARY KEY, LABEL VARCHAR(100)" + (WIDE ? ",V1 VARCHAR,V2 VARCHAR,V3 VARCHAR,V4 VARCHAR,V5 VARCHAR,V6 VARCHAR,V7 VARCHAR,V8 VARCHAR,V9 VARCHAR,V10 VARCHAR" : "") + ")");
+            if (Boolean.getBoolean("test.batchMatrix")) out.print("rowset_size,batch_size,");
             out.println("mode,trial,input_rows,verified_rows,uncommitted_rows,errors,wall_ms,cpu_ms,peak_heap_mib,verified_rows_s,sha256,output_thread_bytes,gc_count,gc_ms,output_thread_cpu_ms");
             csv(100000,false);
+            if (Boolean.getBoolean("test.batchMatrix")) {
+                matrix(s, xml, out);
+                return;
+            }
             if (Boolean.getBoolean("test.batchProfile")) {
                 for (int i=-2; i<=0; i++) measure(s,xml,"BATCH",i,100000,false,out);
                 csv(400003,false);
