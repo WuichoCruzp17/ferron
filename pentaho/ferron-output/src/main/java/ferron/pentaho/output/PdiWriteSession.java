@@ -128,7 +128,7 @@ public final class PdiWriteSession implements AutoCloseable, WriteStrategy {
         WriteSelection choice = choose(database.getConnection(), plan, sqlTypes, batchSize, mode, streaming, truncate);
         writer = choice.strategy;
         if (writer instanceof JdbcBatchWriter && transaction == WritePlan.Transaction.WRITER_MANAGED)
-            ((JdbcBatchWriter)writer).enableStatementReuse();
+            ((JdbcBatchWriter)writer).enableDedicatedSession();
         return choice;
     }
 

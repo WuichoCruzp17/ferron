@@ -63,6 +63,40 @@ class JdbcBatchWriterTest {
         });
     }
 
+    @Test void dedicatedSessionCommitsEachWriteWithOnePairOfModeChanges() throws Exception {
+        List<String> calls = new ArrayList<>();
+        Connection tracked = intercept(Connection.class, db, (target, method, args) -> {
+            String name = method.getName();
+            if (name.equals("setAutoCommit")) calls.add(args[0].toString());
+            if (name.equals("commit") || name.equals("prepareStatement")) calls.add(name);
+            return method.invoke(target, args);
+        });
+        WritePlan plan = plan(WRITER_MANAGED);
+        try (JdbcBatchWriter writer = new JdbcBatchWriter(tracked, 2, Types.INTEGER, Types.VARCHAR)) {
+            writer.enableDedicatedSession();
+            for (Object[] row : rows) writer.write(plan, Collections.singletonList(row), () -> false);
+            assertFalse(db.getAutoCommit());
+        }
+        assertEquals(Arrays.asList("false", "prepareStatement", "commit", "commit", "commit", "true"), calls);
+        assertEquals(3, count());
+    }
+
+    @Test void dedicatedSessionDoesNotCommitOnFailedRollback() throws Exception {
+        Connection tracked = intercept(Connection.class, db, (target, method, args) -> {
+            if (method.getName().equals("rollback")) throw new SQLException("rollback failed");
+            return method.invoke(target, args);
+        });
+        WritePlan plan = plan(WRITER_MANAGED);
+        try (JdbcBatchWriter writer = new JdbcBatchWriter(tracked, 1, Types.INTEGER, Types.VARCHAR)) {
+            writer.enableDedicatedSession();
+            writer.write(plan, rows.subList(1, 2), () -> false);
+            assertThrows(WriteFailure.class, () -> writer.write(plan, rows, () -> false));
+        }
+        assertFalse(db.getAutoCommit());
+        db.rollback();
+        assertEquals(1, count());
+    }
+
     @Test void reuseOnlyWithinOnePlanAndCloseOnFailure() throws Exception {
         List<PreparedStatement> statements = new ArrayList<>();
         Connection tracked = intercept(Connection.class, db, (target, method, args) -> {

@@ -1,6 +1,6 @@
 # Ferron Database Output · Fase 22
 
-**Estado** - Fases 22.1 a 22.13 completadas. 22.14 en pruebas locales. 22.15 y 22.16 validadas con H2. 22.17 parcial (Windows y Pan en Ubuntu WSL). 22.18, 23.1, 23.2, 23.2.1, 23.2.2, 23.2.3, 23.2.4 y 23.3 probadas en Windows con H2.
+**Estado** - Fases 22.1 a 22.13 completadas. 22.14 en pruebas locales. 22.15 y 22.16 validadas con H2. 22.17 parcial (Windows y Pan en Ubuntu WSL). 22.18, 23.1, 23.2, 23.2.1, 23.2.2, 23.2.3, 23.2.4, 23.3 y 23.4 probadas en Windows con H2.
 
 El objetivo es escribir filas de cualquier paso de Pentaho Data Integration (PDI) mediante una conexión configurada en Kettle. Una aplicación Java también podrá usar el motor de escritura sin instalar Pentaho. El primer caso será INSERT por lotes con JDBC. La compatibilidad con cada combinación de controlador, motor y plataforma se publicará después de probarla.
 
@@ -664,6 +664,27 @@ El hilo de salida asignó un 5,8 % menos de bytes por fila en JDBC y un 5,3 % me
 - Las 72 cargas válidas coincidieron en huella. Las ocho pruebas de error conservaron 800 filas y revirtieron las tres del lote final. Se excluyeron de las medianas.
 - Ejecuta `py -3.12 scripts/pdi/platform_output.py --distribution --package ruta/al/paquete.zip` por serie y conserva una copia de `target/pdi-output/distribution.csv` tras cada ejecución. Usa el mismo programa para ambos ZIP.
 - SHA-256 de 23.3 `2216f02cd98a1c324a483ba067302e6d720d444fcade5694d40f0f753a054cf1`.
+
+## 23.4 Procesamiento y envío de lotes
+
+En INSERT con JDBC o BATCH y conexión exclusiva, Ferron conserva el modo manual entre confirmaciones y restaura autoCommit al cerrar tras el último commit exitoso. Para 400 003 filas en lotes de 800 con un mismo plan, se mantienen 501 commits y los cambios de modo pasan de 1 002 a 2. Si falla el rollback, el escritor deja desactivado autoCommit. El envío individual y por lotes usa bucles separados con controles de cancelación. Las conexiones compartidas, BULK, el XML y los valores predeterminados de la API Java se conservan. No se agregaron dependencias.
+
+[Resultados de las cuatro series](benchmark/output-processing-23-4.csv). Se repitió el protocolo de 23.3 con Windows, Java 8u202, PDI 8.3 y H2 en memoria. Orden 23.3, 23.4, 23.4, 23.3. Medianas de 12 cargas válidas por modo y versión.
+
+| Modo | Versión | Bytes/fila | Recolecciones | GC ms | CPU ms | Pico heap MiB | Filas/s |
+|---|---|---:|---:|---:|---:|---:|---:|
+| NATIVE | 23.3 | 828.0 | 6.0 | 140.0 | 1570.3 | 307.6 | 447972.0 |
+| NATIVE | 23.4 | 827.9 | 6.0 | 117.0 | 1390.6 | 296.0 | 431718.1 |
+| JDBC | 23.3 | 385.6 | 3.5 | 59.0 | 617.2 | 268.4 | 406883.2 |
+| JDBC | 23.4 | 385.5 | 3.0 | 62.0 | 671.9 | 262.0 | 405906.2 |
+| BATCH | 23.3 | 426.0 | 4.0 | 55.0 | 781.2 | 245.1 | 409563.4 |
+| BATCH | 23.4 | 426.1 | 4.0 | 65.0 | 882.8 | 243.7 | 417761.0 |
+
+BATCH subió un 2,0 % en filas/s y JDBC bajó un 0,24 %. El control nativo sin cambios bajó un 3,63 %. El tiempo de CPU de la JVM subió un 8,9 % en JDBC y un 13,0 % en BATCH. Estos datos no demuestran una aceleración general. H2 en memoria tampoco mide la latencia de un controlador remoto.
+
+Pasaron 75 pruebas Java y las pruebas de integración y diálogo SWT. Las 72 cargas válidas produjeron la misma huella. En las ocho pruebas de error quedaron 800 filas confirmadas y tres sin confirmar. Quedan pendientes las mediciones en servidores externos, Linux y macOS.
+
+SHA-256 del ZIP 23.4 `2ea6abdc748a5ddbe4555cfcb30e3bb929b2c5016b71f33f3a0664fc441e39a6`.
 
 ## Revisión antes de cerrar cada fase
 

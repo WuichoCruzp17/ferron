@@ -2,6 +2,7 @@ package ferron.database.jdbc;
 
 import ferron.database.core.*;
 import java.sql.*;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CancellationException;
@@ -27,7 +28,27 @@ public final class JdbcBatchWriter implements WriteStrategy, BeforeFirstWrite, A
 
     public void enableStatementReuse() { reuse = true; }
 
+    private boolean dedicated;
+    private boolean idleManual;
+
+    /** Exclusive connection until close. Keep manual mode between successful commits only. */
+    public void enableDedicatedSession() {
+        enableStatementReuse();
+        dedicated = true;
+    }
+
     @Override public void close() throws SQLException {
+        try {
+            closeStatement();
+        } finally {
+            if (idleManual) {
+                idleManual = false;
+                connection.setAutoCommit(true);
+            }
+        }
+    }
+
+    private void closeStatement() throws SQLException {
         PreparedStatement old = retained;
         previous = null;
         retained = null;
@@ -69,6 +90,11 @@ public final class JdbcBatchWriter implements WriteStrategy, BeforeFirstWrite, A
         if (cancelled.getAsBoolean()) throw new CancellationException();
     }
 
+    private void bindRow(PreparedStatement statement, Object[] row) throws SQLException {
+        if (keyed == null) bindings.bind(statement, row, binder);
+        else bindings.bind(statement, row, null, keyed.order);
+    }
+
     private void flush(PreparedStatement statement, int size) throws SQLException {
         int[] counts = statement.executeBatch();
         if (counts == null || counts.length != size) throw new SQLException("Unexpected batch length");
@@ -89,7 +115,7 @@ public final class JdbcBatchWriter implements WriteStrategy, BeforeFirstWrite, A
         try {
             if (retained != null && (!keep || previous != plan || initialization != null || retained.isClosed()))
                 close();
-            if (connection.getAutoCommit() != own || !supports(plan))
+            if (connection.getAutoCommit() != (own && !idleManual) || !supports(plan))
                 throw new WriteFailure(UNSUPPORTED, unsent, null);
             if (keyed != null) {
                 for (Object[] row : rows) if (!keyed.valid(row))
@@ -114,7 +140,8 @@ public final class JdbcBatchWriter implements WriteStrategy, BeforeFirstWrite, A
         try {
             checkCancelled(cancelled);
             if (own) {
-                connection.setAutoCommit(false);
+                if (!idleManual) connection.setAutoCommit(false);
+                idleManual = false;
                 started = true;
             }
             if (initialization != null && total > 0) {
@@ -128,27 +155,29 @@ public final class JdbcBatchWriter implements WriteStrategy, BeforeFirstWrite, A
             }
             try (PreparedStatement temporary = keep ? null : connection.prepareStatement(sql)) {
                 PreparedStatement statement = keep ? retained : temporary;
-                int queued = 0;
-                for (Object[] row : rows) {
-                    checkCancelled(cancelled);
-                    if (keyed == null) bindings.bind(statement, row, binder);
-                    else bindings.bind(statement, row, null, keyed.order);
-                    if (!batch) {
+                if (batch) {
+                    Iterator<Object[]> source = rows.iterator();
+                    while (sent < total) {
+                        int size = Math.min(batchSize, total - sent);
+                        for (int i = 0; i < size; i++) {
+                            checkCancelled(cancelled);
+                            bindRow(statement, source.next());
+                            statement.addBatch();
+                        }
+                        checkCancelled(cancelled);
+                        sent += size;
+                        flush(statement, size);
+                        acknowledged = sent;
+                    }
+                } else {
+                    for (Object[] row : rows) {
+                        checkCancelled(cancelled);
+                        bindRow(statement, row);
                         checkCancelled(cancelled);
                         sent++;
                         if (statement.executeUpdate() != 1)
                             throw new SQLException("Unexpected write update count");
                         acknowledged = sent;
-                        continue;
-                    }
-                    statement.addBatch();
-                    queued++;
-                    if (queued == batchSize || sent + queued == total) {
-                        checkCancelled(cancelled);
-                        sent += queued;
-                        flush(statement, queued);
-                        acknowledged = sent;
-                        queued = 0;
                     }
                 }
             }
@@ -157,7 +186,7 @@ public final class JdbcBatchWriter implements WriteStrategy, BeforeFirstWrite, A
             committing = true;
             connection.commit();
         } catch (SQLException | RuntimeException failure) {
-            try { close(); }
+            try { closeStatement(); }
             catch (SQLException | RuntimeException cleanup) { failure.addSuppressed(cleanup); }
             WriteFailure.Reason reason = committing ? COMMIT :
                     failure instanceof CancellationException ? CANCELLED : WRITE;
@@ -179,6 +208,10 @@ public final class JdbcBatchWriter implements WriteStrategy, BeforeFirstWrite, A
         }
 
         WriteResult committed = new WriteResult(total, 0, 0, 0, 0);
+        if (dedicated) {
+            idleManual = true;
+            return committed;
+        }
         try {
             connection.setAutoCommit(true);
         } catch (SQLException | RuntimeException cleanup) {
