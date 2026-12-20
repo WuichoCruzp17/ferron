@@ -101,6 +101,10 @@ public class PostgresBench {
             String sql = "SELECT coalesce(a.wait_event_type || '_' || a.wait_event,'NoWait') " +
                     "FROM pg_stat_progress_copy p JOIN pg_stat_activity a USING(pid) " +
                     "WHERE p.relid='public." + table + "'::regclass";
+            if (Integer.getInteger("bench.sendLimit", 0) > 0)
+                sql = "SELECT coalesce(wait_event_type || '_' || wait_event,'NoWait') FROM pg_stat_activity "
+                        + "WHERE datname=current_database() AND backend_type='client backend' AND pid<>pg_backend_pid()";
+            final String sampleSql = sql;
             timer.scheduleWithFixedDelay(() -> {
                 Runtime vm = Runtime.getRuntime();
                 peakHeap = Math.max(peakHeap, vm.totalMemory() - vm.freeMemory());
@@ -112,7 +116,7 @@ public class PostgresBench {
                             counts.merge("blockedSessions", r.getInt(1), Integer::sum);
                         }
                     }
-                    try (ResultSet r = s.executeQuery(sql)) {
+                    try (ResultSet r = s.executeQuery(sampleSql)) {
                         while (r.next()) counts.merge(r.getString(1), 1, Integer::sum);
                     }
                 } catch (SQLException e) { failure = e; }
@@ -148,13 +152,15 @@ public class PostgresBench {
         String mode = args[0];
         if (!mode.matches("buffered|duplicate|invaliddate|copy|(?:batch|rewrite|bulk|ferron|stream|window|jdbc)_(?:800|1000|10000)")) throw new IllegalArgumentException(mode);
         boolean rollbackTest = mode.equals("duplicate") || mode.equals("invaliddate");
+        int sendLimit = Integer.getInteger("bench.sendLimit", 0);
+        boolean split = sendLimit > 0;
         boolean phase2311 = Boolean.getBoolean("bench.phase2311");
         boolean jdbc = mode.startsWith("jdbc_");
         boolean phase26 = Boolean.getBoolean("bench.phase26");
         boolean plugin = phase26 && !mode.startsWith("rewrite");
         boolean buffered = mode.equals("buffered") || (rollbackTest && !phase26);
         boolean copy = mode.equals("copy") || buffered;
-        boolean rewrite = mode.startsWith("rewrite") || mode.startsWith("ferron");
+        boolean rewrite = split || mode.startsWith("rewrite") || mode.startsWith("ferron");
         String port = System.getenv("FERRON_PG_PORT");
         String url = "jdbc:postgresql://127.0.0.1:" + port + "/postgres";
         if (!port.matches("[0-9]{5}") || !"127.0.0.1".equals(System.getenv("FERRON_PG_HOST"))
@@ -219,7 +225,7 @@ public class PostgresBench {
                     .replace("\"format\": \"yyyy-MM-dd\",", "");
         }
         if (!copy) xml = xml.replace("<attribute>true</attribute>", "<attribute>" + rewrite + "</attribute>")
-                .replace("<commit>10000</commit>", "<commit>" + (rollbackTest ? (Boolean.getBoolean("bench.phase261") ? "800" : "10000") : mode.split("_")[1]) + "</commit>");
+                .replace("<commit>10000</commit>", "<commit>" + (rollbackTest ? (split ? "10000" : Boolean.getBoolean("bench.phase261") ? "800" : "10000") : mode.split("_")[1]) + "</commit>");
         if (truncate && !rollbackTest) xml = xml.replace("<commit>10000</commit>", "<commit>2</commit>");
         if (truncate && (!xml.contains("<table>" + table + "</table>") || !xml.contains("<schema>public</schema>")))
             throw new AssertionError("Expected isolated test table");
@@ -243,9 +249,9 @@ public class PostgresBench {
                     " VALUES (0,'seed','a','b','c','d','e','f','g','h','2024-01-01','i')");
             Trans trans = new Trans(meta);
             if (phase2311) {
-                trans.setVariable("FERRON_OUTPUT_PROFILE", "false");
+                trans.setVariable("FERRON_OUTPUT_PROFILE", Boolean.toString(split));
                 trans.setVariable("FERRON_OUTPUT_RANGE_COPY", "false");
-                trans.setVariable("FERRON_JDBC_BATCH_LIMIT", "");
+                trans.setVariable("FERRON_JDBC_BATCH_LIMIT", split ? Integer.toString(sendLimit) : "");
             }
             Probe probe = null;
             if (Boolean.getBoolean("bench.phase264") && !rollbackTest) {
@@ -261,7 +267,7 @@ public class PostgresBench {
                 throw new AssertionError("Expected matching batch settings");
             long walStart = compare ? walPosition(stmt) : 0;
             long elapsed;
-            try (CopySampler monitor = Boolean.getBoolean("bench.phase262") && !rollbackTest
+            try (CopySampler monitor = (split || Boolean.getBoolean("bench.phase262")) && !rollbackTest
                     ? new CopySampler(db, table, probe) : null) {
                 if (probe != null) probe.samples.add("start," + System.currentTimeMillis() + ",0");
                 long start = System.nanoTime();

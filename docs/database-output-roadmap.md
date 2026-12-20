@@ -1,6 +1,6 @@
 # Ferron Database Output · Fase 22
 
-**Estado** - Fases 22.1 a 22.13 completadas. 22.14 en pruebas locales. 22.15 y 22.16 validadas con H2. 22.17 parcial (Windows y Pan en Ubuntu WSL). 22.18, 23.1, 23.2, 23.2.1, 23.2.2, 23.2.3, 23.2.4, 23.3, 23.4, 23.5, 23.6, 23.7, 23.8, 23.9 y 23.10 probadas en Windows con H2. 23.11 y 23.12 probadas en Windows con PostgreSQL 17.
+**Estado** - Fases 22.1 a 22.13 completadas. 22.14 en pruebas locales. 22.15 y 22.16 validadas con H2. 22.17 parcial (Windows y Pan en Ubuntu WSL). 22.18, 23.1, 23.2, 23.2.1, 23.2.2, 23.2.3, 23.2.4, 23.3, 23.4, 23.5, 23.6, 23.7, 23.8, 23.9 y 23.10 probadas en Windows con H2. 23.11, 23.12 y 23.13 probadas en Windows con PostgreSQL 17.
 
 El objetivo es escribir filas de cualquier paso de Pentaho Data Integration (PDI) mediante una conexión configurada en Kettle. Una aplicación Java también podrá usar el motor de escritura sin instalar Pentaho. El primer caso será INSERT por lotes con JDBC. La compatibilidad con cada combinación de controlador, motor y plataforma se publicará después de probarla.
 
@@ -851,6 +851,26 @@ La desventaja de Ferron de 23.11 no se reprodujo con 800. A 10 000 el paso nativ
 wal_bytes mide el avance de pg_current_wal_insert_lsn() del clúster aislado durante la transformación, incluyendo actividad de fondo. El rango entre las ocho cargas fue inferior al 0,3 % del mínimo. No mide latencia de disco ni tráfico de red. Las ocho tablas coincidieron con la huella de referencia de 23.11. Las dos comprobaciones adicionales de rollback de COPY continuo dejaron cero filas y no forman parte de la comparación BATCH.
 
 Para reproducir usa `./scripts/pdi/postgres.ps1 -Csv docs/customers.csv -Phase2312 -ExpectedDigest 'AAJl1ReRlW073kKTQdBgnSvqQxBkSqajLQCjkUsSQHE='`. El directorio temporal de ejecución en target conserva results.csv y un archivo wal-N.txt por carga, numerado en orden de ejecución desde 1. La instancia PostgreSQL de pruebas se detiene y se eliminan sus datos.
+
+## 23.13 Tamaño de envío JDBC y frecuencia de commit
+
+Para esta carga de PostgreSQL, usa Ferron BATCH con Batch size de 10 000 y FERRON_JDBC_BATCH_LIMIT sin definir. Esto permite enviar todo el lote en una llamada a executeBatch. Si el controlador necesita envíos menores, define FERRON_JDBC_BATCH_LIMIT=1000 para dividir cada transacción en diez llamadas. La variable no cambia las filas que se acumulan en Pentaho ni el alcance del rollback.
+
+[Resultados y contadores](benchmark/output-postgres-23-13.csv). Mismo entorno y CSV de 23.12. Cola de 10 000, entrada FTB1 con prefetch y bloques de 800, reWriteBatchedInserts=true. El perfil BATCH estuvo activo en los seis casos para verificar las llamadas reales. Se repitieron las tres configuraciones en orden inverso. Los tiempos incluyen el perfil. No son directamente comparables con 23.12.
+
+| Filas por envío | Filas por commit | Envíos / commits | Tiempo medio s | Filas/s agregadas | executeBatch s | commit s | Pico heap MiB | WAL MiB |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1000 | 1000 | 2000 / 2000 | 31.0425 | 64428 | 23.094 | 5.243 | 677.3 | 560.7 |
+| 1000 | 10000 | 2000 / 200 | 30.8955 | 64734 | 20.541 | 7.377 | 658.8 | 560.8 |
+| 10000 | 10000 | 200 / 200 | 27.6710 | 72278 | 21.691 | 3.006 | 666.0 | 561.2 |
+
+Las columnas de tiempo de executeBatch y commit son promedios de las duraciones acumuladas por carga. El pico de heap corresponde al uso de la JVM muestreado aproximadamente cada 100 ms, promediado entre ejecuciones. WAL mide el avance del registro del clúster durante la carga. No mide la memoria del servidor ni su CPU. Las filas/s agregadas dividen cuatro millones entre la suma de segundos de cada pareja.
+
+Con envíos de 1 000, confirmar cada 10 000 en lugar de cada 1 000 redujo el tiempo medio solo un 0,47 %, con resultados opuestos por ronda. Con confirmaciones de 10 000, pasar de envíos de 1 000 a 10 000 redujo el tiempo medio un 10,44 % y fue más rápido en ambas rondas. No se observaron ahorros claros de WAL. Se mantienen los valores predeterminados para otros controladores.
+
+Las seis tablas coincidieron con la huella histórica. En la prueba BATCH adicional con límite de 1 000 y transacción de 10 000, la fila 4 001 duplicó una clave tras cuatro envíos completos. PostgreSQL devolvió 23505 y el destino quedó vacío. Ferron informó 4 001 filas revertidas, cero confirmadas y cero desconocidas.
+
+Para reproducir usa `./scripts/pdi/postgres.ps1 -Csv docs/customers.csv -Phase2313 -ExpectedDigest 'AAJl1ReRlW073kKTQdBgnSvqQxBkSqajLQCjkUsSQHE='`. En results.csv, el sufijo de mode indica las filas por transacción y send_limit el máximo por envío. Los contadores batches y commits se verifican al ejecutar cada caso. La prueba usa el plugin existente sin cambiar la instalación.
 
 ## Revisión antes de cerrar cada fase
 
