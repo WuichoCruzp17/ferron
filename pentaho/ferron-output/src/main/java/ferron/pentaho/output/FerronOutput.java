@@ -90,6 +90,10 @@ public final class FerronOutput extends BaseStep implements StepInterface {
                 copyOffset = JdbcRows.contiguousOffset(indexes, decode.length);
             if (choice.mode == WriteSelection.Mode.BATCH) {
                 session.limitBatchSize(getVariable("FERRON_JDBC_BATCH_LIMIT"));
+                if (m.adaptiveBatches) {
+                    session.enableAdaptiveBatches();
+                    logBasic("Ferron adaptive JDBC batches enabled. Commit interval unchanged.");
+                }
                 if (Boolean.parseBoolean(getVariable("FERRON_OUTPUT_PROFILE"))) {
                     profile = session.enableBatchProfile();
                     inputProfile = new InputQueueProfile();

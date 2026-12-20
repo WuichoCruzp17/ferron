@@ -1,6 +1,6 @@
 # Ferron Database Output · Fase 22
 
-**Estado** - Fases 22.1 a 22.13 completadas. 22.14 en pruebas locales. 22.15 y 22.16 validadas con H2. 22.17 parcial (Windows y Pan en Ubuntu WSL). 22.18, 23.1, 23.2, 23.2.1, 23.2.2, 23.2.3, 23.2.4, 23.3, 23.4, 23.5, 23.6, 23.7, 23.8, 23.9 y 23.10 probadas en Windows con H2. 23.11, 23.12 y 23.13 probadas en Windows con PostgreSQL 17.
+**Estado** - Fases 22.1 a 22.13 completadas. 22.14 en pruebas locales. 22.15 y 22.16 validadas con H2. 22.17 parcial (Windows y Pan en Ubuntu WSL). 22.18, 23.1, 23.2, 23.2.1, 23.2.2, 23.2.3, 23.2.4, 23.3, 23.4, 23.5, 23.6, 23.7, 23.8, 23.9 y 23.10 probadas en Windows con H2. 23.11, 23.12 y 23.13 probadas en Windows con PostgreSQL 17. 23.14 probada en Windows con H2.
 
 El objetivo es escribir filas de cualquier paso de Pentaho Data Integration (PDI) mediante una conexión configurada en Kettle. Una aplicación Java también podrá usar el motor de escritura sin instalar Pentaho. El primer caso será INSERT por lotes con JDBC. La compatibilidad con cada combinación de controlador, motor y plataforma se publicará después de probarla.
 
@@ -871,6 +871,24 @@ Con envíos de 1 000, confirmar cada 10 000 en lugar de cada 1 000 redujo el tie
 Las seis tablas coincidieron con la huella histórica. En la prueba BATCH adicional con límite de 1 000 y transacción de 10 000, la fila 4 001 duplicó una clave tras cuatro envíos completos. PostgreSQL devolvió 23505 y el destino quedó vacío. Ferron informó 4 001 filas revertidas, cero confirmadas y cero desconocidas.
 
 Para reproducir usa `./scripts/pdi/postgres.ps1 -Csv docs/customers.csv -Phase2313 -ExpectedDigest 'AAJl1ReRlW073kKTQdBgnSvqQxBkSqajLQCjkUsSQHE='`. En results.csv, el sufijo de mode indica las filas por transacción y send_limit el máximo por envío. Los contadores batches y commits se verifican al ejecutar cada caso. La prueba usa el plugin existente sin cambiar la instalación.
+
+## 23.14 Envíos JDBC adaptativos opcionales
+
+En Spoon abre Ferron Database Output y marca **Adaptive JDBC batches** debajo de Batch size. Se ofrece en BATCH y AUTO. Solo actúa si el modo seleccionado en ejecución es BATCH. JDBC individual y BULK ignoran la opción. El mensaje `Ferron adaptive JDBC batches enabled. Commit interval unchanged.` confirma la activación. No requiere FERRON_OUTPUT_PROFILE.
+
+La opción comienza apagada en pasos nuevos y en transformaciones anteriores. Se guarda por paso en el KTR y en el repositorio con la clave `ferron_adaptive_batches` (Y/N). Al desmarcarla y guardar se recupera el envío fijo. La API Java permite optar por este comportamiento con `writer.enableAdaptiveBatches()` antes de escribir.
+
+Con la casilla apagada no se crea el controlador adaptativo, no se consulta el heap y no se toman tiempos para adaptar envíos. Solo queda una comprobación de activación por envío, sin evaluación por fila. El perfil de diagnóstico, si se activa por separado, sigue tomando sus propias mediciones.
+
+Con la casilla activa cada escritor empieza con el menor de Batch size y FERRON_JDBC_BATCH_LIMIT, si se definió. Evalúa únicamente envíos completos exitosos. La última fracción del lote no altera el ajuste. Los siguientes umbrales son experimentales.
+
+- Si executeBatch tarda al menos 100 ms o la JVM usa al menos el 90 % de su heap máximo, el siguiente envío baja a la mitad, con un mínimo de 128 filas o el límite configurado si es menor.
+- Tras tres envíos completos consecutivos de hasta 40 ms con uso de heap inferior al 75 %, el tamaño se duplica hasta el máximo configurado. En la zona intermedia conserva el tamaño y reinicia el contador de recuperación.
+- La medición incluye toda la JVM y puede reflejar otros pasos. La política limita los parámetros acumulados por el controlador, sin reducir las filas pendientes de Pentaho. No cambia las confirmaciones, no reintenta errores ni altera el rollback.
+
+En H2 se simuló una demora inicial de 120 ms. Para 512 filas con límite de envío de 256, el modo fijo envió 256 + 256 y el adaptativo 256 + 128 + 128. Se verificaron también los topes, la recuperación, el rollback, el XML y el diálogo SWT. AUTO eligió BATCH con CSV nativo y Ferron CSV Input. Pasaron 80 pruebas Java más las comprobaciones de integración. No se ha medido la ganancia en PostgreSQL ni probado un repositorio PDI externo. Mantén la opción apagada para cargas estables hasta comparar con tu controlador.
+
+ZIP de pruebas `target/pdi-output/ferron-output.zip`, SHA-256 `04bbee02b3706a6956ed4fe048f52b12cf08b9b81157e0779895716143f94192`.
 
 ## Revisión antes de cerrar cada fase
 

@@ -73,11 +73,23 @@ public final class JdbcBatchWriter implements WriteStrategy, BeforeFirstWrite, A
 
     private final Connection connection;
     private int batchSize;
+    private AdaptiveBatchSize adaptive;
+
+    /** Opt in before writing. Applies to executeBatch only, independently of profiling. */
+    public void enableAdaptiveBatches() {
+        if (!batch) throw new IllegalStateException("Requires BATCH mode");
+        if (adaptive == null) adaptive = new AdaptiveBatchSize(batchSize);
+    }
 
     /** Cap each executeBatch call without changing the transaction boundary. */
     public void limitBatchSize(int limit) {
         if (!batch || limit < 1) throw new IllegalArgumentException("Expected a positive JDBC batch limit");
-        batchSize = Math.min(batchSize, limit);
+        if (adaptive != null) {
+            adaptive.limit(limit);
+            batchSize = adaptive.size();
+        } else {
+            batchSize = Math.min(batchSize, limit);
+        }
     }
     private final boolean batch;
     private final JdbcBindings bindings;
@@ -109,15 +121,23 @@ public final class JdbcBatchWriter implements WriteStrategy, BeforeFirstWrite, A
     }
 
     private void flush(PreparedStatement statement, int size) throws SQLException {
-        long start = profile == null ? 0 : System.nanoTime();
+        boolean observe = adaptive != null && size == batchSize;
+        boolean timed = profile != null || observe;
+        long start = timed ? System.nanoTime() : 0;
         int[] counts = statement.executeBatch();
-        if (profile != null) profile.executed(System.nanoTime() - start);
+        long elapsed = timed ? System.nanoTime() - start : 0;
+        if (profile != null) profile.executed(elapsed);
         if (counts == null || counts.length != size) throw new SQLException("Unexpected batch length");
         for (int count : counts) {
             if (count != 1 && (keyed != null || count != Statement.SUCCESS_NO_INFO))
                 throw new SQLException("Unexpected write update count");
         }
         statement.clearBatch();
+        if (observe) {
+            Runtime vm = Runtime.getRuntime();
+            adaptive.observe(elapsed, vm.totalMemory() - vm.freeMemory(), vm.maxMemory());
+            batchSize = adaptive.size();
+        }
     }
 
     @Override public WriteResult write(WritePlan plan, List<Object[]> rows,

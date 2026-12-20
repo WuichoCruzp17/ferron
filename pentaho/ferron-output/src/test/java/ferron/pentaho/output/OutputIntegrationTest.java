@@ -41,7 +41,11 @@ public class OutputIntegrationTest {
         if (!step.getXML().contains("<ferron_write_mode>BATCH</ferron_write_mode>"))
             throw new AssertionError("Legacy mode changed");
         if (!step.getXML().contains("<enabled>N</enabled>")) throw new AssertionError("Legacy cache enabled");
+        if (!step.getXML().contains("<ferron_adaptive_batches>N</ferron_adaptive_batches>"))
+            throw new AssertionError("Legacy steps must keep fixed batches");
         step.setDefault();
+        if (!step.getXML().contains("<ferron_adaptive_batches>N</ferron_adaptive_batches>"))
+            throw new AssertionError("New steps must keep fixed batches");
         if (!step.getXML().contains("<enabled>Y</enabled>")) throw new AssertionError("New cache disabled");
         if (step.truncateTable()) throw new AssertionError("Truncate must default to off");
         step.setTruncateTable(!ferron && !Boolean.getBoolean("test.platform"));
@@ -97,6 +101,8 @@ public class OutputIntegrationTest {
             Files.write(file, saved.getXML().getBytes(UTF_8));
             saved = new TransMeta(file.toString());
             loaded = (TableOutputMeta)saved.findStep("Valid rows").getStepMetaInterface();
+            if (!loaded.getXML().contains("<ferron_adaptive_batches>Y</ferron_adaptive_batches>"))
+                throw new AssertionError("Lost adaptive setting");
             if (!loaded.getXML().contains("<target_name>LABEL</target_name>"))
                 throw new AssertionError("Missing snapshot after saving the dialog");
             if (!"Second".equals(loaded.getDatabaseMeta().getName()) ||
@@ -110,6 +116,13 @@ public class OutputIntegrationTest {
             throw new AssertionError("Truncate flag lost");
         sql.execute("DELETE FROM ITEMS");
         if (loaded.truncateTable()) sql.execute("INSERT INTO ITEMS VALUES(1, 'old')");
+        if (!Boolean.getBoolean("test.ui") && !Boolean.getBoolean("test.platform")) {
+            String enabled = saved.getXML().replace("<ferron_adaptive_batches>N", "<ferron_adaptive_batches>Y");
+            Files.write(file, enabled.getBytes(UTF_8));
+            saved = new TransMeta(file.toString());
+            if (!saved.getXML().contains("<ferron_adaptive_batches>Y"))
+                throw new AssertionError("Missing adaptive option in AUTO");
+        }
         Trans t = new Trans(saved);
         t.execute(null);
         t.waitUntilFinished();
@@ -234,6 +247,9 @@ public class OutputIntegrationTest {
                 if (combo.indexOf("2048") >= 0) combo.setText("2048");
                 if (combo.indexOf("JDBC") >= 0) combo.setText("JDBC");
             }
+            Button adaptive = button(shell, "Adaptive JDBC batches");
+            if (adaptive.getSelection()) throw new AssertionError("Unexpected adaptive default");
+            if (adaptive.isEnabled()) throw new AssertionError("JDBC must disable adaptive batches");
             if (button(shell, "Binary COPY").getSelection() || button(shell, "Double buffer").getSelection())
                 throw new AssertionError("Stream options should default to off");
             Button truncate = button(shell, "Truncate table");
@@ -244,6 +260,9 @@ public class OutputIntegrationTest {
                 if (choice.indexOf("JDBC") < 0) continue;
                 for (String requested : new String[]{"AUTO","JDBC"}) {
                     choice.setText(requested);
+                    if (adaptive.isEnabled() != requested.equals("AUTO"))
+                        throw new AssertionError("Adaptive checkbox state for " + requested);
+                    if (adaptive.isEnabled()) adaptive.setSelection(true);
                     button(shell,"Check mode").notifyListeners(SWT.Selection,null);
                     String expectedMode = requested.equals("AUTO") ? "BATCH" : "JDBC";
                     boolean found = false;

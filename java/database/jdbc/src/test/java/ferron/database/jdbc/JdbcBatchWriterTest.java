@@ -63,6 +63,47 @@ class JdbcBatchWriterTest {
         });
     }
 
+    @Test void slowFirstSendOnlyChangesOptedInWriter() throws Exception {
+        for (boolean adaptive : new boolean[]{false, true}) {
+            List<Integer> sizes = new ArrayList<>();
+            Connection tracked = onBatch((statement, method, args) -> {
+                if (sizes.isEmpty()) Thread.sleep(120);
+                int[] counts = (int[]) method.invoke(statement, args);
+                sizes.add(counts.length);
+                return counts;
+            });
+            int base = adaptive ? 512 : 0;
+            List<Object[]> values = new ArrayList<>();
+            for (int id = 1; id <= 512; id++) values.add(new Object[]{base + id, "name"});
+            try (JdbcBatchWriter writer = new JdbcBatchWriter(tracked, 256, Types.INTEGER, Types.VARCHAR)) {
+                if (adaptive) writer.enableAdaptiveBatches();
+                writer.write(plan(WRITER_MANAGED), values, () -> false);
+                assertEquals(adaptive ? Arrays.asList(256,128,128) : Arrays.asList(256,256), sizes);
+                assertEquals(base + 512, count());
+            }
+        }
+    }
+
+    @Test void adaptiveWriterHonorsCapAndRollsBackPreviousSends() throws Exception {
+        AtomicInteger sends = new AtomicInteger();
+        Connection tracked = onBatch((s, m, a) -> {
+            sends.incrementAndGet();
+            return m.invoke(s, a);
+        });
+        try (JdbcBatchWriter writer = new JdbcBatchWriter(tracked, 800, Types.INTEGER, Types.VARCHAR)) {
+            writer.limitBatchSize(2);
+            writer.enableAdaptiveBatches();
+            WritePlan plan = plan(WRITER_MANAGED);
+            List<Object[]> duplicate = Arrays.asList(rows.get(0), rows.get(1), rows.get(0));
+            assertThrows(WriteFailure.class, () -> writer.write(plan, duplicate, () -> false));
+            assertEquals(2, sends.get());
+            assertEquals(0, count());
+            writer.write(plan, rows, () -> false);
+            assertEquals(4, sends.get());
+            assertEquals(3, count());
+        }
+    }
+
     @Test void smallerDriverBatchesStayInOneTransaction() throws Exception {
         AtomicInteger sends = new AtomicInteger();
         Connection tracked = onBatch((s, m, a) -> {

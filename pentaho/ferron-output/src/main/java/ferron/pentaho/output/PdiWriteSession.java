@@ -156,6 +156,10 @@ public final class PdiWriteSession implements AutoCloseable, WriteStrategy {
         }
     }
 
+    void enableAdaptiveBatches() {
+        ((JdbcBatchWriter)writer).enableAdaptiveBatches();
+    }
+
     BatchProfile enableBatchProfile() {
         return ((JdbcBatchWriter)writer).enableBatchProfile();
     }

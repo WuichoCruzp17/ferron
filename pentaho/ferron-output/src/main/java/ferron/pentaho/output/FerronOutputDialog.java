@@ -32,7 +32,7 @@ public final class FerronOutputDialog extends BaseStepDialog implements StepDial
     private Text keys;
     private Combo buffer;
     private Button cacheEnabled, validateCache;
-    private Button truncate, binaryCopy, doubleBuffer;
+    private Button truncate, binaryCopy, doubleBuffer, adaptiveBatches;
     private Text name, batch, interval;
     private Table mapping;
     private final List<TableEditor> editors = new ArrayList<>();
@@ -275,6 +275,7 @@ public final class FerronOutputDialog extends BaseStepDialog implements StepDial
         model.keys = keys.getText().trim();
         model.setTruncateTable(truncate.getSelection());
         model.binaryCopy = binaryCopy.getSelection();
+        model.adaptiveBatches = adaptiveBatches.getSelection();
         model.doubleBuffer = doubleBuffer.getSelection();
         model.bufferKiB = Integer.parseInt(buffer.getText());
         model.commitRows = period;
@@ -330,6 +331,17 @@ public final class FerronOutputDialog extends BaseStepDialog implements StepDial
                 .setToolTipText("Preview strategy for mapped columns. Does not write rows or test COPY encoding.");
         field("Batch size", batch = new Text(shell, SWT.BORDER), model.getCommitSize());
         button(shell, "Get fields", () -> inspect("fields"));
+        adaptiveBatches = new Button(shell, SWT.CHECK);
+        adaptiveBatches.setText("Adaptive JDBC batches");
+        adaptiveBatches.setSelection(model.adaptiveBatches);
+        adaptiveBatches.setToolTipText("BATCH only. Adjust JDBC sends using latency and JVM heap. Commit size stays fixed.");
+        Label adaptiveHint = new Label(shell, SWT.NONE);
+        adaptiveHint.setLayoutData(new GridData(SWT.FILL, SWT.CENTER, true, false, 2, 1));
+        adaptiveHint.setText("BATCH only. Adjusts rows per send and keeps the commit interval.");
+        Runnable updateAdaptive = () -> adaptiveBatches.setEnabled(
+                mode.getText().equals("BATCH") || mode.getText().equals("AUTO"));
+        mode.addListener(SWT.Modify, e -> updateAdaptive.run());
+        updateAdaptive.run();
         field("Stream commit (rows)", interval = new Text(shell, SWT.BORDER), model.commitRows);
         interval.setToolTipText("Dedicated BULK only. Blank = per batch. 0 = commit at end.");
         new Label(shell, SWT.NONE);
