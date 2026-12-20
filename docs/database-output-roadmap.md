@@ -1,6 +1,6 @@
 # Ferron Database Output · Fase 22
 
-**Estado** - Fases 22.1 a 22.13 completadas. Las fases 22.14 a 22.18 siguen pendientes.
+**Estado** - Fases 22.1 a 22.13 completadas. 22.14 en pruebas locales. Fases 22.15 a 22.18 pendientes.
 
 El objetivo es escribir filas de cualquier paso de Pentaho Data Integration (PDI) mediante una conexión configurada en Kettle. Una aplicación Java también podrá usar el motor de escritura sin instalar Pentaho. El primer caso será INSERT por lotes con JDBC. La compatibilidad con cada combinación de controlador, motor y plataforma se publicará después de probarla.
 
@@ -376,6 +376,23 @@ El plugin usará los controladores disponibles en Pentaho. Si falta el controlad
 | 22.16 | Operaciones por clave | Añadir UPDATE, UPSERT y DELETE. Probar claves simples y compuestas, ausencia de claves y estrategias MERGE solo en motores compatibles. |
 | 22.17 | Compatibilidad multiplataforma | Probar el mismo JAR en Windows, Linux y macOS con Spoon y Pan. Registrar versiones de Java, PDI y controladores. Incluir Java 8 y versiones posteriores compatibles con cada PDI. |
 | 22.18 | Rendimiento y distribución | Publicar medianas, huellas de datos, rechazos, memoria y comportamiento ante fallos. Validar instalación independiente de `ferron-output.zip` y regresiones del plugin de entrada. |
+
+## 22.14 Oracle por arreglos (en validación)
+
+El listener local de Oracle AI Database 26ai Free anuncia `FREEPDB1` en el puerto 1521. El ZIP incluye el adaptador y utiliza el controlador JDBC externo de Pentaho. Se comprobó la detección de `createOracleArray` con ojdbc8 19.28.0.0 fuera de Spoon.
+
+Para probar el adaptador selecciona `BULK`, transacciones gestionadas por Ferron y lotes de hasta 32 767 filas. Desactiva streaming y truncado. `AUTO` conserva la selección JDBC habitual para Oracle durante esta validación. El adaptador genera un bloque PL/SQL con `FORALL`, vincula una colección por columna y comprueba `SQL%ROWCOUNT` antes del commit. Usa los nombres exactos del esquema, tabla y columnas, normalmente en mayúsculas.
+
+- Admite INTEGER, SMALLINT, BIGINT, NUMERIC y DECIMAL mediante SYS.ODCINUMBERLIST (hasta 38 dígitos significativos). La precisión y escala del destino siguen aplicando.
+- VARCHAR usa SYS.ODCIVARCHAR2LIST con un límite preventivo de 4000 bytes UTF-8 por valor. Para fechas, LOB y otros tipos usa BATCH o JDBC.
+
+### Prueba reproducible
+
+Tras compilar el ZIP con `scripts/pdi/test_output.py`, define JAVA_HOME y PDI_HOME. Ejecuta `python scripts/pdi/oracle_session.py ruta/ojdbc8.jar` para verificar el paquete sin conectarte. Para la prueba real usa una cuenta exclusiva en FREEPDB1 con CREATE SESSION y CREATE TABLE. Define FERRON_ORACLE_USER con el nombre en mayúsculas FERRON_TEST_ seguido de letras o números. Añade `--live` al comando y escribe la contraseña en la consola.
+
+La prueba crea una tabla temporal global con nombre aleatorio y datos privados de sesión. Compara 10 000 filas por modo en lotes de 1000, verifica los valores y comprueba el rollback de BULK con una clave duplicada. Solo vacía y elimina la tabla que creó. Los tiempos incluyen escritura y commit. Excluyen conexión, creación de tabla y verificación. Una ejecución sirve como diagnóstico inicial.
+
+Pasaron las pruebas locales de Maven, H2, integración de Pentaho y carga del controlador. Quedan pendientes la ejecución de PL/SQL y las mediciones reales en Oracle.
 
 ## Revisión antes de cerrar cada fase
 

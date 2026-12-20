@@ -10,6 +10,7 @@ public final class WriteSelection {
 
     /** Providers only inspect capabilities here. Never send rows or close the borrowed handle. */
     public interface BulkProvider<T> {
+        default boolean automatic() { return true; }
         Class<T> api();
         WriteStrategy probe(Connection owner, T api, WritePlan plan, int[] types, int batchSize)
                 throws SQLException;
@@ -65,6 +66,7 @@ public final class WriteSelection {
         if (requested == Mode.AUTO || requested == Mode.BULK) {
             for (BulkProvider<?> provider : providers) {
                 try {
+                    if (requested == Mode.AUTO && !provider.automatic()) continue;
                     WriteStrategy candidate = probe(provider, c, plan, types, size);
                     if (candidate != null && candidate.supports(plan)
                             && (!streaming || candidate instanceof StreamingWrite)

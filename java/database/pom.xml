@@ -12,6 +12,7 @@
     <module>adapters/mysql</module>
     <module>adapters/mariadb</module>
     <module>adapters/sqlserver</module>
+    <module>adapters/oracle</module>
   </modules>
   <properties>
     <maven.compiler.release>8</maven.compiler.release>
