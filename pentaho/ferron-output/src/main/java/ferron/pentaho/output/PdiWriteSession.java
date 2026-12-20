@@ -34,17 +34,20 @@ public final class PdiWriteSession implements AutoCloseable, WriteStrategy {
     public static PdiWriteSession open(Trans trans, VariableSpace variables, String partition,
                                        String reference, int batchSize, int... types)
             throws KettleException {
-        return openSession(trans, variables, partition, reference, batchSize, types, null, null, null);
+        return openSession(trans, variables, partition, reference, batchSize, types, null, null);
     }
 
     static PdiWriteSession openMapped(Trans trans, VariableSpace variables, String partition,
-            String reference, int batchSize, String schema, String table, String[] targets) throws KettleException {
-        return openSession(trans, variables, partition, reference, batchSize, new int[targets.length],
-                schema, table, targets);
+            FerronOutputMeta step, int batchSize, String schema, String table,
+            org.pentaho.di.core.row.ValueMetaInterface[] fields) throws KettleException {
+        String reference = step.getDatabaseMeta().getName();
+        TableMetadataCache.Lookup lookup = new TableMetadataCache.Lookup(variables.environmentSubstitute(reference),
+                schema, table, step.getFieldStream(), step.getFieldDatabase(), fields);
+        return openSession(trans, variables, partition, reference, batchSize, new int[fields.length], lookup, step);
     }
 
     private static PdiWriteSession openSession(Trans trans, VariableSpace variables, String partition,
-            String reference, int batchSize, int[] types, String schema, String table, String[] targets)
+            String reference, int batchSize, int[] types, TableMetadataCache.Lookup lookup, FerronOutputMeta step)
             throws KettleException {
         if (batchSize < 1 || types == null || types.length == 0)
             throw new IllegalArgumentException("Expected a positive batch size and SQL types");
@@ -76,14 +79,16 @@ public final class PdiWriteSession implements AutoCloseable, WriteStrategy {
             Connection connection = db.getConnection();
             if (connection == null || connection.getAutoCommit() == shared)
                 throw new SQLException("Unexpected transaction mode");
-            if (targets != null) types = Destination.types(connection, schema, table, targets);
+            if (lookup != null) types = lookup.resolve(connection, step.cache, step.truncateTable());
             PdiWriteSession session = new PdiWriteSession(db, new JdbcBatchWriter(connection, batchSize, types), shared);
             session.sqlTypes = types.clone();
             session.batchSize = batchSize;
             return session;
         } catch (Exception | LinkageError error) {
             // Kettle exceptions can contain connection strings or credentials.
-            KettleException failure = new KettleException(driverMissing(error)
+            KettleException failure = new KettleException(error instanceof TableMetadataCache.Changed
+                    ? "Destination metadata changed. Refresh metadata and save the transformation."
+                    : driverMissing(error)
                     ? "JDBC driver unavailable" + driverHint(meta) + ". Install the matching driver in Pentaho and restart PDI."
                     : "Cannot open the PDI database connection. Check variables, driver, transaction settings, target columns and SELECT permission.");
             if (!shared && db.getConnection() != null) {

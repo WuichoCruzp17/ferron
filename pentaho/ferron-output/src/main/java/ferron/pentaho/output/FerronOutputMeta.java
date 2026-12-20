@@ -24,6 +24,7 @@ import org.pentaho.di.trans.steps.tableoutput.TableOutputMeta;
 public final class FerronOutputMeta extends TableOutputMeta {
     @Override public void setDefault() {
         super.setDefault();
+        cache = TableMetadataCache.NEW;
         operation = Operation.INSERT;
         keys = "";
         mode = Mode.AUTO;
@@ -40,6 +41,7 @@ public final class FerronOutputMeta extends TableOutputMeta {
     }
 
     private static final String OP = "ferron_operation", KEYS = "ferron_key_columns";
+    TableMetadataCache cache = TableMetadataCache.OFF;
     Operation operation = Operation.INSERT;
     String keys = "";
 
@@ -74,7 +76,7 @@ public final class FerronOutputMeta extends TableOutputMeta {
     }
 
     @Override public String getXML() {
-        return super.getXML() + XMLHandler.addTagValue(OP, operation.name()) + XMLHandler.addTagValue(KEYS, keys)
+        return super.getXML() + cache.xml() + XMLHandler.addTagValue(OP, operation.name()) + XMLHandler.addTagValue(KEYS, keys)
                 + XMLHandler.addTagValue(KEY, mode.name()) + XMLHandler.addTagValue(COMMIT, commitRows)
                 + XMLHandler.addTagValue(BUFFER, Integer.toString(bufferKiB))
                 + XMLHandler.addTagValue(BINARY, binaryCopy) + XMLHandler.addTagValue(DOUBLE, doubleBuffer);
@@ -82,6 +84,7 @@ public final class FerronOutputMeta extends TableOutputMeta {
 
     @Override public void loadXML(Node node, List<DatabaseMeta> db, IMetaStore store) throws KettleXMLException {
         super.loadXML(node, db, store);
+        cache = TableMetadataCache.read(XMLHandler.getSubNode(node, TableMetadataCache.TAG));
         readOperation(XMLHandler.getTagValue(node, OP), XMLHandler.getTagValue(node, KEYS));
         binaryCopy = "Y".equalsIgnoreCase(XMLHandler.getTagValue(node, BINARY));
         doubleBuffer = "Y".equalsIgnoreCase(XMLHandler.getTagValue(node, DOUBLE));
@@ -93,6 +96,7 @@ public final class FerronOutputMeta extends TableOutputMeta {
     @Override public void saveRep(Repository repo, IMetaStore store, ObjectId trans, ObjectId step)
             throws KettleException {
         super.saveRep(repo, store, trans, step);
+        repo.saveStepAttribute(trans, step, TableMetadataCache.TAG, cache.xml());
         repo.saveStepAttribute(trans, step, OP, operation.name());
         repo.saveStepAttribute(trans, step, KEYS, keys);
         repo.saveStepAttribute(trans, step, BINARY, binaryCopy);
@@ -105,6 +109,7 @@ public final class FerronOutputMeta extends TableOutputMeta {
     @Override public void readRep(Repository repo, IMetaStore store, ObjectId step, List<DatabaseMeta> db)
             throws KettleException {
         super.readRep(repo, store, step, db);
+        cache = TableMetadataCache.repository(repo.getStepAttributeString(step, TableMetadataCache.TAG));
         readOperation(repo.getStepAttributeString(step, OP), repo.getStepAttributeString(step, KEYS));
         binaryCopy = repo.getStepAttributeBoolean(step, BINARY);
         doubleBuffer = repo.getStepAttributeBoolean(step, DOUBLE);

@@ -1,6 +1,6 @@
 # Ferron Database Output · Fase 22
 
-**Estado** - Fases 22.1 a 22.13 completadas. 22.14 en pruebas locales. 22.15 y 22.16 validadas con H2. 22.17 parcial (Windows y Pan en Ubuntu WSL). 22.18, 23.1 y 23.2 probadas en Windows con H2.
+**Estado** - Fases 22.1 a 22.13 completadas. 22.14 en pruebas locales. 22.15 y 22.16 validadas con H2. 22.17 parcial (Windows y Pan en Ubuntu WSL). 22.18, 23.1, 23.2 y 23.2.1 probadas en Windows con H2.
 
 El objetivo es escribir filas de cualquier paso de Pentaho Data Integration (PDI) mediante una conexión configurada en Kettle. Una aplicación Java también podrá usar el motor de escritura sin instalar Pentaho. El primer caso será INSERT por lotes con JDBC. La compatibilidad con cada combinación de controlador, motor y plataforma se publicará después de probarla.
 
@@ -537,6 +537,34 @@ JDBC registró un 1,7 % más de filas/s y BATCH un 4,2 % menos. El control nativ
 Las cargas válidas coincidieron en huella. Ante una clave duplicada se conservaron 800 filas y se revirtieron tres por prueba. Pasaron las pruebas de tipos, el diálogo SWT, Pan y la integración con Ferron CSV Input. No se midieron servidores externos.
 
 ZIP candidato de 23.2 (SHA-256) `a24225c386474c77155bd31fe26c54b92b2c24953619eac2a9c11818c3f92b6f`.
+
+## 23.2.1 Caché opcional de columnas en Ferron Database Output
+
+En Spoon, abre el paso, selecciona la conexión, el esquema y la tabla y completa el mapeo. Guarda el paso con **OK** y después guarda la transformación para persistir el cambio en el KTR o repositorio.
+
+| Control | Comportamiento |
+|---|---|
+| Cache table metadata | Activado en pasos nuevos. Al pulsar OK consulta la estructura sin leer registros y guarda los metadatos de las columnas mapeadas. Desactívalo para guardar sin conectarte y consultar la tabla durante la ejecución. |
+| Refresh metadata | Comprueba la estructura con el mapeo actual sin modificarlo. OK vuelve a consultar para guardar el estado más reciente. Cancel descarta los cambios. |
+| Validate on execution | Desactivado por defecto. Al activarlo compara las columnas guardadas con las actuales antes de escribir. Si cambian, detiene la carga. Truncate table fuerza esta comprobación cuando se reutiliza la caché. |
+
+Los pasos sin `ferron_metadata_cache` conservan la consulta inicial habitual. Para activarla en un KTR antiguo marca la casilla y guarda. Si falla la consulta en Spoon, revisa la conexión, los campos y el permiso SELECT o desactiva la caché.
+
+La versión 1 del bloque XML contiene los indicadores, la firma y, por columna, nombre, tipo JDBC, nombre del tipo, precisión, escala e indicador de nulabilidad JDBC. La firma vincula la conexión resuelta, catálogo, esquema, tabla, mapeo ordenado y tipos de entrada con la estructura. El bloque no guarda la URL, credenciales ni valores de entrada. Los repositorios usan el mismo bloque como atributo del paso.
+
+Una caché válida omite la consulta de columnas de Ferron al iniciar. Se sigue abriendo la conexión y los adaptadores específicos pueden consultar otras capacidades. Si cambian la conexión, el destino, los campos o los tipos de entrada, si falta la firma o si el controlador no permite identificar el destino, se consultan los tipos actuales. Esta consulta no reescribe la transformación. Para renovar la copia persistente abre el paso y guarda de nuevo.
+
+Sin validación, un cambio externo en la tabla puede dejar los tipos desactualizados. Activa la validación si el esquema cambia frecuentemente. Las restricciones, claves y conversiones por valor se siguen aplicando en sus etapas habituales.
+
+### Verificación
+
+Windows, Java 8 y Pentaho 8.3 con H2. La captura y dos reutilizaciones del XML requirieron una sola consulta de estructura. Se probaron cambios de conexión, tabla, mapeo, tipo de entrada, versión, precisión y controlador sin catálogo. Un cambio de VARCHAR(50) a VARCHAR(70) activó el bloqueo con validación o truncado. Se verificaron el diálogo SWT, la reapertura del KTR, la serialización del atributo de repositorio, la paridad de tipos y Pan. No se midió la velocidad de carga ni se probó un servidor de repositorio externo.
+
+### Próximas fases
+
+- 23.2.2 Preparar las conversiones por columna a partir de los metadatos.
+- 23.2.3 Ampliar la escritura directa de campos compatibles.
+- 23.2.4 Comparar tiempos de inicio y ejecución con y sin caché.
 
 ## Revisión antes de cerrar cada fase
 

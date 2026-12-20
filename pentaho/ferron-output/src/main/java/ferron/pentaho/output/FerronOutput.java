@@ -63,7 +63,7 @@ public final class FerronOutput extends BaseStep implements StepInterface {
             columns.add(new WritePlan.Column(i, target[i]));
         }
         session = PdiWriteSession.openMapped(getTrans(), this, getPartitionID(),
-                m.getDatabaseMeta().getName(), size, schema, table, target);
+                m, size, schema, table, fields);
         executor = new WriteExecutor(session);
         catalog = session.catalog();
         plan = new WritePlan(schema == null || schema.isEmpty() ? null : schema,

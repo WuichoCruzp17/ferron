@@ -40,7 +40,9 @@ public class OutputIntegrationTest {
         TableOutputMeta step = (TableOutputMeta)meta.findStep("Valid rows").getStepMetaInterface();
         if (!step.getXML().contains("<ferron_write_mode>BATCH</ferron_write_mode>"))
             throw new AssertionError("Legacy mode changed");
+        if (!step.getXML().contains("<enabled>N</enabled>")) throw new AssertionError("Legacy cache enabled");
         step.setDefault();
+        if (!step.getXML().contains("<enabled>Y</enabled>")) throw new AssertionError("New cache disabled");
         if (step.truncateTable()) throw new AssertionError("Truncate must default to off");
         step.setTruncateTable(!ferron && !Boolean.getBoolean("test.platform"));
         step.setDatabaseMeta(db);
@@ -95,6 +97,8 @@ public class OutputIntegrationTest {
             Files.write(file, saved.getXML().getBytes(UTF_8));
             saved = new TransMeta(file.toString());
             loaded = (TableOutputMeta)saved.findStep("Valid rows").getStepMetaInterface();
+            if (!loaded.getXML().contains("<target_name>LABEL</target_name>"))
+                throw new AssertionError("Missing snapshot after saving the dialog");
             if (!"Second".equals(loaded.getDatabaseMeta().getName()) ||
                     loaded.getXML().contains(URL) || loaded.getXML().contains("<password>"))
                 throw new AssertionError("Expected a connection reference only");
@@ -256,6 +260,7 @@ public class OutputIntegrationTest {
                     throw new AssertionError("Field lookup failed");
                 ((org.eclipse.swt.custom.CCombo)grid.getChildren()[1]).setText("name");
             }
+            button(shell, "Refresh metadata").notifyListeners(SWT.Selection, null);
             button(shell, "OK").notifyListeners(SWT.Selection, null);
         });
         if (!"Valid rows".equals(dialog.open()) ||

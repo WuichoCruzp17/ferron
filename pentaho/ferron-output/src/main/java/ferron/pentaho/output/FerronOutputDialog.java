@@ -31,6 +31,7 @@ public final class FerronOutputDialog extends BaseStepDialog implements StepDial
     private Combo schema, table, mode, operation;
     private Text keys;
     private Combo buffer;
+    private Button cacheEnabled, validateCache;
     private Button truncate, binaryCopy, doubleBuffer;
     private Text name, batch, interval;
     private Table mapping;
@@ -197,7 +198,33 @@ public final class FerronOutputDialog extends BaseStepDialog implements StepDial
         }
     }
 
-    private void save() {
+    private TableMetadataCache capture(DatabaseMeta meta, List<String> src, List<String> dst) {
+        if (!cacheEnabled.getSelection()) return TableMetadataCache.OFF;
+        Database db = new Database(transformation, (DatabaseMeta)meta.clone());
+        db.shareVariablesWith(transformation);
+        try {
+            org.pentaho.di.core.row.RowMetaInterface input = transformation.getPrevStepFields(original);
+            org.pentaho.di.core.row.ValueMetaInterface[] fields =
+                    new org.pentaho.di.core.row.ValueMetaInterface[src.size()];
+            for (int i = 0; i < fields.length; i++) {
+                int index = input.indexOfValue(src.get(i));
+                if (index < 0) throw new IllegalArgumentException();
+                fields[i] = input.getValueMeta(index);
+            }
+            db.connect();
+            TableMetadataCache.Lookup lookup = new TableMetadataCache.Lookup(
+                    transformation.environmentSubstitute(meta.getName()),
+                    transformation.environmentSubstitute(schema.getText()),
+                    transformation.environmentSubstitute(table.getText()),
+                    src.toArray(new String[0]), dst.toArray(new String[0]), fields);
+            return lookup.capture(db.getConnection(), validateCache.getSelection());
+        } catch (Exception failure) {
+            message("Cannot cache metadata. Check mappings and SELECT access or disable Cache table metadata.");
+            return null;
+        } finally { db.disconnect(); }
+    }
+
+    private void save(boolean refreshOnly) {
         DatabaseMeta db = transformation.findDatabase(connection.getText());
         if (db == null || name.getText().trim().isEmpty() || table.getText().trim().isEmpty()) {
             message("Step name, connection and table are required."); return;
@@ -235,6 +262,15 @@ public final class FerronOutputDialog extends BaseStepDialog implements StepDial
         try {
             validateKeys(op, dst);
         } catch (IllegalArgumentException invalid) { message(invalid.getMessage()); return; }
+        TableMetadataCache snapshot = capture(db, src, dst);
+        if (snapshot == null) return;
+        if (refreshOnly) {
+            connectionStatus.setText(snapshot.reusable()
+                    ? "Checked " + dst.size() + " columns. OK refreshes and saves the metadata."
+                    : "Driver identity unavailable. Execution will query the table.");
+            return;
+        }
+        model.cache = snapshot;
         model.operation = op;
         model.keys = keys.getText().trim();
         model.setTruncateTable(truncate.getSelection());
@@ -321,6 +357,20 @@ public final class FerronOutputDialog extends BaseStepDialog implements StepDial
         Label warning = new Label(shell, SWT.WRAP);
         warning.setLayoutData(new GridData(SWT.FILL, SWT.CENTER, true, false, 2, 1));
         warning.setText("Removes all existing rows before the first write on every run. Some databases commit immediately.");
+        cacheEnabled = new Button(shell, SWT.CHECK);
+        cacheEnabled.setText("Cache table metadata");
+        cacheEnabled.setSelection(model.cache.enabled);
+        validateCache = new Button(shell, SWT.CHECK);
+        validateCache.setText("Validate on execution");
+        validateCache.setSelection(model.cache.validate);
+        validateCache.setToolTipText("Compare mapped columns before writing. Always checked for truncate.");
+        Button refresh = button(shell, "Refresh metadata", () -> save(true));
+        Runnable updateCache = () -> {
+            validateCache.setEnabled(cacheEnabled.getSelection());
+            refresh.setEnabled(cacheEnabled.getSelection());
+        };
+        cacheEnabled.addListener(SWT.Selection, e -> updateCache.run());
+        updateCache.run();
         Label hint = new Label(shell, SWT.NONE);
         hint.setText("Get fields resets mappings. Leave input blank to omit a column.");
         hint.setLayoutData(new GridData(SWT.FILL, SWT.CENTER, true, false, 3, 1));
@@ -340,10 +390,10 @@ public final class FerronOutputDialog extends BaseStepDialog implements StepDial
         Composite actions = new Composite(shell, SWT.NONE);
         actions.setLayoutData(new GridData(SWT.CENTER, SWT.CENTER, true, false, 3, 1));
         actions.setLayout(new RowLayout());
-        button(actions, "OK", this::save);
+        button(actions, "OK", () -> save(false));
         button(actions, "Cancel", shell::dispose);
         shell.addListener(SWT.Dispose, e -> editors.forEach(TableEditor::dispose));
-        shell.setSize(760, 695);
+        shell.setSize(820, 735);
         shell.setMinimumSize(550, 410);
         Display display = shell.getDisplay();
         shell.open();
