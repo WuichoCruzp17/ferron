@@ -44,6 +44,8 @@ with tempfile.TemporaryDirectory(dir=out) as tmp:
                    cwd=work, check=True, timeout=30)
     subprocess.run([jdk / "java", "-cp", cp, "ferron.pentaho.output.TableMetadataCacheTest"],
                    cwd=work, check=True, timeout=30)
+    subprocess.run([jdk / "java", "-cp", cp, "ferron.pentaho.output.InputQueueProfileTest"],
+                   cwd=work, check=True, timeout=30)
     subprocess.run([jdk / "java", "-cp", cp, "ferron.pentaho.output.JdbcRowsTest"],
                    cwd=work, check=True, timeout=30)
     package = plugins / "ferron-output"

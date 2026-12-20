@@ -1,6 +1,6 @@
 # Ferron Database Output · Fase 22
 
-**Estado** - Fases 22.1 a 22.13 completadas. 22.14 en pruebas locales. 22.15 y 22.16 validadas con H2. 22.17 parcial (Windows y Pan en Ubuntu WSL). 22.18, 23.1, 23.2, 23.2.1, 23.2.2, 23.2.3, 23.2.4, 23.3, 23.4, 23.5, 23.6, 23.7 y 23.8 probadas en Windows con H2.
+**Estado** - Fases 22.1 a 22.13 completadas. 22.14 en pruebas locales. 22.15 y 22.16 validadas con H2. 22.17 parcial (Windows y Pan en Ubuntu WSL). 22.18, 23.1, 23.2, 23.2.1, 23.2.2, 23.2.3, 23.2.4, 23.3, 23.4, 23.5, 23.6, 23.7, 23.8 y 23.9 probadas en Windows con H2.
 
 El objetivo es escribir filas de cualquier paso de Pentaho Data Integration (PDI) mediante una conexión configurada en Kettle. Una aplicación Java también podrá usar el motor de escritura sin instalar Pentaho. El primer caso será INSERT por lotes con JDBC. La compatibilidad con cada combinación de controlador, motor y plataforma se publicará después de probarla.
 
@@ -762,6 +762,28 @@ La velocidad subió un 1,82 % con 200 filas. El tiempo acumulado de executeBatch
 Las 48 cargas válidas coincidieron en huella. Las cuatro pruebas con duplicados conservaron 800 filas y revirtieron tres. Una prueba Java adicional provocó un duplicado en el segundo envío y verificó el rollback del primero. Pasaron 76 pruebas Java y la integración y el diálogo SWT. Reproduce con `py -3.12 scripts/pdi/platform_output.py --batch-profile --jdbc-batch-limit 200` y repite con 800. Guarda target/pdi-output/batch-profile.csv después de cada ejecución.
 
 SHA-256 del ZIP `a305ab2b8f2ef7e54913d802d7a6d7389b62a1ad3aad21146a4a1cf572bf1112`.
+
+## 23.9 Cola de entrada de Pentaho
+
+En una copia de la transformación abre sus propiedades en Spoon (Ctrl+T), busca el tamaño del conjunto de filas entre pasos (rowset) y compara 1 000 y 10 000. En el XML corresponde a `<size_rowset>` dentro de `<info>`. Es una propiedad de la transformación y puede aumentar el uso de memoria en cada conexión entre pasos. Mantén fijo el tamaño de transacción. El plugin no cambia esta propiedad ni los archivos KTR.
+
+Se mantuvo getRow() para respetar la entrega y los contadores de PDI 8.3. Las interfaces BaseStep y RowSet revisadas ofrecen lectura individual. El perfil opcional `FERRON_OUTPUT_PROFILE=true` en BATCH toma una muestra de rowsetInputSize() cada 257 llamadas desde la segunda, fuera del intervalo cronometrado. No consulta el tamaño con el perfil desactivado.
+
+- queueSamples y emptySamples cuentan muestras totales y muestras con cero filas. depthSum dividido entre queueSamples da la ocupación media muestreada. peakDepth es el mayor valor observado. Se suman todas las entradas.
+- slowReads cuenta llamadas a getRow de al menos 1 ms. slowReadNs suma su duración y maxReadNs registra la llamada más larga. Incluyen trabajo interno, esperas y pausas. Una muestra con datos no descarta que la cola se vacíe entre muestras.
+
+[CSV de la comparación](benchmark/output-queue-23-9.csv). Windows, Java 8, PDI 8.3, CSV nativo con dos campos reordenados y conversión diferida, Ferron BATCH y H2 en memoria. 400 003 filas, 800 por transacción, 501 envíos y 501 commits. Orden de capacidad 10 000, 1 000, 1 000, 10 000. Medianas por capacidad de 12 cargas sin perfil para rendimiento y heap de JVM y 12 con perfil para el resto.
+
+| Capacidad | Filas/s | Total ms | Pico heap MiB | Ocupación media | getRow ms | Lecturas lentas | Tiempo lento ms | executeBatch ms |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 000 | 426 057 | 938,85 | 221,08 | 554 | 545,66 | 206 | 364,80 | 103,82 |
+| 10 000 | 1 151 767 | 347,34 | 227,81 | 8 683 | 102,09 | 1 | 26,15 | 116,56 |
+
+La cola mayor alcanzó 2,70 veces el rendimiento y redujo el tiempo total un 63,0 %. Incluso su menor velocidad sin perfil superó la mayor de la cola pequeña en estas series. La mediana de muestras vacías fue cero en ambas. El resultado muestra una diferencia en recepción sin aislar una causa concreta de bloqueo. No demuestra una mejora equivalente con PostgreSQL, COPY o filas anchas. Verifica memoria y rendimiento en el destino real antes de adoptar el ajuste.
+
+Las 48 cargas correctas coincidieron en huella y las cuatro pruebas de error conservaron 800 filas y revirtieron tres. Pasaron 76 pruebas Java, la prueba de muestreo, la integración y el diálogo SWT. Ejecuta `py -3.12 scripts/pdi/platform_output.py --batch-profile --rowset-size 10000` y repite con 1000. Conserva target/pdi-output/batch-profile.csv tras cada serie.
+
+SHA-256 del ZIP `f419d01fc17a38d8e38777fd3ab37cc084b20e16693eae906b8228652837dc50`.
 
 ## Revisión antes de cerrar cada fase
 

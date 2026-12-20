@@ -20,7 +20,10 @@ parser.add_argument("--package", type=Path, help="alternate output ZIP for compa
 parser.add_argument("--ordered-input", action="store_true", help="profile ordered fields without lazy storage")
 parser.add_argument("--wide-input", action="store_true", help="use twelve ordered fields")
 parser.add_argument("--jdbc-batch-limit", type=int, help="limit rows per executeBatch in profile tests")
+parser.add_argument("--rowset-size", type=int, help="PDI queue capacity in the isolated BATCH benchmark")
 args = parser.parse_args()
+if args.rowset_size is not None and (not args.batch_profile or not 1 <= args.rowset_size <= 400003):
+    parser.error("--rowset-size requires --batch-profile and a capacity from 1 to 400003")
 if args.jdbc_batch_limit is not None and (not args.batch_profile or not 1 <= args.jdbc_batch_limit <= 2147483647):
     parser.error("Use --batch-profile and a positive Java integer for --jdbc-batch-limit")
 if args.wide_input and not args.ordered_input:
@@ -65,6 +68,7 @@ with tempfile.TemporaryDirectory(prefix="ferron-platform-") as folder:
     run(prefix + "PanFixture", "verify")
     if args.batch_profile:
         result = subprocess.run([*java, "-Xms256m", "-Xmx512m", "-Dtest.batchProfile=true",
+                                 "-Dtest.rowsetSize=" + str(args.rowset_size or 0),
                                  "-Dtest.jdbcBatchLimit=" + str(args.jdbc_batch_limit or ""),
                                  "-Dtest.wideInput=" + str(args.wide_input).lower(),
                                  "-Dtest.orderedInput=" + str(args.ordered_input).lower(), prefix + "OutputDistributionTest"], cwd=work, stdout=subprocess.PIPE,
@@ -82,6 +86,16 @@ with tempfile.TemporaryDirectory(prefix="ferron-platform-") as folder:
             rows = list(csv.DictReader(stream))
         if len(rows) != 13 or len({r["sha256"] for r in rows[:-1]}) != 1 or rows[-1]["verified_rows"] != "800":
             raise RuntimeError("Profile verification failed")
+        if args.rowset_size:
+            for profile in profiles:
+                samples = int(profile["queueSamples"])
+                peak = int(profile["peakDepth"])
+                if not (samples == (400003 + 256) // 257 and int(profile["emptySamples"]) <= samples
+                        and peak <= args.rowset_size and int(profile["depthSum"]) <= samples * peak
+                        and int(profile["slowReadNs"]) <= int(profile["getRowNs"])):
+                    raise RuntimeError("Invalid input queue metrics")
+            for row in rows:
+                row["rowset_size"] = args.rowset_size
         dest = root / "target/pdi-output/batch-profile.csv"
         with dest.open("w", newline="") as stream:
             writer = csv.DictWriter(stream, fieldnames=[*rows[0], "profiling", *profiles[0]], lineterminator="\n")

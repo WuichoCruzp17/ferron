@@ -101,6 +101,8 @@ public final class OutputDistributionTest {
         Path file = Paths.get("trial.ktr").toAbsolutePath();
         Files.write(file, config.getBytes(UTF_8));
         TransMeta meta = new TransMeta(file.toString());
+        int rowsetSize = Integer.getInteger("test.rowsetSize", 0);
+        if (rowsetSize > 0) meta.setSizeRowset(rowsetSize);
         TableOutputMeta step = (TableOutputMeta)meta.findStep("Valid rows").getStepMetaInterface();
         if (mode.equals("NATIVE") ? step.getClass()!=TableOutputMeta.class :
                 !step.getXML().contains("<ferron_write_mode>"+mode+"</ferron_write_mode>"))

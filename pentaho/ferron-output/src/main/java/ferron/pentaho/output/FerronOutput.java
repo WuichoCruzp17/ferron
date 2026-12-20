@@ -17,6 +17,7 @@ public final class FerronOutput extends BaseStep implements StepInterface {
     private JdbcRows jdbcRows;
     private int copyOffset = -1;
     private BatchProfile profile;
+    private InputQueueProfile inputProfile;
     private final java.util.function.BooleanSupplier stopped = this::isStopped;
     private final java.util.function.BooleanSupplier cancelWait = () -> isStopped() || getTrans().getErrors() != 0;
     private PdiWriteSession session;
@@ -89,8 +90,10 @@ public final class FerronOutput extends BaseStep implements StepInterface {
                 copyOffset = JdbcRows.contiguousOffset(indexes, decode.length);
             if (choice.mode == WriteSelection.Mode.BATCH) {
                 session.limitBatchSize(getVariable("FERRON_JDBC_BATCH_LIMIT"));
-                if (Boolean.parseBoolean(getVariable("FERRON_OUTPUT_PROFILE")))
+                if (Boolean.parseBoolean(getVariable("FERRON_OUTPUT_PROFILE"))) {
                     profile = session.enableBatchProfile();
+                    inputProfile = new InputQueueProfile();
+                }
             }
         }
         logBasic("Ferron " + operation + " requested=" + m.mode + " selected=" + choice.mode + " reason=" + choice.reason);
@@ -138,13 +141,18 @@ public final class FerronOutput extends BaseStep implements StepInterface {
 
     @Override public boolean processRow(StepMetaInterface meta, StepDataInterface data) throws KettleException {
         // The first row determines the strategy, so its initial wait is excluded.
+        if (inputProfile != null && inputProfile.sampleDue()) inputProfile.sample(rowsetInputSize());
         long inputStart = profile == null ? 0 : System.nanoTime();
         Object[] row = getRow();
-        if (profile != null) profile.received(System.nanoTime() - inputStart);
+        if (profile != null) {
+            long elapsed = System.nanoTime() - inputStart;
+            profile.received(elapsed);
+            inputProfile.received(elapsed);
+        }
         if (row == null) {
             if (!isStopped() && getTrans().getErrors() == 0) {
                 flush();
-                if (profile != null) logBasic("Ferron BATCH profile " + profile);
+                if (profile != null) logBasic("Ferron BATCH profile " + profile + " " + inputProfile);
                 if (stream != null) streamRows(true);
             } else if (stream != null) {
                 abortStream();
