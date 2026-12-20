@@ -1,6 +1,6 @@
 # Ferron Database Output · Fase 22
 
-**Estado** - Fases 22.1 a 22.13 completadas. 22.14 en pruebas locales. 22.15 y 22.16 validadas con H2. 22.17 parcial (Windows y Pan en Ubuntu WSL). 22.18, 23.1, 23.2, 23.2.1, 23.2.2, 23.2.3, 23.2.4, 23.3, 23.4, 23.5, 23.6, 23.7, 23.8, 23.9 y 23.10 probadas en Windows con H2. 23.11, 23.12 y 23.13 probadas en Windows con PostgreSQL 17. 23.14 probada en Windows con H2.
+**Estado** - Fases 22.1 a 22.13 completadas. 22.14 en pruebas locales. 22.15 y 22.16 validadas con H2. 22.17 parcial (Windows y Pan en Ubuntu WSL). 22.18, 23.1, 23.2, 23.2.1, 23.2.2, 23.2.3, 23.2.4, 23.3, 23.4, 23.5, 23.6, 23.7, 23.8, 23.9 y 23.10 probadas en Windows con H2. 23.11, 23.12 y 23.13 probadas en Windows con PostgreSQL 17. 23.14 probada en Windows con H2. 23.15 probada en Windows con PostgreSQL 17.
 
 El objetivo es escribir filas de cualquier paso de Pentaho Data Integration (PDI) mediante una conexión configurada en Kettle. Una aplicación Java también podrá usar el motor de escritura sin instalar Pentaho. El primer caso será INSERT por lotes con JDBC. La compatibilidad con cada combinación de controlador, motor y plataforma se publicará después de probarla.
 
@@ -889,6 +889,27 @@ Con la casilla activa cada escritor empieza con el menor de Batch size y FERRON_
 En H2 se simuló una demora inicial de 120 ms. Para 512 filas con límite de envío de 256, el modo fijo envió 256 + 256 y el adaptativo 256 + 128 + 128. Se verificaron también los topes, la recuperación, el rollback, el XML y el diálogo SWT. AUTO eligió BATCH con CSV nativo y Ferron CSV Input. Pasaron 80 pruebas Java más las comprobaciones de integración. No se ha medido la ganancia en PostgreSQL ni probado un repositorio PDI externo. Mantén la opción apagada para cargas estables hasta comparar con tu controlador.
 
 ZIP de pruebas `target/pdi-output/ferron-output.zip`, SHA-256 `04bbee02b3706a6956ed4fe048f52b12cf08b9b81157e0779895716143f94192`.
+
+## 23.15 Comparación de envíos fijos y adaptativos en PostgreSQL
+
+Para esta carga se recomienda mantener **Adaptive JDBC batches** desactivado. La política redujo el pico medio de heap en unos 11,6 MiB y aumentó la duración media un 7,85 %. Cada modo ganó una ronda. Con dos observaciones por modo no se puede atribuir una penalización estable al ajuste ni al coste de evaluar la política.
+
+[Resultados por carga](benchmark/output-adaptive-23-15.csv). Windows, PDI 8.3, pgJDBC 42.2.5 y PostgreSQL 17 local aislado. Cada ejecución usó el ZIP de 23.14, una JVM nueva, una tabla nueva, los dos millones de filas de customers.csv, Ferron Input FTB1 con prefetch y bloques de 800, cola de 10 000, reWriteBatchedInserts=true, BATCH con límite de envío e intervalo de commit de 10 000. Se activó el perfil en ambos modos para contar llamadas. Orden fijo, adaptativo, adaptativo, fijo.
+
+| Modo | Tiempo s | Filas/s | Envíos | Pico heap MiB | GC ms | WAL MiB | executeBatch s | commit s | P95 consulta µs |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Fijo | 29.6560 | 67440 | 200.0 | 659.4 | 232.0 | 560.5 | 22.184 | 4.381 | 447.5 |
+| Adaptativo | 31.9835 | 62532 | 401.5 | 647.8 | 227.0 | 561.2 | 19.197 | 9.293 | 446.5 |
+
+Las filas/s se calculan dividiendo cuatro millones por la suma de los tiempos de cada pareja. Las demás columnas son medias de dos ejecuciones. El tiempo de executeBatch y de commit es acumulado por carga. El pico de heap representa la JVM completa muestreada aproximadamente cada 100 ms. El WAL incluye actividad del clúster. No se midió la memoria del servidor.
+
+El modo fijo hizo 200 envíos por carga. El adaptativo hizo 402 y 401, manteniendo 200 confirmaciones. El tiempo acumulado en executeBatch bajó, pero el de commit subió en promedio. La prueba no identifica la causa de esa variación. El ajuste cambia el número de llamadas y por ello no aísla el coste de las comprobaciones.
+
+Se efectuaron 60 consultas indexadas de referencia por ejecución y una aproximadamente cada 100 ms durante la carga, sobre una tabla temporal de 10 000 claves en otra conexión. El CSV incluye número de muestras, mediana y percentil 95 de cada periodo. Se usó la posición superior de 0,95 × muestras en la lista ordenada. La diferencia de 1 µs entre los promedios de P95 bajo carga no demuestra una ventaja para consultas concurrentes. Esta sonda ligera no representa un servidor saturado.
+
+Se verificaron ocho millones de filas en cuatro destinos y cada tabla coincidió con la huella de referencia. En cada modo se probó además un duplicado en la fila 4 001 con envíos de hasta 1 000 y confirmación cada 10 000. Se comprobó SQLState 23505, cero filas confirmadas y destino vacío.
+
+Para reproducir usa `./scripts/pdi/postgres.ps1 -Csv docs/customers.csv -Phase2315 -ExpectedDigest 'AAJl1ReRlW073kKTQdBgnSvqQxBkSqajLQCjkUsSQHE='`. El directorio de la ejecución en target conserva results.csv y probe-N.csv para cada carga. La prueba verifica el modo activo mediante el registro, valida el número de commits y elimina el clúster de prueba. No requiere modificar Spoon.
 
 ## Revisión antes de cerrar cada fase
 

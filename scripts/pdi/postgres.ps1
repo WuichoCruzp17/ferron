@@ -16,9 +16,14 @@ param(
     [switch]$Phase2311,
     [switch]$Phase2312,
     [switch]$Phase2313,
+    [switch]$Phase2315,
     [switch]$TestTruncate
 )
 $ErrorActionPreference = 'Stop'
+if ($Phase2315) {
+    if ($Phase2313) { throw 'Choose one benchmark suite' }
+    $Phase2313 = $true
+}
 if ($Phase2313) {
     if ($Phase2312) { throw 'Choose one benchmark suite' }
     $Phase2312 = $true
@@ -131,7 +136,14 @@ try {
         $modes = @('ferron_1000','ferron_10000','ferron_10000',
                    'ferron_10000','ferron_10000','ferron_1000','duplicate')
         $limits = @(1000,1000,10000,10000,1000,1000,1000)
-        'round,position,mode,rows,elapsed_ms,sha256_base64,send_limit,batches,commits,execute_ns,commit_ns,wal_bytes,gc_ms,peak_heap_bytes' | Set-Content -Encoding Ascii "$dir/results.csv"
+        $header = 'round,position,mode,rows,elapsed_ms,sha256_base64,send_limit,batches,commits,execute_ns,commit_ns,wal_bytes,gc_ms,peak_heap_bytes'
+        if ($Phase2315) {
+            $width = 2
+            $modes = @('ferron_10000') * 4 + @('duplicate','duplicate')
+            $limits = @(10000,10000,10000,10000,1000,1000)
+            $header += ',adaptive'
+        }
+        $header | Set-Content -Encoding Ascii "$dir/results.csv"
     } else {
         $modes += @('duplicate','invaliddate')
     }
@@ -145,7 +157,8 @@ try {
             $format = if ($run -le $variants.Count) { $variants[$run-1] } else { 'binary_double' }
         }
         $limit = if ($Phase2313) { $limits[$run-1] } else { 0 }
-        $opts = @($heap,"-Dbench.sendLimit=$limit","-Dbench.phase2312=$Phase2312","-Dbench.phase2311=$Phase2311","-Dbench.phase264=$Phase264","-Dbench.phase263=$Phase263","-Dbench.variant=$format","-Dbench.phase262=$Phase262","-Dbench.kib=$kib","-Dbench.truncate=$TestTruncate","-Dbench.phase261=$Phase261","-Dbench.phase26=$Phase26","-Dbench.phase21=$Phase21","-DKETTLE_HOME=$dir","-DKETTLE_PLUGIN_BASE_FOLDERS=$dir\plugins",'-cp',"$dir;$libs",
+        $adaptive = $Phase2315 -and ($run -in 2,3,6)
+        $opts = @($heap,"-Dbench.phase2315=$Phase2315","-Dbench.adaptive=$adaptive","-Dbench.sendLimit=$limit","-Dbench.phase2312=$Phase2312","-Dbench.phase2311=$Phase2311","-Dbench.phase264=$Phase264","-Dbench.phase263=$Phase263","-Dbench.variant=$format","-Dbench.phase262=$Phase262","-Dbench.kib=$kib","-Dbench.truncate=$TestTruncate","-Dbench.phase261=$Phase261","-Dbench.phase26=$Phase26","-Dbench.phase21=$Phase21","-DKETTLE_HOME=$dir","-DKETTLE_PLUGIN_BASE_FOLDERS=$dir\plugins",'-cp',"$dir;$libs",
             'PostgresBench',$mode,$Rows,$dir,$marker,$run) | ForEach-Object { '"' + $_ + '"' }
         $profile = $Phase264 -and $mode -eq "stream_10000"
         $java = Start-Process -FilePath "$JdkHome\bin\java.exe" -WindowStyle Hidden -PassThru -Wait:(!$profile) -ArgumentList $opts -RedirectStandardOutput $log -RedirectStandardError "$log.err"
@@ -158,6 +171,13 @@ try {
         if ($Phase26 -and $mode -notlike 'rewrite*') {
             $selected = if ($Phase2313) { 'BATCH' } elseif ($mode -like 'jdbc_*') { 'JDBC' } elseif ($mode -like 'ferron*') { 'BATCH' } else { 'BULK' }
             if (!(Select-String -Path $log -Pattern "selected=$selected")) { Get-Content $log -Tail 15; throw "Expected $selected" }
+        }
+        if ($Phase2315) {
+            $enabled = [bool](Select-String -Path $log -SimpleMatch 'Ferron adaptive JDBC batches enabled')
+            if ($enabled -ne $adaptive) { throw 'Unexpected adaptive selection' }
+            if ($mode -eq 'duplicate' -and !(Select-String -Path "$log.err",$log -Pattern 'SQLState=23505.*committed=0 rolledBack=4001')) {
+                throw 'Expected duplicate key rollback'
+            }
         }
         if ($mode -in 'duplicate','invaliddate') {
             $stored = if ($TestTruncate) { 1 } else { 0 }
@@ -194,11 +214,13 @@ try {
                 if ($metrics -notmatch "rows=$Rows batches=([0-9]+) commits=([0-9]+).*executeBatchNs=([0-9]+) commitNs=([0-9]+)") { throw 'Missing BATCH counters' }
                 $sends,$commits,$executeNs,$commitNs = $Matches[1],$Matches[2],$Matches[3],$Matches[4]
                 $batch = [int]($mode.Split('_')[1])
-                if ([long]$sends -ne [Math]::Ceiling($Rows/$limit) -or [long]$commits -ne [Math]::Ceiling($Rows/$batch)) { throw 'Unexpected BATCH boundaries' }
+                $minimum = [Math]::Ceiling($Rows/$limit)
+                if ([long]$sends -lt $minimum -or (!$adaptive -and [long]$sends -ne $minimum) -or [long]$commits -ne [Math]::Ceiling($Rows/$batch)) { throw 'Unexpected BATCH boundaries' }
                 $server = (Select-String -Path $log -Pattern '^SERVER ').Line
                 if ($server -notmatch 'walBytes=([0-9]+) gcMs=([0-9]+) peakHeapBytes=([0-9]+)') { throw 'Missing server metrics' }
                 $record += ",$limit,$sends,$commits,$executeNs,$commitNs,$($Matches[1]),$($Matches[2]),$($Matches[3])"
             }
+            if ($Phase2315) { $record += ",$adaptive" }
             $record | Add-Content -Encoding Ascii "$dir/results.csv"
         }
         Write-Output $line

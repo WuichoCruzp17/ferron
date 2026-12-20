@@ -197,6 +197,11 @@ public class PostgresBench {
                 throw new AssertionError("Expected FTB1, prefetch and chunks of 650");
         }
         if (phase2311) xml = xml.replace("\"chunkSize\": 650", "\"chunkSize\": 800");
+        if (Boolean.getBoolean("bench.phase2315")) {
+            String flag = Boolean.getBoolean("bench.adaptive") ? "Y" : "N";
+            xml = xml.replace("<type>TableOutput</type>", "<type>TableOutput</type>"
+                    + "<ferron_adaptive_batches>" + flag + "</ferron_adaptive_batches>");
+        }
         boolean truncate = plugin && Boolean.getBoolean("bench.truncate");
         if (truncate) {
             xml = xml.replace("<truncate>N</truncate>", "<truncate>Y</truncate>");
@@ -254,7 +259,7 @@ public class PostgresBench {
                 trans.setVariable("FERRON_JDBC_BATCH_LIMIT", split ? Integer.toString(sendLimit) : "");
             }
             Probe probe = null;
-            if (Boolean.getBoolean("bench.phase264") && !rollbackTest) {
+            if ((Boolean.getBoolean("bench.phase264") || Boolean.getBoolean("bench.phase2315")) && !rollbackTest) {
                 probe = new Probe(db, Paths.get(args[2], "probe-" + run + ".csv"));
                 for (int i=0; i<60; i++) {
                     probe.measure("idle");
