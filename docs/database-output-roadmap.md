@@ -1,6 +1,6 @@
 # Ferron Database Output · Fase 22
 
-**Estado** - Fases 22.1 a 22.13 completadas. 22.14 en pruebas locales. 22.15 y 22.16 validadas con H2. 22.17 parcial (Windows y Pan en Ubuntu WSL). 22.18, 23.1, 23.2, 23.2.1, 23.2.2, 23.2.3 y 23.2.4 probadas en Windows con H2.
+**Estado** - Fases 22.1 a 22.13 completadas. 22.14 en pruebas locales. 22.15 y 22.16 validadas con H2. 22.17 parcial (Windows y Pan en Ubuntu WSL). 22.18, 23.1, 23.2, 23.2.1, 23.2.2, 23.2.3, 23.2.4 y 23.3 probadas en Windows con H2.
 
 El objetivo es escribir filas de cualquier paso de Pentaho Data Integration (PDI) mediante una conexión configurada en Kettle. Una aplicación Java también podrá usar el motor de escritura sin instalar Pentaho. El primer caso será INSERT por lotes con JDBC. La compatibilidad con cada combinación de controlador, motor y plataforma se publicará después de probarla.
 
@@ -641,6 +641,29 @@ Para tablas estables se puede reutilizar la caché. Con cambios frecuentes convi
 ### Reproducción
 
 Con JAVA_HOME y PDI_HOME configurados y el ZIP en target/pdi-output, ejecutar `py -3.12 scripts/pdi/cache_benchmark.py`. El programa de prueba extrae el paquete en una carpeta temporal, ejecuta CacheBenchmark con una JVM de 256 a 512 MiB de heap y escribe `target/pdi-output/cache.csv`. No requiere credenciales externas ni Ferron CSV Input. Los tiempos de conexión incluyen el controlador de prueba que cuenta consultas.
+
+## 23.3 Memoria de los lotes JDBC
+
+Cada copia de Ferron Output reserva arreglos de fila según los necesita y reutiliza como máximo los de un lote en JDBC y BATCH, incluido AUTO cuando selecciona esos modos. Tras la escritura síncrona se limpian las referencias a los valores. El lote parcial solo expone las posiciones activas. Al liberar el paso se descartan los arreglos. BULK, COPY, el KTR y los límites de transacción mantienen su comportamiento.
+
+[CSV de las cuatro series](benchmark/output-memory-23-3.csv). Orden de paquetes 23.2.3, 23.3, 23.3, 23.2.3. Windows, PDI 8.3, Java 8u202, Parallel GC, heap de 256 a 512 MiB y H2 en memoria. CSV nativo con dos columnas de salida, lotes de 800 y 400 003 filas por carga. Dos calentamientos de 100 000 filas por modo y serie. Medianas independientes de 12 cargas válidas por modo y versión. NATIVE usa Table Output sin cambios.
+
+| Modo | Versión | Bytes/fila | Recolecciones | GC ms | CPU ms | Pico heap MiB | Filas/s |
+|---|---|---:|---:|---:|---:|---:|---:|
+| NATIVE | 23.2.3 | 827.9 | 6.5 | 104.5 | 1343.8 | 249.5 | 445156.4 |
+| NATIVE | 23.3 | 827.8 | 6.5 | 136.0 | 1476.6 | 293.1 | 456948.2 |
+| JDBC | 23.2.3 | 409.2 | 4.0 | 63.5 | 960.9 | 261.1 | 407075.3 |
+| JDBC | 23.3 | 385.5 | 4.0 | 67.0 | 851.6 | 240.7 | 427741.1 |
+| BATCH | 23.2.3 | 449.9 | 4.0 | 63.5 | 812.5 | 324.7 | 417001.8 |
+| BATCH | 23.3 | 425.8 | 4.0 | 60.5 | 773.4 | 311.0 | 419397.5 |
+
+El hilo de salida asignó un 5,8 % menos de bytes por fila en JDBC y un 5,3 % menos en BATCH. Para estas dos columnas se reutilizaron 800 arreglos en lugar de crear 400 003. El ahorro equivale a unos 9 MiB de asignaciones acumuladas por carga. La mediana de recolecciones se mantuvo en cuatro. La velocidad subió un 5,1 % y un 0,6 % respectivamente. El control nativo también varió un 2,7 %. No hubo una reducción uniforme del tiempo de GC.
+
+- output_thread_bytes mide los bytes asignados durante la vida del hilo de salida mediante ThreadMXBean. Incluye JDBC y H2 en ese hilo. Se divide entre las filas verificadas para obtener bytes/fila. El valor -1 indica medición no disponible, por ejemplo al fallar la carga.
+- gc_count y gc_ms son diferencias de contadores de GarbageCollectorMXBean durante la transformación. El tiempo es una aproximación acumulada para Parallel GC. No mide cada pausa individual. CPU y heap incluyen toda la JVM. El heap se muestrea cada 10 ms.
+- Las 72 cargas válidas coincidieron en huella. Las ocho pruebas de error conservaron 800 filas y revirtieron las tres del lote final. Se excluyeron de las medianas.
+- Ejecuta `py -3.12 scripts/pdi/platform_output.py --distribution --package ruta/al/paquete.zip` por serie y conserva una copia de `target/pdi-output/distribution.csv` tras cada ejecución. Usa el mismo programa para ambos ZIP.
+- SHA-256 de 23.3 `2216f02cd98a1c324a483ba067302e6d720d444fcade5694d40f0f753a054cf1`.
 
 ## Revisión antes de cerrar cada fase
 

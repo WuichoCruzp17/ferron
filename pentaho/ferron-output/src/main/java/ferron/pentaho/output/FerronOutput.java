@@ -12,7 +12,10 @@ import org.pentaho.di.trans.*;
 import org.pentaho.di.trans.step.*;
 
 public final class FerronOutput extends BaseStep implements StepInterface {
-    private final List<Object[]> pending = new ArrayList<>();
+    private List<Object[]> pending = new ArrayList<>();
+    private JdbcRows jdbcRows;
+    private final java.util.function.BooleanSupplier stopped = this::isStopped;
+    private final java.util.function.BooleanSupplier cancelWait = () -> isStopped() || getTrans().getErrors() != 0;
     private PdiWriteSession session;
     private WritePlan plan;
     private WriteExecutor executor;
@@ -76,6 +79,10 @@ public final class FerronOutput extends BaseStep implements StepInterface {
                 table, columns, session.transaction());
         WriteSelection choice = operation != Operation.INSERT ? session.selectKeyed(plan, m)
                 : session.select(plan, m.mode, !m.commitRows.isEmpty(), m.truncateTable());
+        if (choice.mode == WriteSelection.Mode.JDBC || choice.mode == WriteSelection.Mode.BATCH) {
+            jdbcRows = new JdbcRows(indexes.length);
+            pending = jdbcRows;
+        }
         logBasic("Ferron " + operation + " requested=" + m.mode + " selected=" + choice.mode + " reason=" + choice.reason);
         if (operation == Operation.INSERT) session.configureParameters(fields);
         if (m.truncateTable()) session.truncateBeforeFirstWrite(plan);
@@ -87,7 +94,7 @@ public final class FerronOutput extends BaseStep implements StepInterface {
 
     private void streamRows(boolean finish) throws KettleException {
         try {
-            long count = finish ? stream.finish(this::isStopped) : stream.accept(pending, this::isStopped);
+            long count = finish ? stream.finish(stopped) : stream.accept(pending, stopped);
             for (long i = 0; i < count; i++) incrementLinesOutput();
             pending.clear();
             if (finish) logBasic(stream.profile());
@@ -99,13 +106,13 @@ public final class FerronOutput extends BaseStep implements StepInterface {
 
     private void flush() throws KettleException {
         if (pending.isEmpty()) return;
-        rate.await(pending, () -> isStopped() || getTrans().getErrors() != 0);
+        rate.await(pending, cancelWait);
         if (stream != null) {
             streamRows(false);
             return;
         }
         try {
-            executor.executeMapped(plan, pending, this::isStopped);
+            executor.executeMapped(plan, pending, stopped);
             setLinesOutput(getLinesOutput() + pending.size());
             pending.clear();
         } catch (WriteFailure failure) {
@@ -131,10 +138,10 @@ public final class FerronOutput extends BaseStep implements StepInterface {
             return false;
         }
         if (session == null) begin((FerronOutputMeta) meta);
-        Object[] values = new Object[indexes.length];
+        Object[] values = jdbcRows == null ? new Object[indexes.length] : jdbcRows.acquire();
         for (int i : direct) values[i] = row[indexes[i]];
         for (int i : decode) values[i] = fields[i].convertToNormalStorageType(row[indexes[i]]);
-        pending.add(values);
+        if (jdbcRows == null) pending.add(values);
         if (pending.size() >= size) flush();
         return true;
     }
@@ -148,7 +155,8 @@ public final class FerronOutput extends BaseStep implements StepInterface {
     }
 
     @Override public void dispose(StepMetaInterface meta, StepDataInterface data) {
-        pending.clear();
+        if (jdbcRows == null) pending.clear();
+        else jdbcRows.release();
         if (stream != null) abortStream();
         try {
             if (session != null) session.close();

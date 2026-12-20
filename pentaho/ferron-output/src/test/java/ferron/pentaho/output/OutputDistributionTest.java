@@ -11,6 +11,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import org.pentaho.di.core.KettleEnvironment;
 import org.pentaho.di.trans.*;
+import org.pentaho.di.trans.step.*;
 import org.pentaho.di.trans.steps.tableoutput.TableOutputMeta;
 
 /** Consumes the native CSV fixture created by OutputIntegrationTest in an isolated working directory. */
@@ -48,6 +49,36 @@ public final class OutputDistributionTest {
         return hex.toString();
     }
 
+    // Pan runs each step on its own worker thread. Read the counter before that thread exits.
+    private static final class Allocations implements org.pentaho.di.trans.step.StepListener {
+        private final com.sun.management.ThreadMXBean threads =
+                (com.sun.management.ThreadMXBean)ManagementFactory.getThreadMXBean();
+        volatile long bytes = -1;
+        Allocations() {
+            if (threads.isThreadAllocatedMemorySupported() && !threads.isThreadAllocatedMemoryEnabled())
+                threads.setThreadAllocatedMemoryEnabled(true);
+        }
+
+        public void stepActive(Trans trans, StepMeta meta, StepInterface step) { }
+
+        public void stepFinished(Trans trans, StepMeta meta, StepInterface step) {
+            if (threads.isThreadAllocatedMemorySupported())
+                bytes = threads.getThreadAllocatedBytes(Thread.currentThread().getId());
+        }
+    }
+
+    private static final List<GarbageCollectorMXBean> COLLECTORS = ManagementFactory.getGarbageCollectorMXBeans();
+
+    private static long gc(boolean time) {
+        long total = 0;
+        for (GarbageCollectorMXBean bean : COLLECTORS) {
+            long value = time ? bean.getCollectionTime() : bean.getCollectionCount();
+            if (value < 0) return -1;
+            total += value;
+        }
+        return total;
+    }
+
     private static void measure(Statement s, String xml, String mode, int trial, int rows,
                                 boolean duplicate, PrintWriter report) throws Exception {
         s.execute("TRUNCATE TABLE ITEMS");
@@ -67,20 +98,26 @@ public final class OutputDistributionTest {
         ScheduledExecutorService sampler = Executors.newSingleThreadScheduledExecutor();
         sampler.scheduleAtFixedRate(() -> peak.accumulateAndGet(MEMORY.getHeapMemoryUsage().getUsed(), Math::max),
                 0, 10, TimeUnit.MILLISECONDS);
+        Allocations allocations = new Allocations();
+        long collections = gc(false), gcMillis = gc(true);
         long cpu = OS.getProcessCpuTime(), start = System.nanoTime();
         long elapsed;
         try {
-            t.execute(null);
+            t.prepareExecution(null);
+            ((BaseStep)t.findRunThread("Valid rows")).addStepListener(allocations);
+            t.startThreads();
             t.waitUntilFinished();
             elapsed = System.nanoTime()-start;
             cpu = OS.getProcessCpuTime()-cpu;
         } finally { sampler.shutdownNow(); }
         if ((t.getErrors()!=0)!=duplicate) throw new AssertionError("Unexpected transformation status");
+        collections = collections < 0 ? -1 : gc(false) - collections;
+        gcMillis = gcMillis < 0 ? -1 : gc(true) - gcMillis;
         int expected = duplicate ? SIZE : rows;
         String hash = verify(s,expected);
-        if (trial>0) report.printf(Locale.ROOT,"%s,%d,%d,%d,%d,%d,%.3f,%.3f,%.3f,%.1f,%s%n",
+        if (trial>0) report.printf(Locale.ROOT,"%s,%d,%d,%d,%d,%d,%.3f,%.3f,%.3f,%.1f,%s,%d,%d,%d%n",
                 mode,trial,rows,expected,rows-expected,t.getErrors(),elapsed/1e6,cpu/1e6,
-                peak.get()/1048576.0,expected*1e9/elapsed,hash);
+                peak.get()/1048576.0,expected*1e9/elapsed,hash,allocations.bytes,collections,gcMillis);
     }
 
     private static void test() throws Exception {
@@ -95,7 +132,7 @@ public final class OutputDistributionTest {
              Statement s=c.createStatement();
              PrintWriter out=new PrintWriter(Files.newBufferedWriter(Paths.get("distribution.csv"),UTF_8))) {
             s.execute("CREATE TABLE ITEMS(ID INTEGER PRIMARY KEY, LABEL VARCHAR(100))");
-            out.println("mode,trial,input_rows,verified_rows,uncommitted_rows,errors,wall_ms,cpu_ms,peak_heap_mib,verified_rows_s,sha256");
+            out.println("mode,trial,input_rows,verified_rows,uncommitted_rows,errors,wall_ms,cpu_ms,peak_heap_mib,verified_rows_s,sha256,output_thread_bytes,gc_count,gc_ms");
             csv(100000,false);
             for (int round=0; round<2; round++)
                 for (String mode : MODES) measure(s,xml,mode,0,100000,false,out);
