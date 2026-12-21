@@ -26,8 +26,15 @@ impl Session {
     }
 
     pub fn next(&mut self) -> Result<Response, String> {
+        self.next_with(|work| serde_json::to_vec(work))
+    }
+
+    pub fn next_with(
+        &mut self,
+        encode: impl FnOnce(&ferron_engine::engine::ClassifiedBatchChunk) -> serde_json::Result<Vec<u8>>,
+    ) -> Result<Response, String> {
         match self.engine.next_work().map_err(|e| e.to_string())? {
-            BatchNextWork::Work { work } => serde_json::to_vec(&work).map(Response::Work),
+            BatchNextWork::Work { work } => encode(&work).map(Response::Work),
             BatchNextWork::Complete => {
                 serde_json::to_vec(&self.engine.report()).map(Response::Report)
             }

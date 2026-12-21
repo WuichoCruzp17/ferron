@@ -81,6 +81,14 @@ impl<R: Read> CsvSession<R> {
         }
     }
 
+    /// Transfer discarded field storage to this session. Only the next
+    /// block can use these buffers. No input values are taken from them.
+    pub fn recycle_fields(&mut self, fields: Vec<Vec<String>>) {
+        if let Some(reader) = &mut self.reader {
+            reader.recycled = fields;
+        }
+    }
+
     pub fn next_chunk(&mut self) -> CsvResult<Option<CsvChunk>> {
         match self.state {
             CsvSessionState::Completed => {

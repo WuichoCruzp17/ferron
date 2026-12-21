@@ -1,94 +1,94 @@
-# Contrato de ejecución de Ferron
+# Ferron worker protocol
 
-Esta guía describe la configuración versión 1 y los formatos de `ferron-worker` para objetos y filas posicionales. El número identifica la configuración. El transporte aún no negocia versiones. Un cliente nuevo debe probarse con el ejecutable que distribuya.
+Configuration version 1 supports both named objects and positional rows. The version identifies the configuration, and transport negotiation is not available. Test each client with the worker it distributes.
 
-El motor recibe un origen CSV y una configuración. Clasifica las filas, agrupa por acción, delega los efectos externos al cliente y reúne las confirmaciones en un reporte. Cada aplicación controla sus conexiones y transacciones. TypeScript implementa este ciclo mediante Node-API y conserva sus propios tipos y concurrencia. Los mensajes siguientes corresponden al proceso local.
+The worker reads a CSV and a configuration, groups rows by action and reports outcomes based on client acknowledgements. The application owns connections and transactions. TypeScript uses Node-API with its own types and concurrency settings. The following instructions apply to the local worker.
 
-## Conversación con el proceso local
+## Worker lifecycle
 
-1. Iniciar `ferron-worker <ruta-del-csv>` con la ruta como un único argumento. Las rutas relativas se resuelven desde el directorio del proceso. Usar un proceso por ejecución.
-2. Escribir por stdin un objeto JSON compacto por línea, en UTF-8 sin BOM, terminado en LF. Vaciar el búfer tras cada envío. El primer mensaje es la configuración. Leer stdout con la misma delimitación. Reservar stderr para diagnósticos. Los saltos de línea dentro de una cadena JSON deben ir escapados.
-3. Interpretar cada respuesta por su propiedad superior. Para `work`, procesar el lote y enviar una confirmación con el mismo `chunkId`. Esperar la siguiente respuesta. El ejecutable espera una confirmación por lote y trabaja en serie.
-4. Ante `report`, conservar el reporte y verificar salida 0. Ante `error`, conservar el mensaje y esperar una salida fallida. Si falta un mensaje terminal, hay JSON inválido o la salida es inesperada, considerar incompleta la sesión. Cerrar los canales y liberar el proceso en todos los casos.
+1. Start `ferron-worker <csv-path>` with the path as one argument. Relative paths use the working directory. Start a new process for each run.
+2. Write one compact JSON object per line to stdin in UTF-8 without a BOM. Send the configuration first. Read stdout as JSON Lines and reserve stderr for diagnostics. Escape newlines inside strings.
+3. Inspect the top-level key of each response. For `work`, process the batch and acknowledge its `chunkId`. The worker waits for that acknowledgement before sending more work.
+4. On `report`, retain the report and check for exit code 0. On `error`, retain the message and expect a nonzero exit code. Treat missing terminal messages, malformed JSON or unexpected exits as incomplete runs. Close the streams and release the process in all cases.
 
-## Formato opcional de filas posicionales
+## Optional format of positional rows
 
-La invocación sin opciones conserva los objetos de la primera versión. Para recibir filas posicionales, iniciar `ferron-worker <ruta-del-csv> --positional-v1`. La selección se hace al crear el proceso. La configuración sigue siendo versión 1. El cliente Java permite elegir `Ferron.Format.POSITIONAL_V1` en la sobrecarga de `executeBatch`. La firma original usa `Ferron.Format.OBJECTS`.
+Running without options retains the objects of the first version. To receive positional rows, start `ferron-worker <csv-path> --positional-v1`. The selection is made when creating the process. The configuration remains version 1. The Java client allows you to choose `Ferron.Format.POSITIONAL_V1` in the overload of `executeBatch`. The original signature uses `Ferron.Format.OBJECTS`.
 
-Tras abrir el origen, el proceso emite una cabecera por sesión, incluso si no hay lotes. Cada entrada es un par de nombre de propiedad y tipo en el orden de `schema.columns`. Validar la cabecera contra la configuración antes de despachar. Si el proceso devuelve un error inicial o un ejecutable anterior omite la cabecera, terminar la sesión sin ejecutar la acción. La cabecera no requiere respuesta.
+After opening the origin, the process emits one header per session, even if there are no batches. Each entry is a couple of property name and type in the order of `schema.columns`. Validate the header against the configuration before sending. If the process returns an initial error or an earlier executable omits the header, end the session without running the action. The header does not require response.
 
-Ejemplo con [config.json](../tests/contract/config.json), [input.csv](../tests/contract/input.csv), finales LF y `chunkSize` ajustado a 1:
+Example with [config.json](../tests/contract/config.json), [input.csv](../tests/contract/input.csv), LF and `chunkSize` 1-adjusted:
 
 ```json
 {"positionalV1":[["id","integer"],["name","string"],["note","string"]]}
 {"work":{"chunkId":"chunk-1","sequence":1,"action":"INSERT","rows":[[1,2,{"recordNumber":"1","lineStart":"2","lineEnd":"2","byteOffset":"13"},{"id":1},null,[1,"José",""],[]]]}}
 ```
 
-Cada entrada de `work.rows` contiene siete posiciones. La acción es común al lote.
+Each entry of `work.rows` contains seven positions. The action is common to the batch.
 
-| Índice | Contenido |
+| Contents | Content |
 | ---: | --- |
 | 0 | `recordIndex` |
 | 1 | `sourceLine` |
-| 2 | `sourcePosition` con sus cuatro cadenas decimales |
-| 3 | `recordIdentifier` o `null` |
-| 4 | `ruleId` o `null` |
-| 5 | Valores de `payload`, uno por columna de la cabecera |
-| 6 | Índices de columnas ausentes, desde cero, en orden creciente y sin duplicados |
+| 2 | `sourcePosition` with its four decimal strings |
+| 3 | `recordIdentifier` or `null` |
+| 4 | `ruleId` or `null` |
+| 5 | The following values are used: `payload`, one per column of the header |
+| 6 | Indexes of absent columns, starting at zero, in increasing order and without duplicates |
 
-Una propiedad ausente ocupa un espacio `null` en los valores y su índice figura en la última lista. Un nulo explícito de una columna JSON conserva `null` y su índice queda fuera de la lista. Con columnas `id`, `note` y `extra`, los valores `[1,null,null]` y ausencias `[1]` reconstruyen `{"id":1,"extra":null}`. Una cadena vacía conserva `""`.
+An absent property occupies a space `null` in the values and their index is shown in the last list. An explicit null of a column JSON conserved `null` and his index is off the list `id`, `note` and `extra`, values `[1,null,null]` and absences `[1]` rebuild `{"id":1,"extra":null}`. An empty chain conserves `""`.
 
-Los mensajes de confirmación, error y reporte son idénticos en ambos formatos. Para repetir la comparación consultar las [mediciones de la fase 2](positional.md).
+The confirmation, error and reporting messages are identical in both formats. To repeat the comparison, see the [Phase 2 measurements](positional.md).
 
-## Configuración
+## Configuration
 
-Partir de [config.json](../tests/contract/config.json). Leerlo como JSON y serializarlo en una sola línea. Enviar las claves en camelCase y evitar campos desconocidos. La ruta se pasa aparte. Los valores por defecto que aplica cada SDK pueden diferir de los que acepta el ejecutable.
+Start from [config.json](../tests/contract/config.json). Read it as JSON and serialize it in a single line. Send the keys in camelCase and avoid unknown fields. The route is passed apart. The default values that apply each SDK may differ from those that accept the executable.
 
-| Campo | Valor en el proceso local |
+| Field | Value in the local process |
 | --- | --- |
-| `version` | Entero 1. Otra versión produce error antes del primer lote. |
-| `schema` | Objeto con `entityName`, `columns` y `primaryKeys`. Opcionales `tableName` y `schema`. |
-| `rules` | Lista ordenada. Cada regla tiene `id` único, `condition` y `action`. La primera coincidencia gana. Usar `[]` si no hay reglas. |
-| `defaultAction` | `INSERT`, `UPDATE`, `UPSERT`, `API` o `REJECT`. Los rechazos se contabilizan sin despacharse. |
-| `chunkSize`, `concurrency` | Enteros positivos. Usar concurrencia 1 con el proceso local. El tamaño es un límite, pueden llegar menos filas. |
-| `errorPolicy` | `FAIL_FAST` deja de programar trabajo al fallar un lote. `CONTINUE_ON_ERROR` permite continuar. |
-| `reportMode` | Opcional. `full` por defecto o `metrics` para conservar contadores y hasta 100 diagnósticos por colección. |
-| `csvOptions` | Opcional. [Opciones del lector](../typescript/contracts/csv-reader-options.ts), con política de errores de lectura independiente. |
+| `version` | 1. Another version makes error before the first batch. |
+| `schema` | Object with `entityName`, `columns` and `primaryKeys`. Optional `tableName` and `schema`. |
+| `rules` | List ordered. Each rule has `id` unique, `condition` and `action`. The first match wins. Use `[]` if there are no rules. |
+| `defaultAction` | `INSERT`, `UPDATE`, `UPSERT`, `API` or `REJECT`. Rejections are recorded without being dispatched. |
+| `chunkSize`, `concurrency` | Positive integers. Use concurrency 1 for the local worker. A batch may contain fewer rows than the limit. |
+| `errorPolicy` | `FAIL_FAST` stops scheduling work when a batch fails. `CONTINUE_ON_ERROR` allows to continue. |
+| `reportMode` | Optional. `full` by default or `metrics` to keep counters and up to 100 diagnostics per collection. |
+| `csvOptions` | Optional. [Reader options](../typescript/contracts/csv-reader-options.ts), with independent reading error policy. |
 
-Cada columna requiere `propertyName` único, `dataType` y los booleanos `nullable`, `isPrimaryKey`, `isGenerated` y `updatable`. Se admite `columnName` opcional. La lista no vacía de claves primarias debe coincidir con las propiedades marcadas.
+Each column requires `propertyName` unique, `dataType` and the Boolean `nullable`, `isPrimaryKey`, `isGenerated` and `updatable`. Admitted `columnName` optional. The non-empty list of primary keys must match the marked properties.
 
-Ejemplo de regla con comparación sensible a mayúsculas:
+Example of rule with sensitive to capital case comparison:
 
 ```json
 {"id":"skip","condition":{"field":"name","operator":"equals","value":"Omitir"},"action":"REJECT"}
 ```
 
-También admiten `value` los operadores `notEquals`, `startsWith`, `endsWith` y `contains`. Para `in` y `notIn` usar `values` con una lista de cadenas. Para `exists`, `notExists`, `isEmpty` e `isNotEmpty` basta el campo y el operador.
+Use `value` for `equals`, `notEquals`, `startsWith`, `endsWith` and `contains`. Use `values` with a list of strings for `in` and `notIn`. Only the field and operator are required for `exists`, `notExists`, `isEmpty` and `isNotEmpty`.
 
-## Valores y posiciones
+## Values and positions
 
-| Tipo de columna | Representación en payload |
+| Column type | Payload representation |
 | --- | --- |
-| `integer` | Entero decimal entre −9007199254740991 y 9007199254740991. El motor rechaza valores fuera del intervalo. |
-| `float` | Número finito de doble precisión. Para conservar dígitos decimales exactos usar texto. |
-| `boolean` | Booleano JSON. El lector acepta exactamente `true` o `false`. |
-| `string`, `date` | Texto sin conversión automática de zona horaria. |
-| `json` | Valor JSON, incluido `null`. La validación de entero seguro de una columna `integer` no se aplica recursivamente aquí. |
-| `vector` | Arreglo JSON de números finitos. |
+| `integer` | Decimal integer between −9007199254740991 and 9007199254740991. The engine rejects values outside the range. |
+| `float` | Double-precision finite number. To keep exact decimal digits use text. |
+| `boolean` | Boolean JSON. The reader accepts exactly `true` or `false`. |
+| `string`, `date` | Text without automatic conversion of time zone. |
+| `json` | JSON value, including `null`. The safe integer check does not apply recursively. |
+| `vector` | JSON array of finite numbers. |
 
-Una propiedad ausente y opcional queda fuera de `payload`. Una celda vacía presente en una columna de texto nullable conserva `""`. Un entero vacío falla la conversión aunque sea nullable. Una columna obligatoria no generada vacía o ausente produce `MISSING_REQUIRED_FIELD`.
+An absent and optional property is out of the `payload`. An empty cell in a nullable text column conserves `""`. An empty integer fails conversion even if it is nullable. A mandatory column not generated empty or absent produces `MISSING_REQUIRED_FIELD`.
 
-## Lotes y confirmaciones
+## Work items and acknowledgements
 
-Ejemplo de respuesta para la primera fila de [input.csv](../tests/contract/input.csv) con `chunkSize` 1 y finales de línea LF:
+Example of response for the first row of [input.csv](../tests/contract/input.csv) with `chunkSize` 1 and LF line ends:
 
 ```json
 {"work":{"chunkId":"chunk-1","sequence":1,"action":"INSERT","items":[{"recordIndex":1,"sourceLine":2,"sourcePosition":{"recordNumber":"1","lineStart":"2","lineEnd":"2","byteOffset":"13"},"recordIdentifier":{"id":1},"action":"INSERT","payload":{"id":1,"name":"José","note":""},"ruleId":null}]}}
 ```
 
-Tratar `chunkId` como identificador opaco de la sesión. `sequence`, `recordIndex` y `sourceLine` son números que comienzan en 1. Las posiciones detalladas son cadenas decimales para preservar precisión. El desplazamiento en bytes parte de cero y depende de los finales de línea. `recordIdentifier` y `ruleId` pueden ser nulos. El orden de las propiedades de los objetos carece de significado.
+Treat `chunkId` as an opaque identifier of the session. `sequence`, `recordIndex` and `sourceLine` are numbers that start in 1. Detailed positions are decimal strings to preserve accuracy. Byte offsets start at zero and depend on line endings. `recordIdentifier` and `ruleId` may be null. The order of the properties of the objects is meaningless.
 
-Enviar exactamente una de estas confirmaciones según el resultado. Usar el identificador recibido y conteos enteros no negativos. Las líneas muestran alternativas independientes para una mutación, una llamada API y un fallo después de iniciar la operación.
+Send exactly one of these confirmations according to the result. Use the received identifier and non-negative integer counts. The lines show independent alternatives for a mutation, a call API and a failure after the operation has started.
 
 ```json
 {"chunkId":"chunk-1","started":true,"succeeded":true,"affectedRows":1}
@@ -96,18 +96,18 @@ Enviar exactamente una de estas confirmaciones según el resultado. Usar el iden
 {"chunkId":"chunk-1","started":true,"succeeded":false,"error":{"code":"DB_DOWN","message":"Destino no disponible"}}
 ```
 
-Si se sabe que la operación nunca empezó, enviar `started:false` y `succeeded:false`. El motor contabiliza las filas como `UNDISPATCHED`. Evitar enviar cuerpos de respuesta de servicios externos.
+If it is known that the operation never started, send `started:false` and `succeeded:false`. The engine counts the rows as `UNDISPATCHED`. Avoid sending external service response bodies.
 
-## Reporte, errores y recuperación
+## Report, errors and recovery
 
-El mensaje final de ejecución contiene `report` con `status`, `durationMs`, `metrics`, `items`, `errors` y `chunks`. Los estados del motor son `COMPLETED`, `PARTIAL_SUCCESS`, `FAILED` y `CANCELLED`. El proceso actual carece de mensaje de cancelación cooperativa. Una salida 0 indica que se entregó el reporte. Consultar siempre su estado y contadores para saber qué se procesó.
+The final execution message contains `report` with `status`, `durationMs`, `metrics`, `items`, `errors` and `chunks`. The engine states are `COMPLETED`, `PARTIAL_SUCCESS`, `FAILED` and `CANCELLED`. The current process lacks a cooperative cancellation message. A output 0 indicates that the report was delivered. Always consult your status and counters to know what was processed.
 
-Una configuración inválida, un archivo que no se puede abrir o una confirmación con identificador incorrecto pueden terminar con `{"error":"..."}` y código 1. El texto de error depende del sistema. Un fallo informado por el despachador tras iniciar el lote puede producir un reporte parcial con filas `UNKNOWN` y un error de lote.
+An invalid configuration, a file that cannot be opened or a confirmation with the wrong identifier can end with `{"error":"..."}` and code 1. The error text depends on the system. A failure informed by the dispatcher after starting the batch can produce a partial report with rows `UNKNOWN` and a batch error.
 
-Si se corta la conexión después de escribir en el destino, la operación podría haberse confirmado allí aunque Ferron no haya recibido la respuesta. El ejecutable no persiste las confirmaciones entre sesiones. Conciliar con el destino o usar claves de idempotencia propias antes de reintentar. Un `chunkId` puede repetirse en otra ejecución.
+If a connection drops after a write, the destination may have committed even though Ferron received no acknowledgement. The worker keeps no durable session state. Reconcile with the destination or use your own idempotency keys before retrying. A `chunkId` may recur in a later run.
 
-## Comprobación independiente
+## Independent verification
 
-Con la configuración original y el CSV compartido se recibe un lote de dos elementos. Confirmarlo con `affectedRows` 2. La tercera fila se rechaza y el reporte parcial debe coincidir con el caso `validation` de [expected.json](../tests/contract/expected.json). Repetir con la confirmación de error para el caso `dispatcher`. El caso `missing` usa una ruta inexistente y debe fallar antes de entregar datos. Comparar los campos indicados en ambos modos de reporte. Los tiempos y textos locales pueden variar.
+With the original configuration and the CSV a batch of two elements is received. Confirm it with `affectedRows` 2. The third row is rejected and the partial report must be in line with the case `validation` of [expected.json](../tests/contract/expected.json). Repeat with error confirmation for case `dispatcher`. The case `missing` use a missing file path and must fail before delivering data. Compare the fields indicated in both reporting modes. Local times and texts may vary.
 
-Las [pruebas del proceso](../crates/engine/tests/worker_protocol.rs) cubren además la acción API, versiones incompatibles y confirmaciones ausentes o incorrectas. Ver [instrucciones y mediciones](baseline.md).
+The [process tests](../crates/engine/tests/worker_protocol.rs) also cover the action API, incompatible versions and no or incorrect confirmations [instructions and measurements](baseline.md).

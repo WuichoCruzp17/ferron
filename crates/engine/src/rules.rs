@@ -78,7 +78,10 @@ impl BatchRuleCondition {
     }
 
     pub fn matches(&self, fields: &std::collections::HashMap<String, String>) -> bool {
-        let value = fields.get(self.field());
+        self.matches_value(fields.get(self.field()))
+    }
+
+    pub(crate) fn matches_value(&self, value: Option<&String>) -> bool {
         match self {
             Self::Equals {
                 value: expected, ..
@@ -111,13 +114,13 @@ impl BatchRuleCondition {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ClassifiedBatchItem {
+pub struct ClassifiedBatchItem<P = std::collections::BTreeMap<String, Value>> {
     pub record_index: u64,
     pub source_line: u64,
     pub source_position: super::config::BatchSourcePosition,
     pub record_identifier: Option<std::collections::BTreeMap<String, Value>>,
     pub action: BatchAction,
-    pub payload: std::collections::BTreeMap<String, Value>,
+    pub payload: P,
     pub rule_id: Option<String>,
 }
 

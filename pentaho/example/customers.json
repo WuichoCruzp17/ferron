@@ -1,0 +1,55 @@
+{
+  "schema": {
+    "entityName": "Customer",
+    "primaryKeys": [
+      "id"
+    ],
+    "columns": [
+      {
+        "propertyName": "id",
+        "dataType": "integer",
+        "nullable": false,
+        "isPrimaryKey": true,
+        "isGenerated": false,
+        "updatable": false
+      },
+      {
+        "propertyName": "name",
+        "dataType": "string",
+        "nullable": false,
+        "isPrimaryKey": false,
+        "isGenerated": false,
+        "updatable": true
+      },
+      {
+        "propertyName": "balance",
+        "dataType": "float",
+        "nullable": false,
+        "isPrimaryKey": false,
+        "isGenerated": false,
+        "updatable": true
+      },
+      {
+        "propertyName": "active",
+        "dataType": "boolean",
+        "nullable": false,
+        "isPrimaryKey": false,
+        "isGenerated": false,
+        "updatable": true
+      }
+    ]
+  },
+  "rules": [
+    {
+      "id": "inactive",
+      "condition": {
+        "field": "active",
+        "operator": "equals",
+        "value": "false"
+      },
+      "action": "REJECT"
+    }
+  ],
+  "defaultAction": "API",
+  "chunkSize": 2
+}

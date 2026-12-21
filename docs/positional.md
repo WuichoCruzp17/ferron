@@ -1,36 +1,36 @@
-# Fase 2. Objetos y filas posicionales
+# Phase 2. Objects and positional rows
 
-**Decisión.** Conservar los objetos por defecto. La opción `--positional-v1` reduce el volumen enviado por el proceso local. El cliente Java reconstruye los objetos antes de llamar al despachador, lo que también requiere trabajo. No hay una mejora uniforme del tiempo total.
+**Decision.** Store the default objects. The option `--positional-v1` reduces the volume sent by the local process. Java client rebuilds objects before calling the dispatcher, which also requires work. There is no uniform improvement of total time.
 
-## Bytes en el canal de salida
+## Bytes on the output channel
 
-Con 100 000 registros se contaron los bytes UTF-8 de la cabecera y los lotes, incluidos sus saltos de línea. La configuración y las confirmaciones van por el canal de entrada. Se excluyó el reporte final porque usa el mismo formato y su duración varía.
+With 100,000 records were counted bytes UTF-8 of the header and batches, including their line leaps. The configuration and confirmations go through the input channel. The final report was excluded because it uses the same format and its duration varies.
 
-| Bytes de note | Lote | Objetos (bytes) | Filas (bytes) | Reducción |
+| Note bytes | Batch | Objects (bytes) | Rows (bytes) | Reduction |
 | ---: | ---: | ---: | ---: | ---: |
 | 8 | 100 | 26 651 029 | 15 050 101 | 43,53 % |
 | 8 | 1 000 | 26 582 627 | 14 982 599 | 43,64 % |
 | 128 | 100 | 38 720 758 | 27 119 830 | 29,96 % |
 | 128 | 1 000 | 38 652 356 | 27 052 328 | 30,01 % |
 
-En lotes pequeños la cabecera inicial puede llegar a compensar el ahorro. El resultado depende del tamaño de los valores y del número y longitud de los nombres de propiedad.
+In small batches the initial header can get to compensate for the savings. The result depends on the size of the values and the number and length of the property names.
 
-## Tiempo y recursos
+## Time and resources
 
-Se repitieron los doce escenarios de la [fase 1](baseline.md) en Windows x64 con el mismo equipo, configuración y JDK 21. Se comparan [objetos](baseline.csv) y [filas](positional.csv). Las cifras siguientes corresponden a diez millones de filas.
+The twelve scenarios of the [Phase 1](baseline.md) in Windows x64 with the same computer, configuration and JDK 21. Comparable [objects](baseline.csv) and [rows](positional.csv). The following figures cover ten million rows.
 
-| Bytes de note | Lote | Segundos totales, objetos → filas | CPU JVM (s), objetos → filas | Heap JVM (MiB), objetos → filas |
+| Note bytes | Batch | Total seconds, objects → rows | CPU JVM (s), objects → rows | Heap JVM (MiB), objects → rows |
 | ---: | ---: | ---: | ---: | ---: |
 | 8 | 100 | 73,124 → 79,215 | 30,750 → 27,094 | 77,9 → 77,8 |
 | 8 | 1 000 | 69,914 → 71,601 | 30,016 → 25,547 | 102,5 → 78,4 |
 | 128 | 100 | 90,813 → 88,176 | 36,031 → 29,859 | 77,9 → 77,9 |
 | 128 | 1 000 | 86,942 → 83,690 | 34,813 → 30,125 | 100,5 → 102,3 |
 
-Los tiempos totales incluyen Rust y Java. La CPU y la suma de picos de regiones del heap corresponden solo a la JVM. Se ejecutó una pasada por escenario en sesiones distintas, con otras comprobaciones en el equipo. Las variaciones de tiempo son orientativas. Para decidir sobre otro transporte, repetir las series alternando el orden en un equipo sin carga y comparar las medianas.
+The total times include Rust and Java CPU and the sum of peaks of regions of the heap only corresponds to the JVM. A stage pass was run in different sessions, with other checks on the team. Time variations are indicative. To decide on another transport, repeat the series by alternating the order in a equipment without charge and compare the medium ones.
 
-## Reproducción
+## Reproduction
 
-Seguir los pasos de [compilación y pruebas](baseline.md) hasta ejecutar `ContractTest`. En la misma sesión PowerShell ejecutar:
+Follow the steps of [compilation and testing](baseline.md) until you run `ContractTest`. In the same PowerShell session run:
 
 ```powershell
 node scripts/measure-jsonl-bytes.mjs $worker
@@ -38,4 +38,4 @@ java -Xms128m -Xmx512m -cp $cp JsonlBenchmark $worker OBJECTS
 java -Xms128m -Xmx512m -cp $cp JsonlBenchmark $worker POSITIONAL_V1
 ```
 
-El [medidor de bytes](../scripts/measure-jsonl-bytes.mjs) utiliza Node como cliente de prueba independiente del paquete npm. El [programa Java](../scripts/JsonlBenchmark.java) incluye la reconstrucción del objeto entregado al despachador. [ContractTest](../java/ContractTest.java) compara las filas completas y el reporte salvo `durationMs`, con dos lotes, una regla, una columna ausente, un nulo JSON y un arreglo. También ejecuta los casos compartidos de validación, error del despachador y archivo ausente en ambos formatos y modos de reporte.
+The [Byte meter](../scripts/measure-jsonl-bytes.mjs) uses Node as independent test client of the npm package [Java program](../scripts/JsonlBenchmark.java) includes the reconstruction of the object delivered to the dispatcher. [ContractTest](../java/ContractTest.java) compare the full rows and report except `durationMs`, with two batches, one rule, one column absent, one nil JSON and an arrangement. It also runs shared cases of validation, missior and missing file in both formats and reporting modes.

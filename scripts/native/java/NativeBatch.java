@@ -16,6 +16,7 @@ public final class NativeBatch {
 
     private final Ferron.Dispatcher dispatcher;
     private ByteBuffer buffer;
+    private boolean rows;
 
     private NativeBatch(Ferron.Dispatcher dispatcher) {
         this.dispatcher = Objects.requireNonNull(dispatcher);
@@ -27,7 +28,13 @@ public final class NativeBatch {
 
     public static JsonObject run(Path path, JsonObject config, Ferron.Dispatcher dispatcher)
             throws IOException, InterruptedException {
+        return run(path, config, dispatcher, false);
+    }
+
+    static JsonObject run(Path path, JsonObject config, Ferron.Dispatcher dispatcher, boolean rows)
+            throws IOException, InterruptedException {
         NativeBatch bridge = new NativeBatch(dispatcher);
+        bridge.rows = rows;
         JsonObject options = Ferron.configuration(config);
         byte[] report = bridge.execute(path.toAbsolutePath().toString(), options.toString());
         return JsonParser.parseString(new String(report, UTF_8)).getAsJsonObject();
@@ -47,7 +54,7 @@ public final class NativeBatch {
         JsonObject work = JsonParser.parseString(UTF_8.decode(buffer).toString()).getAsJsonObject();
         Ferron.Chunk chunk = new Ferron.Chunk(work.get("chunkId").getAsString(),
                 work.get("sequence").getAsLong(), work.get("action").getAsString(),
-                work.getAsJsonArray("items"));
+                work.getAsJsonArray(rows ? "rows" : "items"));
         return Ferron.complete(chunk, dispatcher).toString().getBytes(UTF_8);
     }
 }

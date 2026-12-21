@@ -50,10 +50,7 @@ public final class Ferron {
                                           Dispatcher dispatcher) throws IOException, InterruptedException {
         java.util.Objects.requireNonNull(format);
         String flag = format == Format.POSITIONAL_V1 ? "--positional-v1" : null;
-        return run(worker, csv, options, flag, dispatcher, stream -> {
-            BufferedReader reader = new BufferedReader(new InputStreamReader(stream, UTF_8));
-            return () -> readMessage(reader);
-        });
+        return run(worker, csv, options, flag, dispatcher, Ferron::jsonLines);
     }
 
     interface Responses {
@@ -62,6 +59,11 @@ public final class Ferron {
 
     interface Decoder {
         Responses open(java.io.InputStream stream) throws IOException;
+    }
+
+    static Responses jsonLines(java.io.InputStream stream) {
+        BufferedReader reader = new BufferedReader(new InputStreamReader(stream, UTF_8));
+        return () -> readMessage(reader);
     }
 
     static JsonObject configuration(JsonObject options) {
@@ -78,14 +80,31 @@ public final class Ferron {
 
     static JsonObject run(Path worker, Path csv, JsonObject options, String positionalFlag,
                           Dispatcher dispatcher, Decoder decoder) throws IOException, InterruptedException {
+        return run(worker, csv, options, positionalFlag, dispatcher, decoder, process -> {}, false, false);
+    }
+
+    // Package-private hook for the PDI step to stop a worker blocked reading the CSV.
+    static JsonObject executeTrackedRows(Path worker, Path csv, JsonObject options, Dispatcher dispatcher,
+                                     java.util.function.Consumer<Process> started, Decoder decoder, boolean prefetch, boolean profile)
+            throws IOException, InterruptedException {
+        String flag = prefetch ? "--positional-v1-prefetch" : "--positional-v1";
+        return run(worker, csv, options, flag, dispatcher, decoder, started, true, profile);
+    }
+
+    static JsonObject run(Path worker, Path csv, JsonObject options, String positionalFlag,
+                                  Dispatcher dispatcher, Decoder decoder, java.util.function.Consumer<Process> started,
+                                  boolean directRows, boolean profile)
+            throws IOException, InterruptedException {
         java.util.Objects.requireNonNull(dispatcher);
         JsonObject config = configuration(options);
 
         ProcessBuilder builder = new ProcessBuilder(worker.toAbsolutePath().toString(), csv.toString());
         if (positionalFlag != null) builder.command().add(positionalFlag);
+        if (profile) builder.command().add("--profile");
         Process process = builder.redirectError(ProcessBuilder.Redirect.INHERIT).start();
         try (java.io.InputStream stream = process.getInputStream();
              BufferedWriter output = new BufferedWriter(new OutputStreamWriter(process.getOutputStream(), UTF_8))) {
+            started.accept(process);
             Responses input = decoder.open(stream);
             String[] columns = null;
             JsonObject request = config;
@@ -105,6 +124,7 @@ public final class Ferron {
                 JsonObject work = response.getAsJsonObject("work");
                 request = complete(new Chunk(work.get("chunkId").getAsString(),
                         work.get("sequence").getAsLong(), work.get("action").getAsString(),
+                        directRows ? work.getAsJsonArray("rows") :
                         columns == null ? work.getAsJsonArray("items") : unpack(work, columns)), dispatcher);
             }
         } finally {

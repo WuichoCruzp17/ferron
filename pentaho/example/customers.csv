@@ -1,0 +1,8 @@
+id,name,balance,active
+1,José,90.25,true
+2,"Lin, Ana",0,true
+3,東京,79.5,true
+4,Lucía,8.5,true
+5,Diego,13,true
+6,,23,true
+7,Pedro,5,false

@@ -214,6 +214,45 @@ default for Java and Python. See [raw timings](docs/native.csv) for individual r
 See [how to read the results](docs/native.md#reading-the-results) and
 [when to use each approach](docs/native.md#choosing-between-worker-and-native).
 
+## Pentaho Data Integration
+
+**Experimental plugins · 0.1.0-experimental** — [Download Ferron CSV Input and Ferron Database Output](docs/pentaho-plugins.md#downloads) for Windows, Linux and macOS. See the [test data, native comparisons, recommended settings and database coverage](docs/pentaho-plugins.md).
+
+**Ferron Database Output** is a separate Pentaho plugin. Since phase 24.3, enabling field length validation discards a row at the first overlong selected string. Review settings saved in 24.2 before upgrading. Since phase 24.4, configure [Pentaho error handling](docs/database-output-roadmap.md#244-native-pentaho-error-handling) to route the original row and first length error. Without an error hop the row is counted and discarded. Each step copy with active rules logs a [length validation summary](docs/database-output-roadmap.md#246-length-rejection-summary) on normal completion. See the [length validation benchmark](docs/database-output-roadmap.md#248-length-validation-performance), [Unicode length units and tested engines](docs/database-output-roadmap.md#247-unicode-lengths-by-database) and the [roadmap and validation flow](docs/database-output-roadmap.md#expected-flow).
+
+Close Spoon and stop any jobs using Ferron Output. From the repository root, run the [installer](install-ferron-output.sh) in Git Bash on Windows or Bash on Linux/macOS with `unzip` installed.
+
+```bash
+bash install-ferron-output.sh
+```
+
+Windows defaults to `C:/data-integration`. Git Bash also accepts Windows drive paths when `cygpath` is unavailable. For any other location, set `PDI_HOME`, for example `PDI_HOME="/opt/data-integration" bash install-ferron-output.sh`. The script uses `target/pdi-output/ferron-output.zip` or a ZIP path passed as its first argument. It checks the package, moves the current output plugin to a unique directory under `PDI_HOME/backups`, and installs the replacement. It attempts to restore the previous version if the replacement fails. Keep the printed backup path. To revert manually with Spoon closed, move the new folder outside `plugins` and move the backup back to `plugins/ferron-output`. Ferron CSV Input is left untouched.
+
+**Ferron CSV Input** is an input step for Spoon and Pan. It reads and validates a local CSV
+through the worker and emits typed PDI rows with batch ID, sequence, action, source line and
+rule ID. Downstream steps control routing, persistence and transactions.
+
+See [how the plugin works](pentaho/README.md#how-ferron-csv-input-works), the [plugin guide](pentaho/README.md) and the [example transformation](pentaho/example/FerronDemo.ktr).
+Use the optional [date format setting](pentaho/README.md#dates-for-table-output) to emit typed
+Pentaho dates. Existing date columns without a format continue to emit strings.
+
+Use [Cargar columnas](pentaho/README.md#load-columns-from-the-csv) to
+sample up to 200 CSV records, preview the first 20 and edit the inferred
+schema in Spoon. Existing JSON configurations remain editable.
+
+The [transfer mode selector](pentaho/README.md#transfer-mode) defaults to
+**Compatible (JSON)** for new and existing steps. **Alto rendimiento (FTB1)**
+decodes binary batches into Java rows. Both modes use the same schema, rules
+and output fields. Deploy the JAR and worker from the same plugin ZIP.
+See the [packaged plugin comparison](pentaho/PERFORMANCE.md#phase-14--packaged-plugin-and-native-csv-input).
+
+The [PostgreSQL examples](pentaho/example/postgres/README.md) include JDBC
+batch inserts and two COPY paths for the same 12 customer fields. The examples
+use a separate staging table and leave existing rows in place. See the
+[write benchmarks](pentaho/PERFORMANCE.md#phase-16--postgresql-writes).
+
+Tested on PDI 8.3.0.0-371 with Java 8 on Windows x64.
+
 ## Roadmap
 
 Ferron aims to support new languages and tools through independent adapters.
@@ -223,7 +262,7 @@ The Python client implements the worker protocol independently. The JNI and PyO3
 
 **TypeScript applications will keep the existing `@ferron-engine/batch` API and direct Node-API
 integration.** No migration, Java runtime or worker executable will be required for Node.js.
-Tool-specific integrations, such as a future Pentaho plugin, belong in separate packages.
+The Pentaho plugin ships separately from the language clients.
 
 See the [roadmap and compatibility checks](docs/roadmap.md) for proposed phases and acceptance criteria.
 
