@@ -1,6 +1,7 @@
 package ferron.pentaho.output;
 
 import ferron.database.jdbc.BatchProfile;
+import ferron.database.jdbc.AdaptiveStrategy;
 import ferron.database.jdbc.KeySql;
 import ferron.database.jdbc.KeySql.Operation;
 
@@ -90,9 +91,9 @@ public final class FerronOutput extends BaseStep implements StepInterface {
                 copyOffset = JdbcRows.contiguousOffset(indexes, decode.length);
             if (choice.mode == WriteSelection.Mode.BATCH) {
                 session.limitBatchSize(getVariable("FERRON_JDBC_BATCH_LIMIT"));
-                if (m.adaptiveBatches) {
-                    session.enableAdaptiveBatches();
-                    logBasic("Ferron adaptive JDBC batches enabled. Commit interval unchanged.");
+                if (m.adaptiveStrategy != AdaptiveStrategy.OFF) {
+                    session.setAdaptiveStrategy(m.adaptiveStrategy);
+                    logBasic("Ferron adaptive JDBC batches enabled. Strategy=" + m.adaptiveStrategy + ". Commit interval unchanged.");
                 }
                 if (Boolean.parseBoolean(getVariable("FERRON_OUTPUT_PROFILE"))) {
                     profile = session.enableBatchProfile();

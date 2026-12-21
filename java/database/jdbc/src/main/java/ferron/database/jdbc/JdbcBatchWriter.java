@@ -77,8 +77,18 @@ public final class JdbcBatchWriter implements WriteStrategy, BeforeFirstWrite, A
 
     /** Opt in before writing. Applies to executeBatch only, independently of profiling. */
     public void enableAdaptiveBatches() {
-        if (!batch) throw new IllegalStateException("Requires BATCH mode");
-        if (adaptive == null) adaptive = new AdaptiveBatchSize(batchSize);
+        setAdaptiveStrategy(AdaptiveStrategy.BALANCED);
+    }
+
+    /** Configure before writing. Switching strategy resets feedback but preserves the configured cap. */
+    public void setAdaptiveStrategy(AdaptiveStrategy strategy) {
+        Objects.requireNonNull(strategy, "strategy");
+        if (!batch && strategy != AdaptiveStrategy.OFF) throw new IllegalStateException("Requires BATCH mode");
+        if (adaptive != null) {
+            if (adaptive.strategy == strategy) return;
+            batchSize = adaptive.maximum();
+        }
+        adaptive = strategy == AdaptiveStrategy.OFF ? null : new AdaptiveBatchSize(batchSize, strategy);
     }
 
     /** Cap each executeBatch call without changing the transaction boundary. */
@@ -122,7 +132,7 @@ public final class JdbcBatchWriter implements WriteStrategy, BeforeFirstWrite, A
 
     private void flush(PreparedStatement statement, int size) throws SQLException {
         boolean observe = adaptive != null && size == batchSize;
-        boolean timed = profile != null || observe;
+        boolean timed = profile != null || (observe && adaptive.strategy.latency);
         long start = timed ? System.nanoTime() : 0;
         int[] counts = statement.executeBatch();
         long elapsed = timed ? System.nanoTime() - start : 0;
@@ -134,8 +144,7 @@ public final class JdbcBatchWriter implements WriteStrategy, BeforeFirstWrite, A
         }
         statement.clearBatch();
         if (observe) {
-            Runtime vm = Runtime.getRuntime();
-            adaptive.observe(elapsed, vm.totalMemory() - vm.freeMemory(), vm.maxMemory());
+            adaptive.record(elapsed);
             batchSize = adaptive.size();
         }
     }

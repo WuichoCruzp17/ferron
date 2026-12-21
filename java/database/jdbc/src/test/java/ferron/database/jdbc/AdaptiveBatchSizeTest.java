@@ -8,6 +8,26 @@ class AdaptiveBatchSizeTest {
         for (int i = 0; i < count; i++) policy.observe(100_000_000, 0, 100);
     }
 
+    @Test void memoryIgnoresSlowSendsAndRecoversOnHeapAlone() {
+        AdaptiveBatchSize policy = new AdaptiveBatchSize(800, AdaptiveStrategy.MEMORY);
+        slow(policy, 5);
+        assertEquals(800, policy.size());
+        for (int i=0; i<2; i++) policy.observe(1, 95, 100);
+        assertEquals(400, policy.size());
+        slow(policy, 7);
+        assertEquals(800, policy.size());
+    }
+
+    @Test void latencyIgnoresHeapForReductionAndRecovery() {
+        AdaptiveBatchSize policy = new AdaptiveBatchSize(800, AdaptiveStrategy.LATENCY);
+        for (int i=0; i<5; i++) policy.observe(1, 99, 100);
+        assertEquals(800, policy.size());
+        slow(policy, 3);
+        assertEquals(400, policy.size());
+        for (int i=0; i<7; i++) policy.observe(1, 99, 100);
+        assertEquals(800, policy.size());
+    }
+
     @Test void normalResponseBreaksSlowStreak() {
         AdaptiveBatchSize policy = new AdaptiveBatchSize(1000);
         slow(policy, 2);

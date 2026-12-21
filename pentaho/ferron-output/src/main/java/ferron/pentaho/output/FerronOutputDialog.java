@@ -1,5 +1,6 @@
 package ferron.pentaho.output;
 
+import ferron.database.jdbc.AdaptiveStrategy;
 import ferron.database.jdbc.KeySql;
 import ferron.database.jdbc.KeySql.Operation;
 
@@ -32,7 +33,8 @@ public final class FerronOutputDialog extends BaseStepDialog implements StepDial
     private Text keys;
     private Combo buffer;
     private Button cacheEnabled, validateCache;
-    private Button truncate, binaryCopy, doubleBuffer, adaptiveBatches;
+    private Button truncate, binaryCopy, doubleBuffer;
+    private Combo adaptiveStrategy;
     private Text name, batch, interval;
     private Table mapping;
     private final List<TableEditor> editors = new ArrayList<>();
@@ -275,7 +277,7 @@ public final class FerronOutputDialog extends BaseStepDialog implements StepDial
         model.keys = keys.getText().trim();
         model.setTruncateTable(truncate.getSelection());
         model.binaryCopy = binaryCopy.getSelection();
-        model.adaptiveBatches = adaptiveBatches.getSelection();
+        model.adaptiveStrategy = AdaptiveStrategy.valueOf(adaptiveStrategy.getText());
         model.doubleBuffer = doubleBuffer.getSelection();
         model.bufferKiB = Integer.parseInt(buffer.getText());
         model.commitRows = period;
@@ -331,14 +333,13 @@ public final class FerronOutputDialog extends BaseStepDialog implements StepDial
                 .setToolTipText("Preview strategy for mapped columns. Does not write rows or test COPY encoding.");
         field("Batch size", batch = new Text(shell, SWT.BORDER), model.getCommitSize());
         button(shell, "Get fields", () -> inspect("fields"));
-        adaptiveBatches = new Button(shell, SWT.CHECK);
-        adaptiveBatches.setText("Adaptive JDBC batches");
-        adaptiveBatches.setSelection(model.adaptiveBatches);
-        adaptiveBatches.setToolTipText("BATCH only. Adjust JDBC sends using latency and JVM heap. Commit size stays fixed.");
-        Label adaptiveHint = new Label(shell, SWT.NONE);
-        adaptiveHint.setLayoutData(new GridData(SWT.FILL, SWT.CENTER, true, false, 2, 1));
-        adaptiveHint.setText("BATCH only. Adjusts rows per send and keeps the commit interval.");
-        Runnable updateAdaptive = () -> adaptiveBatches.setEnabled(
+        adaptiveStrategy = new Combo(shell, SWT.READ_ONLY);
+        for (AdaptiveStrategy strategy : AdaptiveStrategy.values()) adaptiveStrategy.add(strategy.name());
+        field("Adaptive JDBC batches", adaptiveStrategy, model.adaptiveStrategy.name());
+        adaptiveStrategy.setToolTipText("BATCH only. OFF keeps fixed sends. MEMORY monitors JVM heap. "
+                + "LATENCY monitors executeBatch time. BALANCED uses both. Commit size stays fixed.");
+        new Label(shell, SWT.NONE);
+        Runnable updateAdaptive = () -> adaptiveStrategy.setEnabled(
                 mode.getText().equals("BATCH") || mode.getText().equals("AUTO"));
         mode.addListener(SWT.Modify, e -> updateAdaptive.run());
         updateAdaptive.run();

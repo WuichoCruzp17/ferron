@@ -101,7 +101,7 @@ public class OutputIntegrationTest {
             Files.write(file, saved.getXML().getBytes(UTF_8));
             saved = new TransMeta(file.toString());
             loaded = (TableOutputMeta)saved.findStep("Valid rows").getStepMetaInterface();
-            if (!loaded.getXML().contains("<ferron_adaptive_batches>Y</ferron_adaptive_batches>"))
+            if (!loaded.getXML().contains("<ferron_adaptive_strategy>MEMORY</ferron_adaptive_strategy>"))
                 throw new AssertionError("Lost adaptive setting");
             if (!loaded.getXML().contains("<target_name>LABEL</target_name>"))
                 throw new AssertionError("Missing snapshot after saving the dialog");
@@ -114,15 +114,32 @@ public class OutputIntegrationTest {
             throw new AssertionError("Write mode lost");
         if (loaded.truncateTable() != (!ferron && !Boolean.getBoolean("test.platform") || Boolean.getBoolean("test.ui")))
             throw new AssertionError("Truncate flag lost");
-        sql.execute("DELETE FROM ITEMS");
-        if (loaded.truncateTable()) sql.execute("INSERT INTO ITEMS VALUES(1, 'old')");
         if (!Boolean.getBoolean("test.ui") && !Boolean.getBoolean("test.platform")) {
-            String enabled = saved.getXML().replace("<ferron_adaptive_batches>N", "<ferron_adaptive_batches>Y");
-            Files.write(file, enabled.getBytes(UTF_8));
-            saved = new TransMeta(file.toString());
-            if (!saved.getXML().contains("<ferron_adaptive_batches>Y"))
-                throw new AssertionError("Missing adaptive option in AUTO");
+            String strategyXml = saved.getXML();
+            String legacy = strategyXml.replace("<ferron_adaptive_strategy>OFF</ferron_adaptive_strategy>", "");
+            for (String flag : new String[]{"N","Y"}) {
+                Files.write(file, legacy.replace("<ferron_adaptive_batches>N", "<ferron_adaptive_batches>" + flag)
+                        .getBytes(UTF_8));
+                String expectedStrategy = flag.equals("Y") ? "BALANCED" : "OFF";
+                if (!new TransMeta(file.toString()).getXML().contains("<ferron_adaptive_strategy>" + expectedStrategy + "<"))
+                    throw new AssertionError("Legacy strategy lost");
+            }
+            for (String strategy : new String[]{"OFF","MEMORY","LATENCY","BALANCED"}) {
+                String tag = "<ferron_adaptive_strategy>" + strategy;
+                Files.write(file, strategyXml.replace("<ferron_adaptive_strategy>OFF", tag).getBytes(UTF_8));
+                TransMeta variant = new TransMeta(file.toString());
+                if (!variant.getXML().contains(tag + "<")) throw new AssertionError("Strategy lost " + strategy);
+                verifyRows(sql, variant, loaded.truncateTable());
+            }
+        } else {
+            verifyRows(sql, saved, loaded.truncateTable());
         }
+        System.out.println((ferron ? "Ferron" : "Native") + " CSV roundtrip passed");
+    }
+
+    private static void verifyRows(Statement sql, TransMeta saved, boolean truncate) throws Exception {
+        sql.execute("DELETE FROM ITEMS");
+        if (truncate) sql.execute("INSERT INTO ITEMS VALUES(1, 'old')");
         Trans t = new Trans(saved);
         t.execute(null);
         t.waitUntilFinished();
@@ -133,7 +150,6 @@ public class OutputIntegrationTest {
                     throw new AssertionError("Incorrect data");
             if (rs.next()) throw new AssertionError("Extra row");
         }
-        System.out.println((ferron ? "Ferron" : "Native") + " CSV roundtrip passed");
     }
 
     private static org.eclipse.swt.widgets.Button button(org.eclipse.swt.widgets.Composite parent, String label) {
@@ -247,8 +263,11 @@ public class OutputIntegrationTest {
                 if (combo.indexOf("2048") >= 0) combo.setText("2048");
                 if (combo.indexOf("JDBC") >= 0) combo.setText("JDBC");
             }
-            Button adaptive = button(shell, "Adaptive JDBC batches");
-            if (adaptive.getSelection()) throw new AssertionError("Unexpected adaptive default");
+            Combo adaptive = null;
+            for (Control child : shell.getChildren()) if (child instanceof Combo &&
+                    ((Combo) child).indexOf("BALANCED") >= 0) adaptive = (Combo)child;
+            if (adaptive == null || !adaptive.getText().equals("OFF") || adaptive.indexOf("LATENCY") < 0
+                    || adaptive.indexOf("MEMORY") < 0) throw new AssertionError("Unexpected adaptive options");
             if (adaptive.isEnabled()) throw new AssertionError("JDBC must disable adaptive batches");
             if (button(shell, "Binary COPY").getSelection() || button(shell, "Double buffer").getSelection())
                 throw new AssertionError("Stream options should default to off");
@@ -261,8 +280,8 @@ public class OutputIntegrationTest {
                 for (String requested : new String[]{"AUTO","JDBC"}) {
                     choice.setText(requested);
                     if (adaptive.isEnabled() != requested.equals("AUTO"))
-                        throw new AssertionError("Adaptive checkbox state for " + requested);
-                    if (adaptive.isEnabled()) adaptive.setSelection(true);
+                        throw new AssertionError("Adaptive selector state for " + requested);
+                    if (adaptive.isEnabled()) adaptive.setText("MEMORY");
                     button(shell,"Check mode").notifyListeners(SWT.Selection,null);
                     String expectedMode = requested.equals("AUTO") ? "BATCH" : "JDBC";
                     boolean found = false;

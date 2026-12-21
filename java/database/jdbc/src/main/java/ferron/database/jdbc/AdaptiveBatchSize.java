@@ -8,11 +8,17 @@ final class AdaptiveBatchSize {
     private static final int PRESSURE_STREAK = 2;
     private static final int SETTLING_SENDS = 4;
     private int slow, pressure, settling;
+    final AdaptiveStrategy strategy;
     private int maximum;
     private int fast;
     private int current;
 
     AdaptiveBatchSize(int maximum) {
+        this(maximum, AdaptiveStrategy.BALANCED);
+    }
+
+    AdaptiveBatchSize(int maximum, AdaptiveStrategy strategy) {
+        this.strategy = strategy;
         this.maximum = current = maximum;
     }
 
@@ -22,6 +28,16 @@ final class AdaptiveBatchSize {
     }
 
     int size() { return current; }
+    int maximum() { return maximum; }
+
+    void record(long elapsedNs) {
+        if (strategy.memory) {
+            Runtime vm = Runtime.getRuntime();
+            observe(elapsedNs, vm.totalMemory() - vm.freeMemory(), vm.maxMemory());
+        } else {
+            observe(elapsedNs, 0, 0);
+        }
+    }
 
     private void resize(int next) {
         if (next != current) {
@@ -37,7 +53,7 @@ final class AdaptiveBatchSize {
 
     void observe(long elapsedNs, long usedHeap, long maxHeap) {
         // Sustained heap pressure takes precedence even while latency feedback is paused.
-        pressure = usedHeap >= maxHeap - maxHeap / 10 ? pressure + 1 : 0;
+        pressure = strategy.memory && usedHeap >= maxHeap - maxHeap / 10 ? pressure + 1 : 0;
         if (pressure >= PRESSURE_STREAK) {
             shrink();
             return;
@@ -46,8 +62,9 @@ final class AdaptiveBatchSize {
             settling--;
             return;
         }
-        slow = elapsedNs >= SLOW_NS ? slow + 1 : 0;
-        fast = current < maximum && elapsedNs <= FAST_NS && usedHeap < maxHeap - maxHeap / 4
+        slow = strategy.latency && elapsedNs >= SLOW_NS ? slow + 1 : 0;
+        fast = current < maximum && (!strategy.latency || elapsedNs <= FAST_NS)
+                && (!strategy.memory || usedHeap < maxHeap - maxHeap / 4)
                 ? fast + 1 : 0;
         if (slow >= LATENCY_STREAK) shrink();
         else if (fast >= LATENCY_STREAK) resize((int)Math.min(maximum, 2L * current));

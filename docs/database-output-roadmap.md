@@ -1,6 +1,6 @@
 # Ferron Database Output · Fase 22
 
-**Estado** - Fases 22.1 a 22.13 completadas. 22.14 en pruebas locales. 22.15 y 22.16 validadas con H2. 22.17 parcial (Windows y Pan en Ubuntu WSL). 22.18, 23.1, 23.2, 23.2.1, 23.2.2, 23.2.3, 23.2.4, 23.3, 23.4, 23.5, 23.6, 23.7, 23.8, 23.9 y 23.10 probadas en Windows con H2. 23.11, 23.12 y 23.13 probadas en Windows con PostgreSQL 17. 23.14 probada en Windows con H2. 23.15, 23.16, 23.17 y 23.18 probadas en Windows con PostgreSQL 17.
+**Estado** - Fases 22.1 a 22.13 completadas. 22.14 en pruebas locales. 22.15 y 22.16 validadas con H2. 22.17 parcial (Windows y Pan en Ubuntu WSL). 22.18, 23.1, 23.2, 23.2.1, 23.2.2, 23.2.3, 23.2.4, 23.3, 23.4, 23.5, 23.6, 23.7, 23.8, 23.9 y 23.10 probadas en Windows con H2. 23.11, 23.12 y 23.13 probadas en Windows con PostgreSQL 17. 23.14 probada en Windows con H2. 23.15, 23.16, 23.17 y 23.18 probadas en Windows con PostgreSQL 17. 23.19 probada en Windows con H2.
 
 El objetivo es escribir filas de cualquier paso de Pentaho Data Integration (PDI) mediante una conexión configurada en Kettle. Una aplicación Java también podrá usar el motor de escritura sin instalar Pentaho. El primer caso será INSERT por lotes con JDBC. La compatibilidad con cada combinación de controlador, motor y plataforma se publicará después de probarla.
 
@@ -995,6 +995,23 @@ Para repetir desde la raíz con JAVA_HOME configurado y ambos plugins compilados
 ./scripts/pdi/postgres.ps1 -Csv docs/customers.csv -Phase2318 -ExpectedDigest 'AAJl1ReRlW073kKTQdBgnSvqQxBkSqajLQCjkUsSQHE='
 py -3.12 scripts/pdi/export_stress.py target/ferron_ID
 ```
+
+## 23.19 Estrategias de ajuste de lotes JDBC
+
+En Ferron Database Output, el selector **Adaptive JDBC batches** sustituye a la casilla anterior. Se habilita en BATCH y AUTO y solo actúa cuando el modo efectivo es BATCH. El intervalo de commit se conserva y el tamaño de envío respeta `FERRON_JDBC_BATCH_LIMIT`.
+
+| Estrategia | Cuándo reduce el envío a la mitad |
+| --- | --- |
+| OFF (predeterminada) | Mantiene el tamaño fijo sin medir memoria ni latencia para el ajuste. |
+| MEMORY | Dos lecturas consecutivas con al menos el 90 % del heap máximo de la JVM en uso. |
+| LATENCY | Tres llamadas consecutivas a `executeBatch()` de 100 ms o más. |
+| BALANCED | Cualquiera de las dos condiciones. |
+
+Solo se evalúan envíos completos. El mínimo es 128 filas o el máximo configurado si es inferior. Tras un cambio, se esperan cuatro envíos antes de evaluar la latencia y la recuperación. La presión de memoria puede reducir el lote durante esa espera. Tres envíos consecutivos favorables duplican el tamaño hasta el límite. MEMORY requiere menos del 75 % de heap usado, LATENCY requiere 40 ms o menos y BALANCED exige ambas condiciones. El perfil opcional `FERRON_OUTPUT_PROFILE` sigue siendo independiente.
+
+El XML y el repositorio de Pentaho guardan `ferron_adaptive_strategy`. Si falta, la casilla antigua `ferron_adaptive_batches` con valor Y activa BALANCED y N o ausencia activa OFF. Las versiones que solo leen la casilla interpretan MEMORY y LATENCY como BALANCED.
+
+En Windows pasaron 84 pruebas Maven y la integración con PDI 8.3, H2, CSV nativo, Ferron CSV y el diálogo SWT. Con 1 024 filas y tres envíos iniciales lentos simulados, OFF y MEMORY enviaron cuatro lotes de 256. LATENCY y BALANCED enviaron tres de 256 y dos de 128. Todos confirmaron las 1 024 filas. Queda pendiente comparar las estrategias bajo carga en PostgreSQL y validar el guardado en un repositorio externo.
 
 ## Revisión antes de cerrar cada fase
 

@@ -1,5 +1,6 @@
 package ferron.pentaho.output;
 
+import ferron.database.jdbc.AdaptiveStrategy;
 import ferron.database.jdbc.KeySql;
 import ferron.database.jdbc.KeySql.Operation;
 
@@ -28,7 +29,8 @@ public final class FerronOutputMeta extends TableOutputMeta {
         operation = Operation.INSERT;
         keys = "";
         mode = Mode.AUTO;
-        binaryCopy = doubleBuffer = adaptiveBatches = false;
+        binaryCopy = doubleBuffer = false;
+        adaptiveStrategy = AdaptiveStrategy.OFF;
         bufferKiB = 256;
         commitRows = "";
         setTableName("");
@@ -61,7 +63,16 @@ public final class FerronOutputMeta extends TableOutputMeta {
     private static final String BINARY = "ferron_binary_copy";
     private static final String DOUBLE = "ferron_double_buffer";
     private static final String ADAPTIVE = "ferron_adaptive_batches";
-    boolean binaryCopy, doubleBuffer, adaptiveBatches;
+    private static final String STRATEGY = "ferron_adaptive_strategy";
+    boolean binaryCopy, doubleBuffer;
+    AdaptiveStrategy adaptiveStrategy = AdaptiveStrategy.OFF;
+
+    private static AdaptiveStrategy strategy(String value, boolean legacy) throws KettleXMLException {
+        if (value == null || value.trim().isEmpty())
+            return legacy ? AdaptiveStrategy.BALANCED : AdaptiveStrategy.OFF;
+        try { return AdaptiveStrategy.valueOf(value.trim()); }
+        catch (IllegalArgumentException invalid) { throw new KettleXMLException("Invalid adaptive JDBC strategy"); }
+    }
 
     private static int buffer(String value) throws KettleXMLException {
         if (value == null || value.trim().isEmpty()) return 256;
@@ -81,7 +92,8 @@ public final class FerronOutputMeta extends TableOutputMeta {
                 + XMLHandler.addTagValue(KEY, mode.name()) + XMLHandler.addTagValue(COMMIT, commitRows)
                 + XMLHandler.addTagValue(BUFFER, Integer.toString(bufferKiB))
                 + XMLHandler.addTagValue(BINARY, binaryCopy) + XMLHandler.addTagValue(DOUBLE, doubleBuffer)
-                + XMLHandler.addTagValue(ADAPTIVE, adaptiveBatches);
+                + XMLHandler.addTagValue(ADAPTIVE, adaptiveStrategy != AdaptiveStrategy.OFF)
+                + XMLHandler.addTagValue(STRATEGY, adaptiveStrategy.name());
     }
 
     @Override public void loadXML(Node node, List<DatabaseMeta> db, IMetaStore store) throws KettleXMLException {
@@ -89,7 +101,8 @@ public final class FerronOutputMeta extends TableOutputMeta {
         cache = TableMetadataCache.read(XMLHandler.getSubNode(node, TableMetadataCache.TAG));
         readOperation(XMLHandler.getTagValue(node, OP), XMLHandler.getTagValue(node, KEYS));
         binaryCopy = "Y".equalsIgnoreCase(XMLHandler.getTagValue(node, BINARY));
-        adaptiveBatches = "Y".equalsIgnoreCase(XMLHandler.getTagValue(node, ADAPTIVE));
+        adaptiveStrategy = strategy(XMLHandler.getTagValue(node, STRATEGY),
+                "Y".equalsIgnoreCase(XMLHandler.getTagValue(node, ADAPTIVE)));
         doubleBuffer = "Y".equalsIgnoreCase(XMLHandler.getTagValue(node, DOUBLE));
         bufferKiB = buffer(XMLHandler.getTagValue(node, BUFFER));
         commitRows = java.util.Objects.toString(XMLHandler.getTagValue(node, COMMIT), "").trim();
@@ -104,7 +117,8 @@ public final class FerronOutputMeta extends TableOutputMeta {
         repo.saveStepAttribute(trans, step, KEYS, keys);
         repo.saveStepAttribute(trans, step, BINARY, binaryCopy);
         repo.saveStepAttribute(trans, step, DOUBLE, doubleBuffer);
-        repo.saveStepAttribute(trans, step, ADAPTIVE, adaptiveBatches);
+        repo.saveStepAttribute(trans, step, ADAPTIVE, adaptiveStrategy != AdaptiveStrategy.OFF);
+        repo.saveStepAttribute(trans, step, STRATEGY, adaptiveStrategy.name());
         repo.saveStepAttribute(trans, step, BUFFER, Integer.toString(bufferKiB));
         repo.saveStepAttribute(trans, step, COMMIT, commitRows);
         repo.saveStepAttribute(trans, step, KEY, mode.name());
@@ -116,7 +130,8 @@ public final class FerronOutputMeta extends TableOutputMeta {
         cache = TableMetadataCache.repository(repo.getStepAttributeString(step, TableMetadataCache.TAG));
         readOperation(repo.getStepAttributeString(step, OP), repo.getStepAttributeString(step, KEYS));
         binaryCopy = repo.getStepAttributeBoolean(step, BINARY);
-        adaptiveBatches = repo.getStepAttributeBoolean(step, ADAPTIVE);
+        adaptiveStrategy = strategy(repo.getStepAttributeString(step, STRATEGY),
+                repo.getStepAttributeBoolean(step, ADAPTIVE));
         doubleBuffer = repo.getStepAttributeBoolean(step, DOUBLE);
         bufferKiB = buffer(repo.getStepAttributeString(step, BUFFER));
         commitRows = java.util.Objects.toString(repo.getStepAttributeString(step, COMMIT), "").trim();

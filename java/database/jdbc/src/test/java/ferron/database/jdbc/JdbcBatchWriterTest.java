@@ -64,7 +64,8 @@ class JdbcBatchWriterTest {
     }
 
     @Test void onlySustainedSlownessChangesOptedInWriter() throws Exception {
-        for (boolean adaptive : new boolean[]{false, true}) {
+        int base = 0;
+        for (AdaptiveStrategy strategy : AdaptiveStrategy.values()) {
             List<Integer> sizes = new ArrayList<>();
             Connection tracked = onBatch((statement, method, args) -> {
                 if (sizes.size() < 3) Thread.sleep(120);
@@ -72,14 +73,16 @@ class JdbcBatchWriterTest {
                 sizes.add(counts.length);
                 return counts;
             });
-            int base = adaptive ? 1024 : 0;
+
             List<Object[]> values = new ArrayList<>();
             for (int id = 1; id <= 1024; id++) values.add(new Object[]{base + id, "name"});
             try (JdbcBatchWriter writer = new JdbcBatchWriter(tracked, 256, Types.INTEGER, Types.VARCHAR)) {
-                if (adaptive) writer.enableAdaptiveBatches();
+                writer.setAdaptiveStrategy(strategy);
                 writer.write(plan(WRITER_MANAGED), values, () -> false);
-                assertEquals(adaptive ? Arrays.asList(256,256,256,128,128) : Arrays.asList(256,256,256,256), sizes);
-                assertEquals(base + 1024, count());
+                boolean reacts = strategy == AdaptiveStrategy.LATENCY || strategy == AdaptiveStrategy.BALANCED;
+                assertEquals(reacts ? Arrays.asList(256,256,256,128,128) : Arrays.asList(256,256,256,256), sizes);
+                base += 1024;
+                assertEquals(base, count());
             }
         }
     }
