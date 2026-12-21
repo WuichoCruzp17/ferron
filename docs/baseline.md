@@ -1,8 +1,8 @@
-# Referencia de rendimiento de JSON Lines
+# Performance reference for JSON Lines
 
-Se midió el cliente Java con el ejecutable Rust de la revisión `25384ef` en Windows x64, AMD Ryzen 5 2600, JDK 21.0.12, Gson 2.13.2 y compilación Rust release. [Resultados completos en CSV](baseline.csv).
+The Java client was measured with the Rust executable of the review `25384ef` in Windows x64, AMD Ryzen 5 2600, JDK 21.0.12, Gson 2.13.2 and Rust release compilation. [Full results in CSV](baseline.csv).
 
-| Filas | Bytes de note | Filas/s con lotes de 100 | Filas/s con lotes de 1 000 |
+| Rows | Note bytes | Rows / s with batches of 100 | Rows / s with batches of 1 000 |
 | ---: | ---: | ---: | ---: |
 | 100 000 | 8 | 97 442 | 110 379 |
 | 100 000 | 128 | 92 267 | 96 363 |
@@ -11,24 +11,24 @@ Se midió el cliente Java con el ejecutable Rust de la revisión `25384ef` en Wi
 | 10 000 000 | 8 | 136 755 | 143 032 |
 | 10 000 000 | 128 | 110 117 | 115 020 |
 
-En esta corrida, aumentar el lote de 100 a 1 000 redujo el tiempo de 73,124 a 69,914 segundos con diez millones de filas y notas cortas. Con un millón de filas y notas largas el cambio fue mínimo. Es una pasada por combinación, sin calentamiento separado. El orden, la caché del sistema, la compilación JIT y otras tareas pueden influir. Repetir varias veces y comparar medianas antes de elegir un formato.
+In this cumshot, increase the batch of 100 a 1 000 reduced the time of 73,124 a 69,914 seconds with ten million rows and short notes. With a million rows and long notes the change was minimal. It's a combination pass, no separate heating. The order, the system cache, the compilation JIT and other tasks can influence. Repeat several times and compare medium before choosing a format.
 
-## Qué se midió
+## What's been measured?
 
-El [programa de medición](../scripts/JsonlBenchmark.java) genera un CSV UTF-8 por combinación de filas y ancho. Cada fila tiene un identificador incremental, el nombre fijo Customer y una nota de 8 o 128 caracteres ASCII. Reserva hasta 1,5 GB temporales y elimina cada archivo al terminar su serie.
+The [measurement programme](../scripts/JsonlBenchmark.java) generates a CSV UTF-8 per row combination and width. Each row has an incremental identifier, the fixed name Customer and a note of 8 or 128 characters ASCII. Book up to 1.5 GB time and delete each file at the end of your series.
 
-Se usa la [configuración compartida](../tests/contract/config.json) con concurrencia 1 y reporte `metrics`. El despachador cuenta los elementos y el programa comprueba el estado y el total insertado. No se escribe en una base de datos.
+The [Shared configuration](../tests/contract/config.json) with concurrence 1 and report `metrics`. The dispatcher counts the elements and the program checks the state and total inserted. It is not written in a database.
 
-- `seconds` y `rowsPerSecond` cubren el arranque del ejecutable, lectura, validación, clasificación, intercambio JSONL, procesamiento Java y reporte. Excluyen generación del CSV y arranque de la JVM. Esta prueba por sí sola no aísla el costo de serialización.
-- `jvmCpuSeconds` mide tiempo de CPU acumulado del proceso Java durante la ejecución.
-- `peakHeapPoolMiB` suma los máximos de uso de las regiones del heap reiniciados para cada caso. Es una cota aproximada porque los picos pueden ocurrir en instantes distintos.
-- `jvmGcMs` suma el tiempo de recolección registrado por la JVM. Puede incluir trabajo concurrente. Para estudiar pausas individuales en JDK 21, añadir `-Xlog:gc*:file=target/gc.log` al comando Java y revisar las entradas de pausa.
+- `seconds` and `rowsPerSecond` cover the start of the executable, reading, validation, classification, exchange JSONL, Java processing and reporting. Excludes generation of CSV and start of the JVM. This test alone does not isolate the cost of serialization.
+- `jvmCpuSeconds` measures time of CPU accumulated Java process during execution.
+- `peakHeapPoolMiB` adds the maximum use of the heap regions reinitiated for each case. It is an approximate point because the peaks can occur at different moments.
+- `jvmGcMs` sum the collection time recorded by the JVM. It may include concurrent work. To study individual breaks in JDK 21, add `-Xlog:gc*:file=target/gc.log` to Java command and check the pause entries.
 
-Las tres últimas métricas excluyen el proceso Rust. Esta serie no mide memoria residente total ni CPU combinada. Se debe mantener el mismo entorno y alcance al comparar transportes.
+The last three metrics exclude the Rust process. This series does not measure total resident memory or CPU The same environment and scope should be maintained when comparing transport.
 
-## Repetir desde la raíz
+## Repeat from the root
 
-Ejemplo para PowerShell con JDK 21, Maven, Rust y pnpm. El cliente y las pruebas de contrato también se ejecutaron con Java 8. En otros sistemas ajustar el separador de classpath y la extensión del ejecutable.
+Example for PowerShell with JDK 21, Maven, Rust and pnpm. The client and contract tests were also run with Java 8. In other systems adjust the classpath separator and the executable extension.
 
 ```powershell
 cargo build --release --locked -p ferron-engine --bin ferron-worker
@@ -46,4 +46,4 @@ java -cp $cp ContractTest $worker
 java -Xms128m -Xmx512m -cp $cp JsonlBenchmark $worker
 ```
 
-Solo la última línea ejecuta las doce mediciones. Para compilar directamente con JDK 8, omitir `--release 8`. Los casos de [Java](../java/ContractTest.java) y [TypeScript](../tests/contract.integration.test.ts) usan las mismas entradas y resultados esperados. TypeScript accede al motor por Node-API sin ejecutar el programa auxiliar. Consultar el [contrato](protocol.md) para implementar un cliente independiente.
+Only the last line runs the twelve measurements. To compile directly with JDK 8, omit `--release 8`. The cases of [Java](../java/ContractTest.java) and [TypeScript](../tests/contract.integration.test.ts) use the same expected inputs and results. TypeScript access the engine by Node-API without running the auxiliary program [contract](protocol.md) to implement an independent client.

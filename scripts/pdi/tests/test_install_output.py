@@ -11,8 +11,18 @@ package = root / "target/pdi-output/ferron-output.zip"
 bash = os.environ.get("BASH_EXE", "bash")
 
 
-def run(home, *args, success=True, fail_move=False):
+def run(home, *args, success=True, fail_move=False, no_cygpath=False, fail_find=False):
     command = [bash, str(script), *args]
+    if no_cygpath:
+        command = [bash, "-c", """
+            command() {
+                if [[ $1 == -v && $2 == cygpath ]]; then return 1; fi
+                builtin command "$@"
+            }
+            source "$0"
+        """, str(script), *args]
+    if fail_find:
+        command = [bash, "-c", 'find() { return 1; }; source "$0"', str(script)]
     if fail_move:
         command = [bash, "-c", """
             mv() {
@@ -23,6 +33,8 @@ def run(home, *args, success=True, fail_move=False):
         """, str(script)]
     result = subprocess.run(command, env=dict(os.environ, PDI_HOME=str(home)),
                             cwd=home, capture_output=True, timeout=90)
+    if success:
+        assert not result.stderr.strip(), result.stderr
     assert (result.returncode == 0) == success, (result.stdout, result.stderr)
 
 
@@ -45,9 +57,11 @@ def test_install_output():
             archive.writestr("ferron-output/ferron-output.jar", "invalid")
         run(home, str(bad), success=False)
         assert marker.exists()
+        run(home, fail_find=True, success=False)
+        assert marker.exists() and not list((home / "backups").iterdir())
         run(home, fail_move=True, success=False)
         assert marker.exists() and not list((home / "backups").iterdir())
-        run(home)
+        run(home, str(package), no_cygpath=True)
         backups = list((home / "backups").iterdir())
         assert len(backups) == 1 and (backups[0] / "old.txt").read_text() == "original"
         assert other.is_dir() and not marker.exists()

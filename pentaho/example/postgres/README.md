@@ -1,42 +1,39 @@
-# Carga de clientes en PostgreSQL con Pentaho
+# Loading customers into PostgreSQL with Pentaho
 
-Estas cinco transformaciones leen un CSV de 12 columnas con **Ferron CSV Input**
-y escriben en `public.ferron_customers_stage`. Usan FTB1, lectura anticipada,
-lotes de 500 (650 en CustomersFerronOutput y CustomersContinuousCopy), una copia por paso y validación estricta. El JSON está incluido
-en cada KTR. No hay credenciales guardadas ni operaciones de truncado.
+These five transformations use **Ferron CSV Input** to read a twelve-column CSV into `public.ferron_customers_stage`. They use FTB1, prefetch, one step copy and strict validation. Input chunks contain 500 rows, or 650 for CustomersFerronOutput and CustomersContinuousCopy. Each KTR embeds the JSON configuration. The examples store no credentials and do not truncate the table.
 
-| Transformación | Cuándo elegirla |
+| Transformation | When to choose it |
 | --- | --- |
-| [CustomersContinuousCopy.ktr](CustomersContinuousCopy.ktr) | Ferron Database Output 22.6.1 con BULK y Stream commit = 0. Una sola transacción para toda la carga. Requiere conexión individual. |
-| [CustomersFerronOutput.ktr](CustomersFerronOutput.ktr) | Requiere Ferron Database Output 22.6 y el JDBC de PostgreSQL de PDI. AUTO selecciona COPY para este esquema. Confirma cada 10 000 filas con una conexión individual. |
-| [CustomersBatch.ktr](CustomersBatch.ktr) | Para trabajar con el paso estándar Table Output. Activa los lotes JDBC, `reWriteBatchedInserts=true` y commit de 10 000 filas. |
-| [CustomersBufferedCopy.ktr](CustomersBufferedCopy.ktr) | Para cargar el archivo en una transacción con COPY y comprobar el recuento antes del commit. Requiere el paso User Defined Java Class y el controlador JDBC de PostgreSQL. |
-| [CustomersCopy.ktr](CustomersCopy.ktr) | Para usar PostgreSQL Bulk Loader de PDI en modo INSERT con COPY FROM STDIN. |
+| [CustomersContinuousCopy.ktr](CustomersContinuousCopy.ktr) | Ferron Database Output 22.6.1 with BULK and Stream commit = 0. One transaction for the entire load. It requires individual connection. |
+| [CustomersFerronOutput.ktr](CustomersFerronOutput.ktr) | It requires Ferron Database Output 22.6 and the JDBC PostgreSQL PDI. AUTO select COPY for this schema. Confirm every 10 000 rows with an individual connection. |
+| [CustomersBatch.ktr](CustomersBatch.ktr) | To work with the standard Table Output step. Activate the JDBC batches, `reWriteBatchedInserts=true` and commit 10 000 rows. |
+| [CustomersBufferedCopy.ktr](CustomersBufferedCopy.ktr) | To load the file into a transaction with COPY and check the count before the commit. It requires the user-defined Java Class step and the JDBC driver from PostgreSQL. |
+| [CustomersCopy.ktr](CustomersCopy.ktr) | To use PostgreSQL Bulk Loader from PDI in mode INSERT with COPY FROM STDIN. |
 
-## Primera ejecución en Spoon
+## First execution in Spoon
 
-1. Usa el JAR y el ejecutable del mismo paquete de Ferron, fase 14 o posterior.
-   Reinicia Spoon tras instalar el plugin. Las pruebas usaron PDI 8.3, Java 8
-   y el controlador PostgreSQL 42.2.5 incluido en esa instalación.
-2. En una base de pruebas, crea una tabla nueva con [customers.sql](customers.sql).
-   La clave primaria es `source_index`, correspondiente a `Index` en este CSV.
-   La identificación de cliente en el esquema Ferron usa `Customer Id`.
-3. Configura las variables de la tabla siguiente en PDI antes de ejecutar.
-   Para la primera carga usa [customers-demo.csv](customers-demo.csv).
-4. Abre **una** de las transformaciones. Comprueba la conexión **Ferron PostgreSQL**,
-   la ruta del archivo y la tabla destino. Mantén el nombre **Ferron CSV Input**
-   en la versión con búfer porque el código consulta sus rechazos.
-5. Ejecuta y compara los contadores con la consulta de verificación. El ejemplo
-   de tres filas debe producir tres registros y fechas entre 2023-11-03 y 2025-01-01.
+1. Use the JAR and the executable of the same Ferron package, phase 14 or later.
+   Reboot Spoon after installing the plugin. Tests used PDI 8.3, Java 8
+   and the PostgreSQL 42.2.5 driver included in that installation.
+2. In a test base, create a new table with [customers.sql](customers.sql).
+   The primary key is `source_index`, for `Index` in this CSV.
+   The client identification in the Ferron schema uses `Customer Id`.
+3. Configure the variables in the following table in PDI before running.
+   For the first load use [customers-demo.csv](customers-demo.csv).
+4. Open up **a** of the transformations. Check the connection **Ferron PostgreSQL**,
+   the file path and the target table. Keep the name **Ferron CSV Input**
+   in the buffer version because the code consults its rejections.
+5. Run and compare the counters with the verification query
+   three rows must produce three records and dates between 2023-11-03 and 2025-01-01.
 
-| Variable | Valor |
+| Variable | Value |
 | --- | --- |
-| `FERRON_CUSTOMERS_CSV` | Ruta absoluta al CSV en el equipo de ejecución |
-| `FERRON_PG_HOST` | Servidor de PostgreSQL |
-| `FERRON_PG_PORT` | Puerto del servidor |
-| `FERRON_PG_DATABASE` | Base de pruebas |
-| `FERRON_PG_USER` | Usuario con permisos para insertar en la tabla |
-| `FERRON_PG_PASSWORD` | Contraseña suministrada en ejecución, fuera del KTR y del repositorio |
+| `FERRON_CUSTOMERS_CSV` | Absolute route to CSV in the implementation team |
+| `FERRON_PG_HOST` | PostgreSQL server |
+| `FERRON_PG_PORT` | Server port |
+| `FERRON_PG_DATABASE` | Evidence base |
+| `FERRON_PG_USER` | User with permissions to insert in the table |
+| `FERRON_PG_PASSWORD` | Password supplied in operation, outside of KTR and the repository |
 
 ```sql
 SELECT count(*) AS filas, min(subscription_date) AS desde,
@@ -44,47 +41,35 @@ SELECT count(*) AS filas, min(subscription_date) AS desde,
 FROM public.ferron_customers_stage;
 ```
 
-**Cada ejecución inserta filas.** Utiliza una tabla vacía para cada prueba.
-Si repites el archivo sobre la misma tabla, las claves existentes provocarán
-un error. Los ejemplos no actualizan filas ni fusionan registros. Los cinco
-campos de diagnóstico de Ferron se excluyen de las columnas de destino.
-`Subscription Date` se convierte en fecha usando `yyyy-MM-dd`.
+**Each execution inserts rows.** Use an empty table for each test.
+If you repeat the file on the same table, the existing keys will cause an error. Examples do not update rows or merge records. Ferron's five diagnostic fields are excluded from the target columns.
+`Subscription Date` becomes a date using `yyyy-MM-dd`.
 
-## Elegir el método de escritura
+## Choose the writing method
 
-El lote de Ferron controla la transferencia entre Rust y Java. El commit de
-Table Output controla la transacción en PostgreSQL. Para probar la optimización
-en una copia de tu transformación, abre la conexión PostgreSQL, agrega la opción
-JDBC `reWriteBatchedInserts` con valor `true`, activa **Use batch update for
-inserts**, desactiva **Truncate table**, desactiva la devolución de claves
-generadas y prueba un commit de 10 000. Si la conexión se comparte entre
-transformaciones, crea una conexión dedicada para esta prueba.
+The Ferron batch controls the transfer between Rust and Java
+Table Output controls the transaction in PostgreSQL. To test the optimization in a copy of your transformation, open the PostgreSQL connection, add the option
+JDBC `reWriteBatchedInserts` with value `true`, active **Use batch update for inserts**, disable **Tune**, disable the return of generated keys and test a 10 000 commitment. If the connection is shared between transformations, create a dedicated connection for this test.
 
-La versión con búfer usa el controlador JDBC para enviar CSV UTF-8 al servidor
-en bloques de aproximadamente 131 072 caracteres, siempre al final de una fila.
-La sentencia COPY y la lista de columnas se encuentran en el código del paso
-**Write customers**. Si cambias el destino, actualiza también esa sentencia.
-La versión con búfer cancela la carga ante rechazos detectados o errores de
-escritura antes del commit. Los commits anteriores de Table Output pueden
-permanecer aunque falle la transformación. Tras cualquier interrupción,
-consulta el destino antes de reintentar.
+The buffer version uses the JDBC driver to send CSV UTF-8 to the server in blocks of approximately 131 072 characters, always at the end of a row.
+The judgment COPY and the list of columns are found in the pass code
+**Write custodiers**. If you change your destination, you also update that sentence.
+The buffer version cancels the load before any rejections or write errors before the commit. Previous Table Output commitments can remain even if the transformation fails. After any interruption, check the destination before retrying.
 
-Para comparar los métodos sin usar tu servidor habitual, consulta las
-[pruebas de la fase 16](../../PERFORMANCE.md#phase-16--postgresql-writes).
+To compare methods without using your usual server, see the
+[Phase 16 tests](../../PERFORMANCE.md#phase-16--postgresql-writes).
 
-## Fase 21 en Spoon
+## Phase 21 in Spoon
 
-La [comparación de PostgreSQL](../../PERFORMANCE.md#phase-21---postgresql-write-paths)
-usa lotes de 650 en Ferron. El exportador genera una carpeta con las tres
-variantes probadas. Conserva la ruta absoluta del archivo y las variables
-de conexión de Pentaho.
+The [PostgreSQL comparison](../../PERFORMANCE.md#phase-21---postgresql-write-paths)
+use 650 batches on Ferron. The exporter generates a folder with the three tested variants. It retains the absolute route of the file and the connection variables of Pentaho.
 
-1. En una base de pruebas, ejecuta una sola vez `00-setup.sql`. Crea tres
-   tablas vacías en `public`. Si alguna existe, la transacción falla.
-2. Abre `03-buffered.ktr` para cargar los clientes en `ferron_p21_buffered`
-   en una sola transacción. Revisa la conexión y la ruta antes de ejecutar.
-3. Para comparar commits parciales, abre `01-rewrite_1000.ktr` o
-   `02-rewrite_10000.ktr`. Cada variante usa su propia tabla.
-4. Comprueba el recuento en la tabla correspondiente. Las tres variantes
-   insertan sin vaciar las tablas. Repetir la carga en una tabla poblada
-   puede causar claves duplicadas.
+1. In a test base, run only once `00-setup.sql`. Create three
+   empty tables in `public`. If any exists, the transaction fails.
+2. Open up `03-buffered.ktr` to load customers in `ferron_p21_buffered`
+   in a single transaction. Check the connection and route before running.
+3. To compare partial commitments, open `01-rewrite_1000.ktr` or
+   `02-rewrite_10000.ktr`. Each variant uses its own table.
+4. Check the count in the corresponding table
+   insert without emptying the tables. Repeat the load in a populated table
+   can cause duplicate keys.

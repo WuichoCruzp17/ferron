@@ -1,176 +1,145 @@
-# Ferron CSV Input para Pentaho Data Integration
+# Ferron CSV Input for Pentaho Data Integration
 
-Paso de entrada para Spoon y Pan, probado con PDI Community Edition 8.3.0.0-371,
-Windows x64 y Java 8. El motor Rust lee el CSV local, convierte los valores, valida
-el esquema y aplica las reglas. Las filas válidas se entregan al flujo de Pentaho.
+**Both plugins are experimental.** See [downloads, native comparisons, recommended settings and tested databases](../docs/pentaho-plugins.md).
 
-## Cómo funciona Ferron CSV Input
+This input step for Spoon and Pan was tested with PDI Community Edition 8.3.0.0-371,
+Windows x64 and Java 8. The Rust worker reads a local CSV, converts values, validates the schema and applies rules. Pentaho receives the valid rows.
 
-Ferron se encarga de leer y validar el archivo. Pentaho recibe filas listas para
-transformar y decide a qué destino enviarlas. El diagrama muestra tres posibles
-destinos. En el ejemplo incluido, el único destino es el paso de prueba **Valid rows**.
+## How Ferron CSV Input works
+
+Ferron is in charge of reading and validating the file. Pentaho receives ready rows to transform and decides to which destination to send them. The diagram shows three possible destinations. In the example included, the only destination is the test step **Valid rows**.
 
 ```mermaid
 flowchart TD
-    CSV[("Archivo CSV local")] --> R
-    subgraph Rust["Motor Rust · ferron-worker"]
-        R["Leer y convertir tipos"] --> V{"¿Cumple el esquema y las reglas?"}
-        V -->|Sí| L["Agrupar por acción y tamaño de lote"]
-        V -->|No| E["Contabilizar el rechazo y registrar el motivo"]
+    CSV[("Local CSV file")] --> R
+    subgraph Rust["Rust engine · ferron-worker"]
+        R["Read and convert values"] --> V{"Valid schema and rules?"}
+        V -->|Yes| L["Group by action and batch size"]
+        V -->|No| E["Count rejection and log reason"]
     end
     subgraph PDI["Pentaho Data Integration"]
-        F["Ferron CSV Input"] -->|"Una fila tipada por registro"| T["Transformar o enrutar"]
+        F["Ferron CSV Input"] -->|"One typed row per record"| T["Transform or route"]
         T --> DB["Table Output"]
         T --> REST["REST Client"]
-        T --> OUT["Otros pasos"]
-        LOG["Contadores y registro de ejecución"]
+        T --> OUT["Other steps"]
+        LOG["Counters and execution log"]
     end
-    L -->|"Lotes JSON o FTB1"| F
-    F -.->|"Confirmación del lote"| L
-    E -->|"Reporte final"| LOG
+    L -->|"JSON or FTB1 batches"| F
+    F -.->|"Batch acknowledgement"| L
+    E -->|"Final report"| LOG
 ```
 
-1. **Lectura.** El paso inicia `ferron-worker` y le pasa la ruta del CSV y la configuración
-   guardada en Spoon. Rust lee el archivo en el equipo donde se ejecuta la transformación.
-2. **Validación.** El motor convierte los tipos, revisa los campos obligatorios y evalúa
-   las reglas en orden. La primera coincidencia determina la acción. Si ninguna regla
-   coincide, se usa `defaultAction`.
-3. **Entrega.** Ferron agrupa los registros válidos según su acción y `chunkSize`.
-   El paso convierte cada registro a una fila de Pentaho. Las filas de un mismo lote
-   comparten el valor de `_ferron_chunk_id`.
-4. **Confirmación.** El paso confirma el lote cuando ha entregado todas sus filas al flujo.
-   La confirmación permite al motor continuar. Para saber si el destino guardó los datos,
-   consulta el resultado del paso de salida correspondiente.
-5. **Reporte.** Al finalizar, revisa el registro de ejecución. `totalRead` indica cuántos
-   registros se leyeron, `rejectedCount` cuántos se descartaron y `chunksSucceeded`
-   cuántos lotes confirmó el paso.
+1. **Read.** The step launches `ferron-worker` with the local CSV path and configuration saved in Spoon.
+2. **Validate.** Rust converts values, checks required fields and evaluates rules in order. The first match determines the action. If no rule matches, the worker uses `defaultAction`.
+3. **Deliver.** Ferron groups valid records by action and `chunkSize`. Each record becomes a PDI row. Rows in one batch share `_ferron_chunk_id`.
+4. **Acknowledge.** The step acknowledges delivery after passing every row to PDI. Check the output step separately to confirm persistence.
+5. **Review.** The final log reports records read (`totalRead`), records rejected (`rejectedCount`) and batches acknowledged (`chunksSucceeded`).
 
-**Ejemplo de una fila.** En [customers.csv](example/customers.csv), la línea 2 contiene
-`1,José,90.25,true`. Con la [configuración de la demo](example/customers.json), el paso
-entrega estos valores al siguiente componente.
+**Example of a row.** In [customers.csv](example/customers.csv), line 2 contains
+`1,José,90.25,true`. With the [demo configuration](example/customers.json), the step delivers these values to the next component.
 
 | id | name | balance | active | _ferron_chunk_id | _ferron_sequence | _ferron_action | _ferron_source_line | _ferron_rule_id |
 | ---: | --- | ---: | --- | --- | ---: | --- | ---: | --- |
 | 1 | José | 90.25 | true | chunk-1 | 1 | API | 2 | null |
 
-Aquí `API` es la acción predeterminada y `null` indica que ninguna regla coincidió.
-Para hacer una petición HTTP, configura un paso **REST Client** después de Ferron.
+Here `API` is the default action and `null` indicates that no rule coincided.
+To make a HTTP request, set a step **REST Client** after Ferron.
 
 
-## Primera prueba en Spoon
+## First test in Spoon
 
-1. Reinicia Spoon si estaba abierto al instalar el plugin.
-2. Abre [FerronDemo.ktr](example/FerronDemo.ktr). Conserva [customers.csv](example/customers.csv) junto al archivo KTR.
-3. Abre **Ferron CSV Input** para ver la ruta y el esquema. La variable
-   `${Internal.Transformation.Filename.Directory}` apunta al directorio de la transformación.
-4. Ejecuta la transformación o usa la vista previa del paso **Valid rows**. El paso de ejemplo
-   es un Dummy y no guarda los registros en ningún destino.
-5. En el registro busca `Ferron PARTIAL_SUCCESS`. Se leen 7 registros, se entregan 5 y se rechazan 2.
-   La línea 7 tiene el nombre vacío y la 8 coincide con la regla `inactive`.
+1. Restart Spoon if it was running during installation.
+2. Open [FerronDemo.ktr](example/FerronDemo.ktr). Keep [customers.csv](example/customers.csv) beside the KTR.
+3. Open **Ferron CSV Input** to review the path and schema. `${Internal.Transformation.Filename.Directory}` resolves to the transformation directory.
+4. Run the transformation or preview **Valid rows**. This Dummy step does not persist data.
+5. Look for `Ferron PARTIAL_SUCCESS`. Of seven records, five are delivered and two rejected. Line 7 has an empty name and line 8 matches the `inactive` rule.
 
-| Lote | ID de clientes entregados | Filas |
+| Batch | ID of delivered customers | Rows |
 | --- | --- | ---: |
 | chunk-1 | 1, 2 | 2 |
 | chunk-2 | 3, 4 | 2 |
 | chunk-3 | 5 | 1 |
 
-## Configurar un archivo propio
+## Configure your own file
 
-Busca **Ferron CSV Input** en la categoría **Input** de Spoon. Coloca una sola copia
-del paso al inicio de la transformación. Selecciona un archivo local.
-Puedes usar variables de Pentaho en la ruta. Cada equipo que ejecute la transformación
-debe tener instalado el plugin y acceso al archivo.
+Find **Ferron CSV Input** under **Input** in Spoon. Place a single copy of the step at the start of the transformation. Select a local file.
+You can use Pentaho variables on the path. Each computer that runs the transformation must have the plugin installed and access to the file.
 
-### Cargar columnas desde el CSV
+### Load columns from the CSV
 
-1. Pulsa **Examinar** y selecciona el CSV. Elige **Separador** y ajusta
-   **Con encabezados**. Puedes elegir coma, punto y coma, tabulador o barra
-   vertical. Para otro separador ASCII usa `csvOptions.delimiter` en **JSON avanzado**.
-2. Pulsa **Cargar columnas**. El mismo lector de Rust que usa la transformación
-   lee una muestra de hasta 200 registros, limitada también por los bytes de
-   un bloque. La muestra se lee en segundo plano sin ejecutar los pasos de salida.
-3. Revisa **Columnas**. Haz clic en la celda `Tipo` o en `Formato`
-   y elige un valor de la lista. Usa los controles inferiores para editar
-   `Admite nulos` y `Clave primaria`. Para el archivo de clientes marca `Customer Id` como clave y revisa que
-   `Subscription Date` tenga tipo `date` y formato `yyyy-MM-dd`.
-4. **Vista previa** muestra hasta 20 registros originales, con un máximo de
-   200 caracteres visibles por celda. El KTR guarda el esquema, sin los registros
-   de la muestra. Pulsa **Aceptar** y guarda la transformación.
+1. Press **Review** and selects the CSV. Choose **Separator** and
+   **With headers**. You can choose a coma, point and coma, a tabulator or a bar
+   Vertical. For another separator ASCII use `csvOptions.delimiter` in **Advanced JSON**.
+2. Press **Load columns**. The same Rust reader who uses the transformation
+   read a sample of up to 200 records, also limited by the bytes of
+   a block. The sample is read in the background without running the output steps.
+3. Check **Column**. Click on the cell `Tipo` or `Formato`
+   and choose a value from the list. Use the lower controls to edit
+   `Admite nulos` and `Clave primaria`. For the brand customer file `Customer Id` as a key and check that
+   `Subscription Date` have type `date` and format `yyyy-MM-dd`.
+4. **Preview** up to 20 original records, with a maximum of
+   200 characters visible per cell KTR save the schema, without the records
+   of the sample **OK** and keeps the transformation.
 
-En un paso nuevo elige al menos una clave primaria. Puedes marcar varias
-para una clave compuesta. Los nombres vienen del encabezado y son de solo
-lectura en la tabla. Si el CSV no tiene encabezados se reutilizan los nombres
-por posición o se proponen `column_1`, `column_2` y así sucesivamente.
+In a new step, choose at least one primary key. You can mark several for a composite key. The names come from the header and are read only on the table CSV no headers are reused by position or are proposed `column_1`, `column_2` and so on.
 
-**Long. máx.** muestra la mayor longitud observada en la muestra. No limita
-el tamaño de los valores ni define la longitud de una columna de base de datos.
-Revisa los tipos antes de ejecutar todo el archivo. Los teléfonos y los
-enteros con ceros iniciales se conservan como texto. Las fechas con barras
-pueden ser ambiguas. Selecciona el formato adecuado manualmente.
-Para entregar un campo Date en Pentaho, el tipo `date` necesita un formato.
+**Long. max.** shows the highest observed length in the sample. It does not limit the size of the values or define the length of a database column.
+Check the types before running the entire file. Phones and integers with initial zeros are kept as text. The dates with bars can be ambiguous. Select the appropriate format manually.
+To deliver a Date field in Pentaho, the guy `date` needs a format.
 
-Al recargar, el paso conserva las propiedades de las columnas del mismo
-nombre y las reglas. Solicita confirmación para quitar columnas ausentes
-y cancela la actualización si falta un campo requerido por una regla.
-**Cancelar** cierra el diálogo sin guardar cambios. Instala juntos el JAR
-y el ejecutable de esta versión para habilitar la lectura de muestras.
+When recharge, the step retains the properties of the columns of the same name and the rules. Request confirmation to remove absent columns and cancel the update if a field required by a rule is missing.
+**Cancel** close the dialog without saving changes. Install the changes together JAR and the executable of this version to enable sample reading.
 
-### JSON avanzado
+### Advanced JSON
 
-Edita el JSON o pulsa **Importar JSON** y elige un archivo como
-[customers.json](example/customers.json). La configuración queda guardada en el KTR o
-repositorio. Modificar después el archivo JSON externo no cambia la transformación.
+Edit the JSON or press **Import JSON** and choose a file as
+[customers.json](example/customers.json). The configuration is saved in the KTR or repository. Modify the file later JSON external does not change the transformation.
 
-- Usa `schema.columns` para declarar las columnas y `primaryKeys` para identificar los registros.
-  Los nombres de salida siguen el orden de `propertyName`. Se requiere al menos una clave primaria.
-- `chunkSize` admite un entero positivo y toma 800 por defecto. Un lote puede ser más pequeño
-  por los límites de lectura, las acciones o los rechazos. Ferron agrupa las filas por acción.
-  Usa `_ferron_source_line` para consultar la posición original.
-- `csvOptions` controla la lectura. Para archivos delimitados por punto y coma usa
-  `"csvOptions": {"delimiter": ";"}`. Las reglas se evalúan en orden.
-- `REJECT` excluye la fila. `API` es la acción predeterminada. Las acciones `API`, `INSERT`,
-  `UPDATE` y `UPSERT` son etiquetas para el flujo. El plugin no abre conexiones ni ejecuta
-  mutaciones. Utiliza **Switch / case** sobre `_ferron_action` para elegir el destino.
-- El paso procesa un lote a la vez y fuerza `concurrency` 1, `reportMode` metrics y
-  `errorPolicy` FAIL_FAST. El [contrato de Ferron](../docs/protocol.md) describe los campos.
+- Use `schema.columns` to declare the columns and `primaryKeys` to identify the records.
+  The exit names follow the order of `propertyName`. At least one primary key is required.
+- `chunkSize` supports a positive integer and takes 800 by default. A batch may be smaller
+  by the reading limits, the actions or the rejections. Ferron groups the rows per action.
+  Use `_ferron_source_line` to check the original position.
+- `csvOptions` control reading. For files defined by point and coma use
+  `"csvOptions": {"delimiter": ";"}`. The rules are evaluated in order.
+- `REJECT` excludes the row. `API` is the default action. The actions `API`, `INSERT`,
+  `UPDATE` and `UPSERT` are labels for the flow. The plugin does not open connections or run
+  mutations. Use **Switch / case** on `_ferron_action` to choose the destination.
+- The pass processes one batch at a time and strength `concurrency` 1, `reportMode` metrics and
+  `errorPolicy` FAIL_FAST. The [Ferron's contract](../docs/protocol.md) describes the fields.
 
-## Entrega de lotes
+## Batch delivery
 
-Cada llamada a `putRow` entrega una fila tipada al flujo normal de PDI. El cliente confirma el lote
-al motor cuando todas sus filas han pasado por `putRow`. El identificador de lote se repite en las
-filas del mismo grupo. Esto permite reconstruirlo con pasos posteriores, pero no garantiza
-que Pentaho mantenga unido el grupo al distribuir filas entre copias. El tamaño de transacción
-y las confirmaciones de la base de datos corresponden al paso de salida.
+Each call to `putRow` delivers a tipated row to the normal flow of PDI. The customer confirms the batch to the engine when all its rows have passed through `putRow`. The batch identifier is repeated in the rows of the same group. This allows to reconstruct it with later steps, but does not guarantee that Pentaho will keep the group together when distributing rows between copies. The transaction size and database confirmations correspond to the output step.
 
-| Tipo en Ferron | Tipo en Pentaho |
+| Type in Ferron | Type in Pentaho |
 | --- | --- |
 | integer | Integer (Long) |
 | float, Number | Number (Double) |
-| BigNumber | BigNumber (BigDecimal) |
+| BigNumber | BigNumber (BigDecimal)) |
 | boolean | Boolean |
 | string | String |
-| date sin `format` | String, como en las transformaciones anteriores |
-| date con `format` | Date de Pentaho (`java.util.Date`) |
-| json, vector | String con JSON serializado |
+| date without `format` | String, as in previous transformations |
+| date with `format` | Date of Pentaho (`java.util.Date`) |
+| json, vector | String with JSON serialized |
 
-Los campos ausentes y los nulos JSON se entregan como valores nulos de PDI.
-El paso añade cinco columnas reservadas al final del esquema.
+The absent fields and the nil JSON are delivered as zero values of PDI.
+The step adds five columns reserved at the end of the schema.
 
-| Campo | Uso |
+| Field | Use |
 | --- | --- |
-| `_ferron_chunk_id` | Identificador dentro de la ejecución. Puede repetirse en otra ejecución. |
-| `_ferron_sequence` | Número de lote, desde 1. |
-| `_ferron_action` | Acción clasificada por Ferron. |
-| `_ferron_source_line` | Primera línea del registro en el CSV, incluida la cabecera en la numeración. |
-| `_ferron_rule_id` | Regla aplicada o nulo si se utilizó la acción predeterminada. |
+| `_ferron_chunk_id` | Identifier within the execution. It can be repeated in another execution. |
+| `_ferron_sequence` | Batch number, from 1. |
+| `_ferron_action` | Action classified by Ferron. |
+| `_ferron_source_line` | First line of the registration in the CSV, including the header in the numbering. |
+| `_ferron_rule_id` | Rule applied or null if default action was used. |
 
-## Integer y String
+## Integer and String
 
-En **Columnas**, elige `integer` o `string` y abre la celda **Formato**.
-Sin máscara se conserva el comportamiento anterior. Las reglas del motor
-se aplican antes de estas conversiones, sobre el texto de entrada.
+In **Column**, choose `integer` or `string` and open the cell **Format**.
+No mask is preserved the previous behavior. The engine rules are applied before these conversions, on the input text.
 
-| Tipo | Máscara | Entrada | Salida |
+| Type | Mask | Entry | Exit |
 | --- | --- | --- | --- |
 | integer | `#,##0` | `1,234` | 1234 |
 | integer | `0` | `42` | 42 |
@@ -184,22 +153,19 @@ se aplican antes de estas conversiones, sobre el texto de entrada.
 | string | `UPPER` | `Niño` | `NIÑO` |
 | string | `LOWER` | `Niño` | `niño` |
 
-Integer entrega un Long de 64 bits. Se rechazan los decimales, los desbordamientos
-y los porcentajes con resultado fraccionario, como `25%`. Para estos últimos usa
-Number o BigNumber. Si el CSV está separado por comas, escribe `"1,234"` con comillas.
+Integer delivers a 64 bit Long. Decimals, overflows and percentages with fractory result are rejected, as `25%`. For the latter use
+Number or BigNumber CSV is separated by commas, writes `"1,234"` with quotes.
 
-En String los ceros rellenan por la izquierda hasta 13 caracteres. Los signos
-`#` representan posiciones opcionales y conservan el texto original. Ninguna
-de estas dos máscaras recorta valores largos ni rellena cadenas vacías.
-UPPER y LOWER usan Locale.ROOT. La vista previa muestra la muestra original.
+In String the zeros fill up to 13 characters on the left
+`#` represent optional positions and keep the original text. None of these two masks cut long values or fill empty chains.
+UPPER and LOWER use Locale.ROOT. The preview shows the original sample.
 
-## Number y BigNumber
+## Number and BigNumber
 
-En **Columnas**, selecciona `Number` (Double) o `BigNumber` (BigDecimal) y elige
-una máscara en **Formato**. El tipo anterior `float` sigue disponible como Number.
-Usa BigNumber para importes que deban conservar la precisión decimal del CSV.
+In **Column**, select `Number` (Double) or `BigNumber` (BigDecimal) and choose a mask in **Format**. The above type `float` still available as Number.
+Use BigNumber for amounts that must maintain the decimal accuracy of the CSV.
 
-| Formato | Entrada | Valor numérico |
+| Format | Entry | Numeric value |
 | --- | --- | --- |
 | `#,##0.###` | `1,234.567` | 1234.567 |
 | `0.00` | `12.30` | 12.30 |
@@ -211,23 +177,16 @@ Usa BigNumber para importes que deban conservar la precisión decimal del CSV.
 | `#####.###%` | `12.5%` | 0.125 |
 | `$#,##0.00;($#,##0.00)` | `($1,234.50)` | -1234.50 |
 
-Si el CSV usa coma como separador, encierra los importes con comas entre comillas
-dobles, por ejemplo `"($1,234.50)"`. La máscara de moneda se selecciona sin comillas.
-En JSON avanzado usa `"dataType": "BigNumber", "format": "$#,##0.00;($#,##0.00)"`
-dentro de la columna. Sin máscara, BigNumber acepta decimales simples con punto.
+If the CSV use coma as a separator, and put the amounts with comas in double quotes, for example `"($1,234.50)"`. The coin mask is selected without quotes.
+In JSON use `"dataType": "BigNumber", "format": "$#,##0.00;($#,##0.00)"` In the column. Without mask, BigNumber accepts simple decimals with point.
 
-Las máscaras usan DecimalFormat con punto decimal, coma de miles y dólar.
-Los dígitos de la máscara controlan la presentación. Al leer, Ferron conserva
-los decimales adicionales y admite menos dígitos. Para conservar ceros iniciales
-en identificadores usa `string`. Los valores incompletos, con texto sobrante
-o miles mal agrupados generan `INVALID_NUMBER`. Las celdas vacías admiten
-nulos según `nullable`. Las reglas del motor ven el texto del CSV antes de
-la conversión de BigNumber y de los números con máscara.
+The masks use DecimalFormat with decimal point, a coma of thousands and dollars.
+The digits of the mask control the presentation. When reading, Ferron retains the additional decimals and supports less digits. To keep initial zeros in identifiers uses `string`. The incomplete values, with a text left over or thousands poorly grouped, generate `INVALID_NUMBER`. Empty cells admit nil according to `nullable`. The engine rules see the text of the CSV before the conversion of BigNumber and the numbers with mask.
 
-## Fechas para Table Output
+## Dates for Table Output
 
-Para guardar una columna como fecha, añade `format` a su definición en **Ferron CSV Input**.
-El formato debe coincidir con el texto del CSV. Por ejemplo, para `2022-03-22`:
+To save a column as a date, add `format` to its definition in **Ferron CSV Input**.
+The format should be in line with the text of the CSV. For example, for `2022-03-22`:
 
 ```json
 {
@@ -241,18 +200,17 @@ El formato debe coincidir con el texto del CSV. Por ejemplo, para `2022-03-22`:
 }
 ```
 
-En una transformación existente, edita únicamente esa columna en el JSON del paso.
-Para el archivo de clientes de prueba también puedes importar [customers-date.json](../docs/customers-date.json).
-Importar reemplaza la configuración completa. Si personalizaste otras columnas o reglas,
-conserva tu JSON y agrega solo la propiedad `format`.
+In an existing transformation, it only edits that column in the JSON of the step.
+For the test client file you can also import [customers-date.json](../docs/customers-date.json).
+Import replaces the complete configuration. If you customized other columns or rules, keep your JSON and adds only the property `format`.
 
-1. En **Select Values → Meta-data**, elimina la conversión de texto a fecha para esa columna.
-   Si la misma fila cambiaba el nombre, conserva el renombrado en **Select & Alter**.
-2. Comprueba en la vista previa que el campo llega como `Date`. En **Table Output** verifica
-   el mapeo a una columna de fecha o de fecha y hora según corresponda.
-3. Para conservar el comportamiento anterior, omite `format` y deja la conversión en Select Values.
+1. In **Select Values → Meta-data**, removes the text-to-date conversion for that column.
+   If the same row changed the name, it keeps the renamed in **Select & Alter**.
+2. Check in the preview that the field comes as `Date`. In **Table Output** verifies
+   the mapping to a column of date or date and time as appropriate.
+3. To preserve the previous behavior, omit `format` and leaves the conversion to Select Values.
 
-| Formato admitido | Valor de entrada |
+| Format admitted | Entry value |
 | --- | --- |
 | `yyyy/MM/dd HH:mm:ss.SSS` | `2022/03/22 14:05:09.123` |
 | `yyyy/MM/dd HH:mm:ss.SSS XXX` | `2022/03/22 14:05:09.123 -06:00` |
@@ -276,212 +234,157 @@ conserva tu JSON y agrega solo la propiedad `format`.
 | `yyyy-MM-dd'T'HH:mm:ss.SSS'Z'` | `2022-03-22T14:05:09.123Z` |
 | `yyyy-MM-dd'T'HH:mm:ss` | `2022-03-22T14:05:09` |
 
-Selecciona el tipo `date` y el formato en la tabla. Para fechas compactas o ambiguas,
-elige la máscara manualmente. `MM` indica mes, `mm` minutos y `SSS` milisegundos.
-Los años con `yy` se interpretan entre 2000 y 2099. Sin zona se usa la zona de la JVM
-y, si falta la hora, el inicio del día. `XXX` admite `Z` o un desplazamiento como
-`-06:00`. El formato terminado en `'Z'` exige esa letra y Ferron lo interpreta como UTC.
-Pentaho recibe el instante como `Date` y puede mostrarlo en su zona local.
-Un formato desconocido o aplicado a otro tipo impide guardar la configuración en el diálogo.
+Select the type `date` and the format in the table. For compact or ambiguous dates, choose the mask manually. `MM` indicates month, `mm` minutes and `SSS` milliseconds.
+The years with `yy` are interpreted between 2000 and 2099 JVM and, if the time is short, the beginning of the day. `XXX` supports `Z` or a displacement as
+`-06:00`. The format completed in `'Z'` demands that letter and Ferron interprets it as UTC.
+Pentaho receives the instant as `Date` and you can show it in your local area.
+An unknown or otherwise applied format prevents saving the configuration in the dialog.
 
-El plugin convierte los valores después de que Rust clasifica las filas. Las reglas de Ferron
-siguen comparando el texto original. Una celda vacía con `nullable: true` produce un nulo.
-Una fecha imposible, una hora inválida o un separador incorrecto causan el rechazo de la fila
-antes de entregarla. El registro muestra `INVALID_DATE`, línea, columna y formato para los primeros
-100 rechazos de fecha. El contador de rechazos del paso suma los de Rust y los de fechas.
-Si activas el modo estricto, cualquiera de estos rechazos hace fallar la transformación al final.
+The plugin converts the values after Rust classifies the rows. Ferron's rules continue to compare the original text. An empty cell with `nullable: true` produces a nil.
+An impossible date, invalid time or wrong separator cause the row to be rejected before it is delivered `INVALID_DATE`, line, column and format for the first
+100 rejections of date. The rejector of the step adds up to Rust's and the dates.
+If you activate the strict mode, any of these rejections will fail the transformation at the end.
 
-## Escritura en PostgreSQL
+## Writing in PostgreSQL
 
-Los [ejemplos de carga](example/postgres/README.md) usan una tabla de
-prueba, sin truncado, y el mismo esquema de clientes. Para usar pasos
-estándar, abre [CustomersBatch.ktr](example/postgres/CustomersBatch.ktr).
-Si necesitas una transacción por archivo, revisa
+The [examples of load](example/postgres/README.md) use a test table, without truncating, and the same client schema. To use standard steps, open [CustomersBatch.ktr](example/postgres/CustomersBatch.ktr).
+If you need a file transaction, check
 [CustomersBufferedCopy.ktr](example/postgres/CustomersBufferedCopy.ktr).
-El [comparativo de escritura](PERFORMANCE.md#phase-16--postgresql-writes)
-incluye Table Output, PostgreSQL Bulk Loader y COPY con búfer.
+The [comparative writing](PERFORMANCE.md#phase-16--postgresql-writes)
+includes Table Output, PostgreSQL Bulk Loader and COPY with buffer.
 
-## Rechazos, errores y cancelación
+## Rejections, errors and cancellation
 
-El registro de ejecución incluye los totales y una muestra de diagnósticos con línea y motivo.
-El modo metrics conserva hasta 100 entradas por colección. Los registros rechazados no se envían
-al flujo normal. Esta primera versión no incluye una salida separada con las filas rechazadas.
+The execution record includes totals and a sample of diagnoses with line and motif.
+The metrics mode keeps up to 100 entries per collection. Rejected records are not sent to normal flow. This first version does not include a separate output with the rejected rows.
 
-Con la opción **Marcar la transformación como fallida si se rechazan filas** desactivada,
-los rechazos de validación permiten terminar con las filas válidas. Si la activas, el paso falla
-al recibir el reporte final. Un error fatal de lectura o de entrega falla la transformación
-en ambos modos. Detener la transformación interrumpe el proceso local. Ninguno de estos
-casos revierte filas ya entregadas. Antes de repetir una ejecución comprueba el destino.
+With the option **Marking the transformation as failed if rows are rejected** The validation rejections are disabled and allow the valid rows to be terminated. If the active, the step fails when the final report is received. A fatal error of reading or delivery fails the transformation in both ways. Stop the transformation interrupts the local process. None of these cases reverse already delivered rows. Before repeating an execution checks the destination.
 
-## Si Spoon muestra «Unable to find class loader for plugin»
+## If Spoon shows “Unable to find class loader for plugin”
 
-En PDI 8.3, que el paso aparezca en **Input** no garantiza que Spoon pueda abrir
-el diálogo. La versión corregida usa el cargador que Pentaho registra para la
-carpeta del plugin. La prueba `-TestDialog` solicita la clase mediante
-`PluginRegistry.getClass`, como hace Spoon.
+In PDI 8.3, that the step appears in **Input** does not guarantee that Spoon can open the dialog. The corrected version uses the charger that Pentaho records for the plugin folder `-TestDialog` request the class by
+`PluginRegistry.getClass`, like Spoon does.
 
-Si actualizas una instalación anterior, guarda tus transformaciones, cierra Spoon
-y comprueba que solo haya una copia del plugin en `plugins/ferron-input`.
-Respalda el JAR anterior fuera de `plugins` y usa el JAR del ZIP corregido.
-Al volver a abrir Spoon, haz doble clic en **Ferron CSV Input**. Deben aparecer
-la ruta del CSV y el editor de configuración. Las transformaciones existentes
-conservan el mismo identificador de paso, `FerronInput`.
+If you update an earlier installation, save your transformations, close Spoon and check that there is only one copy of the plugin in `plugins/ferron-input`.
+Support the JAR previous out of `plugins` and uses the JAR of the ZIP corrected.
+When you re-open Spoon, double-click **Ferron CSV Input**. The route of the CSV and the configuration editor. Existing transformations retain the same passing identifier, `FerronInput`.
 
-## Compilar e instalar en Windows x64
+## Build and install on Windows x64
 
-Desde la raíz del repositorio, con Rust, Maven, JDK 8 y una instalación de PDI 8.3:
+From the root of the repository, with Rust, Maven, JDK 8 and an installation of PDI 8.3:
 
 ```powershell
 mvn -f java/pom.xml package
 .\pentaho\build.ps1 -PdiHome 'C:\data-integration' -JdkHome 'C:\Program Files\Java\jdk1.8.0_202' -Test -TestDialog
 ```
 
-El script busca Gson 2.13.2 en el repositorio Maven local. Puedes pasar otra ubicación
-del mismo JAR con `-Gson`. La opción `-Test` ejecuta transformaciones aisladas, incluidas
-pruebas negativas que producen errores esperados en el registro. `-TestDialog` también
-prueba el diálogo SWT en una sesión gráfica. El script únicamente genera el paquete.
+The script is looking for Gson 2.13.2 in the local Maven repository. You can pass another location from it JAR with `-Gson`. The option `-Test` it performs isolated transformations, including negative tests that produce expected errors in the registry. `-TestDialog` also tests the dialogue SWT in a graphic session. The script only generates the package.
 
-Extrae `target/pentaho/ferron-input.zip` dentro de `plugins` de PDI conservando la carpeta
-`ferron-input`. El directorio debe contener `ferron-input.jar`, `ferron-worker.exe`,
-`lib/gson.jar` y `LICENSE`. Reinicia Spoon. No copies dependencias a la carpeta global
-`lib`. No se requiere Node.js, Python, JNI ni una instalación de Rust en el equipo de ejecución.
+It's not `target/pentaho/ferron-input.zip` within `plugins` of PDI by keeping the folder
+`ferron-input`. The directory must contain `ferron-input.jar`, `ferron-worker.exe`,
+`lib/gson.jar` and `LICENSE`. Reboot Spoon. Do not copy dependencies to the global folder
+`lib`. Node.js, Python not required, JNI nor a Rust installation in the execution team.
 
-## Rendimiento
+## Performance
 
-Consulta las [mediciones y los pasos para activar el perfil de tiempos](PERFORMANCE.md) del plugin y del motor Rust.
+See [measurements and steps to activate the time profile](PERFORMANCE.md) of the plugin and the Rust engine.
 
-### Modo de transferencia
+### Transfer mode
 
-En **Ferron CSV Input → Rendimiento → Modo de transferencia** elige
-una de las dos opciones. Pulsa **Aceptar** y guarda la transformación.
+In **Ferron CSV Input → Performance → Transfer mode** choose one of the two options **OK** and keeps the transformation.
 
-| Modo | Uso |
+| Mode | Use |
 | --- | --- |
-| Compatible (JSON) | Predeterminado para pasos nuevos y transformaciones anteriores. Recibe lotes JSON en el orden del esquema. |
-| Alto rendimiento (FTB1) | Recibe lotes binarios y crea directamente las filas de Java. Conserva las fechas, reglas, rechazos y cinco campos de metadatos. |
+| Compatible (JSON) | Predetermined for new steps and previous transformations JSON in the order of the schema. |
+| High performance (FTB1) | Receive binary batches and create Java rows directly. Keep dates, rules, rejections and five metadata fields. |
 
-El modo se guarda por paso en el KTR o repositorio. Si falta la etiqueta
-`binary`, el paso usa JSON. Para volver a JSON selecciona **Compatible (JSON)**.
-No es necesario editar el esquema ni volver a crear los enlaces. El JSON de
-configuración y las confirmaciones de lote se usan en ambos modos.
+The mode is kept by step in the KTR or repository. If the label is missing
+`binary`, the pass uses JSON. To return to JSON select **Compatible (JSON)**.
+You don't need to edit the schema or recreate the links JSON configuration and batch confirmations are used in both modes.
 
-Para probar con clientes, selecciona **Alto rendimiento (FTB1)**, usa 500 filas
-por lote y activa **Lectura anticipada**. El registro muestra
-`Ferron transport=FTB1 prefetch=true`. Para comprobar los datos antes de
-escribir en la base de datos, conecta el paso a **Dummy** en una copia de la
-transformación. La [comparación de la fase 14](PERFORMANCE.md#phase-14--packaged-plugin-and-native-csv-input)
-incluye tiempos y memoria con los dos modos y CSV File Input.
+To try customers, select **High performance (FTB1)**, uses 500 rows per batch and activates **Early reading**. The record shows
+`Ferron transport=FTB1 prefetch=true`. To check the data before writing in the database, connect the step to **Dummy** in a copy of the transformation [comparison of phase 14](PERFORMANCE.md#phase-14--packaged-plugin-and-native-csv-input)
+includes times and memory with both modes and CSV File Input.
 
-FTB1 admite mensajes de hasta 64 MiB. Si aparece `Frame exceeds 64 MiB`,
-reduce el lote. Si una sola fila supera el límite, usa JSON. Un error de
-transporte detiene el paso sin reintentar en otro modo. Antes de repetir
-una carga, revisa las filas que el destino ya haya confirmado.
+FTB1 supports messages up to 64 MiB. If it appears `Frame exceeds 64 MiB`, reduce the batch. If a single row exceeds the limit, use JSON. A transport error stops the pass without retrying in another way. Before repeating a load, check the rows that the destination has already confirmed.
 
-### Rendimiento por paso
+### Step-by-step performance
 
-Instala juntos el JAR y el ejecutable del mismo ZIP. Reinicia Spoon después
-de actualizar el plugin. Para configurar una transformación existente, abre
-**Ferron CSV Input**, ajusta **Rendimiento**, pulsa **Aceptar** y guarda
-la transformación. No hace falta modificar `Spoon.bat` ni `spoon.sh`.
+Install together the JAR and the executable of the same ZIP. Reboot Spoon after updating the plugin. To set an existing transformation, open
+**Ferron CSV Input**, adjust **Performance**, pulsa **OK** and keeps the transformation. No need to modify `Spoon.bat` or `spoon.sh`.
 
-| Control | Uso |
+| Control | Use |
 | --- | --- |
-| Tamaño del lote (filas) | Entero positivo. El valor predeterminado es 800. |
-| Activar lectura anticipada (Prefetch) | Usa un hilo adicional para leer el siguiente bloque mientras se procesa el actual. Conserva el orden habitual de entrega por acción y confirma un lote a la vez. |
-| Activar estadísticas de rendimiento | Escribe una línea `Ferron profile` en el registro básico con filas, modo de lectura y tiempos en milisegundos. Actívalo al diagnosticar y desactívalo para medir velocidad sin instrumentación. |
+| Batch size (rows)) | Positive interface. The default value is 800. |
+| Enable prefetch (Prefitch)) | Use an additional thread to read the next block while processing the current one. Keep the usual delivery order per share and confirm one batch at a time. |
+| Activate performance statistics | Write a line `Ferron profile` in the basic record with rows, reading mode and times in milliseconds. It is followed by the diagnosis and disactival to measure speed without instrumentation. |
 
-Las casillas se guardan para cada paso en el KTR o repositorio. Al pulsar
-**Aceptar** se guardan ambas selecciones, incluso si están desmarcadas.
-**Cancelar** descarta los cambios. Una transformación anterior que aún no
-tenga estas opciones conserva los valores globales de `FERRON_PREFETCH`
-y `FERRON_PROFILE`. Sin configuración global, ambas opciones empiezan
-desactivadas. Los valores guardados en el paso tienen prioridad.
+The boxes are saved for each step in the KTR or repository. When pressing
+**OK** both selections are kept, even if they are unmarked.
+**Cancel** A previous transformation that does not yet have these options retains the global values of `FERRON_PREFETCH` and `FERRON_PROFILE`. Without global configuration, both options start off. The values saved in the step have priority.
 
-El tamaño del lote se guarda en `chunkSize` del JSON. Al editar o importar
-JSON, el campo muestra ese valor. Al salir del campo o aceptar un tamaño
-nuevo, el diálogo actualiza el JSON y eleva `csvOptions.chunkSize` si el
-límite de lectura resulta menor. Si editas el JSON directamente, se respeta
-el menor de ambos límites. El lote de Ferron usa 800 filas por defecto y el lector CSV conserva su límite predeterminado de 1,000. Los valores explícitos se respetan.
-Los límites de bytes, las acciones y los rechazos pueden reducir el lote real.
+The size of the batch is saved in `chunkSize` of the JSON. When editing or importing
+JSON, The field shows that value. When you leave the field or accept a new size, the dialogue updates the JSON and rising `csvOptions.chunkSize` if the reading limit is lower. If you edit the JSON directly, the least of both limits is respected. The Ferron batch uses 800 rows by default and the reader CSV it retains its default limit of 1,000. The explicit values are respected.
+Byte limits, actions and rejections can reduce the actual batch.
 
-Cambiar el tamaño afecta a `_ferron_chunk_id` y `_ferron_sequence`. El
-tamaño de commit de Table output se configura por separado. Las pruebas
-de [tamaño de lote](PERFORMANCE.md#phase-6--batch-size-and-rust-ownership)
-y [lectura anticipada](PERFORMANCE.md#phase-7--bounded-csv-prefetch) usaron
-Dummy como destino.
+Changing size affects `_ferron_chunk_id` and `_ferron_sequence`. The size of the table output commit is set separately [batch size](PERFORMANCE.md#phase-6--batch-size-and-rust-ownership)
+and [prefetch](PERFORMANCE.md#phase-7--bounded-csv-prefetch) used
+Dummy as destination.
 
-### Memoria y recolección de basura
+### Memory and garbage collection
 
-La [fase 15](PERFORMANCE.md#phase-15--memory-and-garbage-collection)
-reduce las conversiones repetidas de fechas en ambos modos. FTB1 libera
-las referencias a las filas entregadas y ajusta el búfer después de lotes
-grandes. Estas mejoras se aplican al actualizar el plugin.
+The [Phase 15](PERFORMANCE.md#phase-15--memory-and-garbage-collection)
+reduces repeated conversions of dates in both modes. FTB1 release the references to the rows delivered and adjust the buffer after large batches. These improvements apply when updating the plugin.
 
-Para el archivo de clientes, empieza con 500 filas y lectura anticipada.
-El script de pruebas acepta `-Memory` para medir asignaciones y recolecciones,
-`-HeapMiB` para limitar la memoria del montículo de la JVM de prueba y
-`-Binary` para medir FTB1 por separado. Los límites de 256 y 512 MiB
-se probaron con salida Dummy. Conserva la configuración de Spoon y
-dimensiona cada carga según sus pasos y datos.
+For the customer file, start with 500 rows and prefetch.
+The test script accepts `-Memory` to measure allocations and collections,
+`-HeapMiB` to limit the memory of the mound of the JVM of the test and
+`-Binary` to measure FTB1 The limits of 256 and 512 MiB were tested with Dummy output. It preserves the Spoon configuration and dimensiones each load according to its steps and data.
 
-### Diagnóstico detallado de Rust y Java
+### Detailed diagnosis of Rust and Java
 
-Instala el JAR y el ejecutable del mismo ZIP. En **Ferron CSV Input →
-Rendimiento**, marca **Activar estadísticas de rendimiento** y ejecuta
-la transformación con el nivel de registro básico. En **Logging** busca
-las dos líneas al finalizar el paso.
+Install the JAR and the executable of the same ZIP. In **Ferron CSV Input →
+Performance**, brand **Activate performance statistics** and executes the transformation with the basic registration level **Logging** Look for the two lines at the end of the pass.
 
-- `Ferron profile` desglosa el tiempo de Java. `pipeReadMs` incluye la
-  espera de los mensajes. `decodeMs` mide el resto de la recepción,
-  incluida la decodificación de JSON o FTB1. Con FTB1 también incluye
-  la construcción de las filas de Java.
-- `Ferron Rust profile` muestra los tiempos del lector CSV y del motor.
-  `nextWorkMs` incluye la obtención y preparación del lote.
-  `releaseMs` mide cuánto tarda Rust en liberar el lote confirmado.
+- `Ferron profile` discovers Java time. `pipeReadMs` includes the
+  waiting for messages. `decodeMs` measure the rest of the reception,
+  including decoding of JSON or FTB1. With FTB1 also includes
+  the construction of Java rows.
+- `Ferron Rust profile` shows the reader's times CSV and engine.
+  `nextWorkMs` including the collection and preparation of the batch.
+  `releaseMs` measure how long it takes Rust to release the confirmed batch.
 
-La lectura anticipada puede ejecutarse a la vez que el procesamiento
-del lote anterior. Java también puede estar esperando mientras Rust
-trabaja. Evita sumar los tiempos de ambos procesos. Consulta la
-[guía de contadores y resultados](PERFORMANCE.md#phase-8--detailed-rust-and-java-timings).
-Desmarca la casilla para desactivar ambos informes de diagnóstico.
+Early reading can be performed as well as processing of the previous batch. Java can also be waiting while Rust works. Avoid adding the times of both processes
+[a guide to accountants and results](PERFORMANCE.md#phase-8--detailed-rust-and-java-timings).
+Dismark the box to disable both diagnostic reports.
 
-### Optimización de memoria en la fase 9
+### Memory optimization in phase 9
 
-El motor prepara los valores en el orden del esquema y evita copiar los
-nombres de las columnas en cada fila del formato posicional. Instala el JAR
-y el ejecutable del mismo ZIP. Se conserva la configuración de cada paso.
-La [comparación de la fase 9](PERFORMANCE.md#phase-9--reducing-per-row-allocations)
-incluye los tiempos y la memoria de Rust y Java con salida Dummy.
+The engine prepares the values in the order of the schema and avoids copying the column names in each row of the positional format JAR and the executable of the same ZIP. Configuration of each step is preserved.
+The [comparison of phase 9](PERFORMANCE.md#phase-9--reducing-per-row-allocations)
+includes the times and memory of Rust and Java with Dummy output.
 
-### Fase 10 de rendimiento
+### Performance phase 10
 
-En la [prueba de MessagePack con lectura anticipada](PERFORMANCE.md#phase-10--messagepack-with-prefetch),
-el prototipo que lee solo los campos necesarios para Pentaho alcanzó
-202 102 filas/s de mediana con lotes de 500 y salida Dummy. El plugin
-distribuido no usa MessagePack. La casilla de lectura anticipada conserva
-su función y las transformaciones existentes no requieren cambios.
+In the [MessagePack test with prefetch](PERFORMANCE.md#phase-10--messagepack-with-prefetch), the prototype that reads only the fields necessary for Pentaho has reached
+202 102 rows / s medium with 500 batches and Dummy output. The distributed plugin does not use MessagePack. The prefetch box retains its function and the existing transformations do not require changes.
 
-### Fase 11 de rendimiento
+### Performance phase 11
 
-El [prototipo binario tipado](PERFORMANCE.md#phase-11--typed-binary-transport)
-alcanzó una mediana de 212 157 filas/s con lotes de 500 y salida Dummy.
-Rust envía los valores en el orden del esquema y omite los metadatos
-que el paso descarta. La opción `-Typed` pertenece al script de pruebas.
-Desde la fase 14 puedes seleccionar FTB1 en el paso de Spoon.
+The [Typically-typed binary prototype](PERFORMANCE.md#phase-11--typed-binary-transport)
+reached a median of 212 157 rows / s with batches of 500 and output Dummy.
+Rust sends the values in the order of the schema and omits the metadata that the step discard `-Typed` belongs to the test script.
+From the 14 phase you can select FTB1 in the passage of Spoon.
 
-### Fase 12 de validación paralela
+### Parallel validation phase 12
 
-La [comparación con uno, dos y cuatro hilos](PERFORMANCE.md#phase-12--parallel-validation)
-mantuvo la lectura anticipada y el transporte binario experimental.
-Con lotes de 500 clientes y salida Dummy, un hilo obtuvo la mejor mediana
-(235 349 filas/s). El motor conserva un hilo de validación por defecto.
-La opción `-ValidationThreads` pertenece al script de pruebas. No requiere
-cambios en Spoon, en el JSON ni en los archivos KTR.
+The [comparison with one, two and four threads](PERFORMANCE.md#phase-12--parallel-validation)
+maintained prefetch and experimental binary transport.
+With batches of 500 customers and Dummy output, a thread obtained the best medium
+(235 349 rows / s). The engine retains a default validation thread.
+The option `-ValidationThreads` It belongs to the test script. No changes are required in Spoon, in the JSON or in the files KTR.
 
-### Fase 13 de entrega directa de filas
+### Direct delivery of rows, phase 13
 
-El [prototipo de filas directas](PERFORMANCE.md#phase-13--direct-java-rows)
-convierte los valores simples del transporte binario a `Object[]` sin crear
-objetos Gson para cada celda. En cuatro rondas con salida Dummy, la mediana
-fue de 249 703 filas/s frente a 244 379 con Gson. La opción `-DirectRows`
-solo se aplica al banco de pruebas. En Spoon usa el selector del paso.
+The [direct row prototype](PERFORMANCE.md#phase-13--direct-java-rows)
+converts the simple values of binary transport to `Object[]` without creating Gson objects for each cell. In four rounds with Dummy output, the median was 249 703 rows / s compared to 244 379 with Gson `-DirectRows` only applies to the test bank. In Spoon uses the pass selector.

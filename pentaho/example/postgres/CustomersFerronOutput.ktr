@@ -6,6 +6,7 @@
     <extended_description/>
     <trans_version/>
     <trans_type>Normal</trans_type>
+    <trans_status>0</trans_status>
     <directory>/</directory>
     <parameters>
     </parameters>
@@ -415,7 +416,7 @@
     <feedback_size>50000</feedback_size>
     <using_thread_priorities>Y</using_thread_priorities>
     <shared_objects_file/>
-    <capture_step_performance>N</capture_step_performance>
+    <capture_step_performance>Y</capture_step_performance>
     <step_performance_capturing_delay>1000</step_performance_capturing_delay>
     <step_performance_capturing_size_limit/>
     <dependencies>
@@ -607,8 +608,8 @@
       </output>
     </remotesteps>
     <GUI>
-      <xloc>96</xloc>
-      <yloc>96</yloc>
+      <xloc>288</xloc>
+      <yloc>352</yloc>
       <draw>Y</draw>
     </GUI>
   </step>
@@ -690,11 +691,24 @@
         <stream_name>Website</stream_name>
       </field>
     </fields>
+    <ferron_metadata_cache>
+      <version>1</version>
+      <enabled>N</enabled>
+      <validate>N</validate>
+      <signature/>
+    </ferron_metadata_cache>
+    <ferron_length_validation>
+      <enabled>N</enabled>
+    </ferron_length_validation>
+    <ferron_operation>INSERT</ferron_operation>
+    <ferron_key_columns/>
     <ferron_write_mode>AUTO</ferron_write_mode>
     <ferron_stream_commit>10000</ferron_stream_commit>
     <ferron_stream_buffer_kib>256</ferron_stream_buffer_kib>
     <ferron_binary_copy>Y</ferron_binary_copy>
     <ferron_double_buffer>Y</ferron_double_buffer>
+    <ferron_adaptive_batches>N</ferron_adaptive_batches>
+    <ferron_adaptive_strategy>OFF</ferron_adaptive_strategy>
     <attributes/>
     <cluster_schema/>
     <remotesteps>
@@ -704,8 +718,8 @@
       </output>
     </remotesteps>
     <GUI>
-      <xloc>352</xloc>
-      <yloc>96</yloc>
+      <xloc>544</xloc>
+      <yloc>352</yloc>
       <draw>Y</draw>
     </GUI>
   </step>
