@@ -188,7 +188,14 @@ public final class FerronOutput extends BaseStep implements StepInterface {
         if (lengths != null) {
             LengthValidator.Failure failure = lengths.firstFailure(row);
             if (failure != null) {
-                incrementLinesRejected();
+                if (getStepMeta().isDoingErrorHandling()) {
+                    // PDI counts the rejection and applies the configured error thresholds.
+                    putError(getInputRowMeta(), row, 1L,
+                            "Field length exceeded: limit=" + failure.limit + " actual=" + failure.actual,
+                            failure.target, "FERRON_LENGTH_EXCEEDED");
+                } else {
+                    incrementLinesRejected();
+                }
                 if (getLinesRejected() == 1)
                     logBasic("WARNING: First length rejection. Column=" + failure.target
                             + " limit=" + failure.limit + " actual=" + failure.actual);

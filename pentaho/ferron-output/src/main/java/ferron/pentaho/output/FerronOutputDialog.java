@@ -395,6 +395,7 @@ public final class FerronOutputDialog extends BaseStepDialog implements StepDial
         cacheEnabled.addListener(SWT.Selection, e -> validateCache.setEnabled(cacheEnabled.getSelection()));
         lengthEnabled = new Button(shell, SWT.CHECK);
         lengthEnabled.setText("Enable field length validation");
+        lengthEnabled.setToolTipText("Configure step error handling to route rejected rows. Otherwise they are discarded.");
         lengthEnabled.setLayoutData(new GridData(SWT.LEFT, SWT.CENTER, false, false, 2, 1));
         lengthEnabled.setSelection(model.lengths.enabled);
         lengthEnabled.addListener(SWT.Selection, e -> {

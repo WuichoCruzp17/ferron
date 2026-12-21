@@ -12,6 +12,11 @@ import org.eclipse.swt.SWT;
 import org.eclipse.swt.widgets.*;
 import org.pentaho.di.core.plugins.*;
 import org.pentaho.di.trans.step.StepDialogInterface;
+import org.pentaho.di.trans.step.StepMeta;
+import org.pentaho.di.trans.step.StepErrorMeta;
+import org.pentaho.di.trans.step.RowAdapter;
+import org.pentaho.di.trans.steps.dummytrans.DummyTransMeta;
+import org.pentaho.di.core.row.RowMetaInterface;
 
 public class OutputIntegrationTest {
     private static final String URL = "jdbc:h2:mem:output";
@@ -169,6 +174,7 @@ public class OutputIntegrationTest {
                     throw new AssertionError("Valid rows lost in " + mode);
             }
 
+            TransMeta routed = verifyErrorHop(sql, file, meta, mode);
             Path csv = file.resolveSibling("customers.csv");
             byte[] original = Files.readAllBytes(csv);
             try {
@@ -179,6 +185,13 @@ public class OutputIntegrationTest {
                 if (rejected.getErrors()!=0 || rejected.findRunThread("Valid rows").getLinesRejected()!=3
                         || rejected.findRunThread("Valid rows").getLinesOutput()!=0)
                     throw new AssertionError("Expected three rejections in " + mode);
+                Trans allRouted = new Trans(routed);
+                allRouted.execute(null);
+                allRouted.waitUntilFinished();
+                if (allRouted.getErrors()!=0 || allRouted.findRunThread("Valid rows").getLinesRejected()!=3
+                        || allRouted.findRunThread("Valid rows").getLinesOutput()!=0
+                        || allRouted.findRunThread("Rejected rows").getLinesRead()!=3)
+                    throw new AssertionError("Expected three routed rejections in " + mode);
                 try (ResultSet rs = sql.executeQuery("SELECT COUNT(*), SUM(ID) FROM NARROW_ITEMS")) {
                     if (!rs.next() || rs.getInt(1)!=2 || rs.getInt(2)!=4)
                         throw new AssertionError("All-invalid input truncated destination");
@@ -187,6 +200,56 @@ public class OutputIntegrationTest {
                 Files.write(csv, original);
             }
         }
+    }
+
+    private static TransMeta verifyErrorHop(Statement sql, Path file, TransMeta original, String mode) throws Exception {
+        // Reopen a saved transformation to exercise PDI's own error-handling XML.
+        Files.write(file, original.getXML().getBytes(UTF_8));
+        TransMeta meta = new TransMeta(file.toString());
+        StepMeta writer = meta.findStep("Valid rows");
+        StepMeta sink = new StepMeta("Dummy", "Rejected rows", new DummyTransMeta());
+        meta.addStep(sink);
+        meta.addTransHop(new TransHopMeta(writer, sink));
+        StepErrorMeta errors = new StepErrorMeta(meta, writer, sink);
+        errors.setNrErrorsValuename("error_count");
+        errors.setErrorDescriptionsValuename("error_description");
+        errors.setErrorFieldsValuename("error_column");
+        errors.setErrorCodesValuename("error_code");
+        errors.setEnabled(true);
+        writer.setStepErrorMeta(errors);
+        Files.write(file, meta.getXML().getBytes(UTF_8));
+        TransMeta saved = new TransMeta(file.toString());
+        if (!saved.findStep("Valid rows").isDoingErrorHandling()) throw new AssertionError("Lost error hop");
+
+        Trans run = new Trans(saved);
+        run.prepareExecution(null);
+        java.util.List<Object[]> rejected = new java.util.ArrayList<>();
+        java.util.List<RowMetaInterface> schemas = new java.util.ArrayList<>();
+        run.findRunThread("Rejected rows").addRowListener(new RowAdapter() {
+            @Override public void rowReadEvent(RowMetaInterface fields, Object[] row) {
+                schemas.add(fields);
+                rejected.add(row);
+            }
+        });
+        run.startThreads();
+        run.waitUntilFinished();
+        if (run.getErrors()!=0 || run.findRunThread("Valid rows").getLinesRejected()!=1
+                || run.findRunThread("Valid rows").getLinesOutput()!=2 || rejected.size()!=1)
+            throw new AssertionError("Unexpected routed counts in " + mode + " received=" + rejected.size());
+        RowMetaInterface fields = schemas.get(0);
+        Object[] row = rejected.get(0);
+        if (!"Lin, Ana".equals(fields.getString(row, "name", null))
+                || fields.getInteger(row, "id", -1L)!=2L || fields.indexOfValue("balance")<0
+                || fields.getInteger(row, "error_count", -1L)!=1L
+                || !"LABEL".equals(fields.getString(row, "error_column", null))
+                || !"FERRON_LENGTH_EXCEEDED".equals(fields.getString(row, "error_code", null))
+                || !"Field length exceeded: limit=1 actual=8".equals(fields.getString(row, "error_description", null)))
+            throw new AssertionError("Incorrect rejected row in " + mode);
+        try (ResultSet rs = sql.executeQuery("SELECT COUNT(*), SUM(ID) FROM NARROW_ITEMS")) {
+            if (!rs.next() || rs.getInt(1)!=2 || rs.getInt(2)!=4) throw new AssertionError("Incorrect destination");
+        }
+        System.out.println("Native error handling passed " + mode);
+        return saved;
     }
 
     private static void verifyRows(Statement sql, TransMeta saved, boolean truncate) throws Exception {

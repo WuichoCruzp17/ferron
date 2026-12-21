@@ -143,6 +143,8 @@ public final class FerronOutputMeta extends TableOutputMeta {
         mode = parse(repo.getStepAttributeString(step, KEY));
     }
 
+    @Override public boolean supportsErrorHandling() { return true; }
+
     @Override public String getDialogClassName() { return FerronOutputDialog.class.getName(); }
 
     @Override public StepInterface getStep(StepMeta step, StepDataInterface data, int copy,
