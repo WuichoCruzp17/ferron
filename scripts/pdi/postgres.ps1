@@ -1,5 +1,5 @@
 param(
-    [Parameter(Mandatory)] [string]$Csv,
+    [string]$Csv,
     [ValidateRange(1,2147483647)] [int]$Rows = 2000000,
     [string]$PgBin = 'C:\Program Files\PostgreSQL\17\bin',
     [string]$PdiHome = 'C:\data-integration',
@@ -22,7 +22,8 @@ param(
     [switch]$Phase2320,
     [switch]$Phase2322,
     [switch]$RollbackOnly2322,
-    [switch]$TestTruncate
+    [switch]$TestTruncate,
+    [switch]$Phase245
 )
 $ErrorActionPreference = 'Stop'
 if ($RollbackOnly2322) { $Phase2322 = $true }
@@ -65,7 +66,13 @@ if ($Phase262 -or $TestTruncate) { $Phase261 = $true }
 if ($Phase261) { $Phase26 = $true }
 if ($Phase26) { $Phase21 = $true }
 if ($Phase21 -and ($Smoke -or $Finalists)) {throw 'Choose one benchmark suite'}
-$csvPath = (Resolve-Path -LiteralPath $Csv).Path
+if ($Phase245) {
+    if ($Phase21 -or $Smoke -or $Finalists -or $Csv) { throw 'Run Phase245 alone with its generated fixture' }
+    $Phase26 = $true
+} else {
+    if (!$Csv) { throw 'Specify -Csv for this benchmark' }
+    $csvPath = (Resolve-Path -LiteralPath $Csv).Path
+}
 Push-Location "$PSScriptRoot\..\.."
 $marker = 'ferron_' + [guid]::NewGuid().ToString('N')
 $dir = "$pwd\target\$marker"
@@ -79,7 +86,11 @@ try {
     if ($Phase26) {
         Expand-Archive -LiteralPath target/pdi-output/ferron-output.zip -DestinationPath "$dir\plugins"
     }
-    & "$JdkHome\bin\javac.exe" -encoding UTF-8 -cp $libs -d $dir "$PSScriptRoot\PostgresBench.java"
+    $source = if ($Phase245) {
+        $csvPath = "$dir\length.csv"
+        "pentaho/ferron-output/src/test/java/ferron/pentaho/output/PostgresLengthTest.java"
+    } else { "$PSScriptRoot\PostgresBench.java" }
+    & "$JdkHome\bin\javac.exe" -encoding UTF-8 -cp $libs -d $dir $source
     if ($LASTEXITCODE) { throw 'Compilation failed' }
     if ($Phase2322) {
         py -3.12 -B "$PSScriptRoot/prepare_latency.py" $dir $csvPath $JdkHome
@@ -113,6 +124,35 @@ try {
     & "$PgBin\pg_ctl.exe" -D $data -l "$dir\server.log" -o "-h 127.0.0.1 -p $port -c cluster_name=$marker" -w start
     if ($LASTEXITCODE) { throw 'Server start failed' }
     $started = $true
+    if ($Phase245) {
+        $log = "$dir/length.log"
+        & "$JdkHome\bin\java.exe" "-DKETTLE_HOME=$dir" "-DKETTLE_PLUGIN_BASE_FOLDERS=$dir\plugins" -cp "$dir;$libs" ferron.pentaho.output.PostgresLengthTest $dir $marker > $log
+        if ($LASTEXITCODE) { Get-Content $log -Tail 12; throw 'Length validation failed' }
+        $results = @(Select-String -Path $log -Pattern '^LENGTH_OK ' | ForEach-Object { $_.Line.Substring(10) })
+        if ($results.Count -ne 42) { throw 'Incomplete length validation matrix' }
+        foreach ($mode in 'JDBC','BATCH','BULK') {
+            $count = @(Select-String -Path $log -SimpleMatch "requested=$mode selected=$mode ").Count
+            if ($count -ne $(if ($mode -eq 'BULK') {30} else {6})) { throw "Unexpected mode count for $mode" }
+        }
+        $profiles = @(Select-String -Path $log -Pattern 'COPY committed=')
+        $streams = @($results | Where-Object { $_ -like 'COPY*' })
+        if ($profiles.Count -ne 24 -or $streams.Count -ne 24) { throw 'Missing COPY profiles' }
+        for ($i=0; $i -lt $streams.Count; $i++) {
+            $fields = $streams[$i].Split(',')
+            $variant = $fields[0]
+            $written = [int]$fields[4]
+            $commands = if (!$written) { 0 } elseif ($variant -eq 'COPY_window') { [Math]::Ceiling($written/2) } else { 1 }
+            $format = if ($variant -like '*binary*') { 'BINARY' } else { 'CSV' }
+            $doubleBuffer = $variant -like '*double'
+            if ($profiles[$i].Line -notmatch "COPY committed=$written commands=$commands .*format=$format doubleBuffer=$doubleBuffer .*rollback=not_required") {
+                throw "Unexpected COPY profile for $($streams[$i])"
+            }
+        }
+        @('variant,scenario,error_hop,received,written,rejected,routed,seed_preserved') + $results |
+            Set-Content -Encoding Ascii "$dir/length-results.csv"
+        Write-Output "Passed $($results.Count) length checks"
+        return
+    }
     $modes = @('buffered','copy','rewrite_1000','rewrite_10000','batch_1000','batch_10000')
     if ($Smoke) { $modes = @('buffered','copy','rewrite_10000','batch_1000') }
     if ($Finalists) { $modes = @('rewrite_10000','buffered','buffered','rewrite_10000') }
