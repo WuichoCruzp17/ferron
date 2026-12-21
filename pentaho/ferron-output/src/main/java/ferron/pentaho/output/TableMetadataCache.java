@@ -43,6 +43,12 @@ final class TableMetadataCache {
                 + XMLHandler.addTagValue("nullable", column.nullable) + "</column>";
     }
 
+    Map<String,DestinationColumn> preview() {
+        Map<String,DestinationColumn> result = new HashMap<>();
+        for (DestinationColumn column : columns) result.put(column.name, column);
+        return result;
+    }
+
     boolean reusable() { return enabled && !signature.isEmpty(); }
 
     String xml() {

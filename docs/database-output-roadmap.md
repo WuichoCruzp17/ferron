@@ -1123,7 +1123,7 @@ py -3.12 -B scripts/pdi/export_latency.py target/ferron_ID
 
 ## 24. Validación opcional de longitud
 
-**Estado** — 24.1 implementada y probada con H2 en Windows. Las fases 24.2 a 24.8 están pendientes. La versión actual sigue enviando las filas al escritor sin descartarlas.
+**Estado** — 24.1 y 24.2 implementadas y probadas con H2 en Windows. Las fases 24.3 a 24.8 están pendientes. La versión actual sigue enviando las filas al escritor sin descartarlas.
 
 El objetivo es impedir que una cadena demasiado larga en una columna seleccionada haga fallar un lote completo. La opción estará desactivada por defecto, también al abrir transformaciones antiguas. Con la opción activa, Ferron recorrerá los campos seleccionados en el orden del mapeo. **El primer campo inválido descarta la fila completa y termina inmediatamente su validación.** Se contará un único rechazo y se conservará únicamente la primera causa. La fila siguiente seguirá su curso. No se recortarán valores ni se reintentará la fila.
 
@@ -1173,6 +1173,26 @@ Los tipos numéricos, fechas, binarios, LOB, TEXT, nombres desconocidos, precisi
 `TableMetadataCache.Lookup.resolveColumns` conserva el orden de destino y reutiliza el XML de versión 1 sin etiquetas nuevas. Una caché reutilizable evita la consulta salvo cuando se solicita comprobar el esquema o truncar la tabla. Sin esa comprobación, un cambio externo de longitud puede dejar la caché desactualizada hasta refrescarla. El camino de escritura que solo necesita los códigos JDBC se conserva.
 
 Las pruebas separadas en `TableMetadataCacheTest` cubren VARCHAR(35), CHAR(7), DECIMAL(12,2), fecha, CLOB, binario, metadatos opcionales ausentes, mapeo invertido, lectura de XML y cambios de VARCHAR(50) a VARCHAR(70). Se probó la integración en PDI 8.3 con Java 8 y H2. Queda pendiente la comprobación con controladores de otros motores.
+
+### 24.2 Tabla de mapeo y selección de columnas
+
+**Esta versión guarda la configuración. El descarte de filas por longitud se implementará en la fase 24.3.** La casilla de validación del esquema al ejecutar sigue siendo independiente.
+
+1. Abre Ferron Database Output y selecciona conexión, esquema y tabla.
+2. Usa **Get fields** para reconstruir los mapeos por nombre. Si ya tienes mapeos manuales, usa **Refresh metadata** para actualizar los tipos y longitudes sin reemplazarlos. Funciona también con la caché desactivada.
+3. Activa **Enable field length validation** y marca **Validate** en cada columna deseada. Solo se habilitan las casillas de texto con longitud conocida y campo de entrada asignado. Desactivar la casilla general conserva las selecciones individuales.
+4. Pulsa **OK** para guardar. **Cancel** descarta los cambios del diálogo.
+
+| Database column | Input field | Data type | Length | Validate |
+|---|---|---|---:|---|
+| ID | id | INTEGER | | Deshabilitada |
+| LABEL | name | VARCHAR | 100 | Seleccionable |
+
+El tipo y la longitud son de solo lectura. El nombre del tipo depende del controlador. Una celda de longitud vacía indica que no hay un límite de texto utilizable. Si existe una instantánea, el diálogo muestra sus datos al abrirse. Sin caché, usa **Refresh metadata** para recuperar las longitudes y habilitar las casillas. Cambiar el destino limpia los datos y selecciones del destino anterior.
+
+La etiqueta `ferron_length_validation` del KTR y el atributo de repositorio del mismo nombre guardan la opción general y las columnas elegidas por nombre de destino. Las transformaciones antiguas se abren con la opción desactivada. Las columnas sin entrada se omiten al guardar.
+
+Se probaron en Windows con PDI 8.3, Java 8 y H2 la carga repetida, el refresco de mapeos, la selección por tipo, la reapertura con caché, la cancelación y la persistencia en KTR. Se probó la serialización del atributo de repositorio sin conectar un repositorio externo.
 
 ## Revisión antes de cerrar cada fase
 

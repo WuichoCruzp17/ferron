@@ -55,6 +55,11 @@ public final class TableMetadataCacheTest {
     }
 
     public static void main(String[] args) throws Exception {
+        java.util.Set<String> names = new java.util.LinkedHashSet<>(java.util.Arrays.asList("A&B", "X,Y", "Z<1"));
+        LengthSettings lengths = LengthSettings.repository(new LengthSettings(false, names).xml());
+        check(!lengths.enabled && lengths.targets.equals(names));
+        check(LengthSettings.repository(null) == LengthSettings.OFF);
+        check(LengthSettings.read(null) == LengthSettings.OFF);
         String url = "jdbc:h2:mem:cache";
         AtomicInteger queries = new AtomicInteger();
         try (Connection db = DriverManager.getConnection(url, "sa", "secret"); Statement s = db.createStatement()) {

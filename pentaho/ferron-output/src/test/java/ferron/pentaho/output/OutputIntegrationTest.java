@@ -40,7 +40,9 @@ public class OutputIntegrationTest {
         TableOutputMeta step = (TableOutputMeta)meta.findStep("Valid rows").getStepMetaInterface();
         if (!step.getXML().contains("<ferron_write_mode>BATCH</ferron_write_mode>"))
             throw new AssertionError("Legacy mode changed");
-        if (!step.getXML().contains("<enabled>N</enabled>")) throw new AssertionError("Legacy cache enabled");
+        if (!step.getXML().contains("<ferron_length_validation><enabled>N</enabled>"))
+            throw new AssertionError("Legacy length validation enabled");
+        if (!step.getXML().contains("<ferron_metadata_cache><version>1</version>") || !step.getXML().contains("<enabled>N</enabled>")) throw new AssertionError("Legacy cache enabled");
         if (!step.getXML().contains("<ferron_adaptive_batches>N</ferron_adaptive_batches>"))
             throw new AssertionError("Legacy steps must keep fixed batches");
         step.setDefault();
@@ -103,6 +105,9 @@ public class OutputIntegrationTest {
             loaded = (TableOutputMeta)saved.findStep("Valid rows").getStepMetaInterface();
             if (!loaded.getXML().contains("<ferron_adaptive_strategy>MEMORY</ferron_adaptive_strategy>"))
                 throw new AssertionError("Lost adaptive setting");
+            if (!loaded.getXML().contains("<ferron_length_validation><enabled>Y</enabled>")
+                    || !loaded.getXML().contains("<target>LABEL</target>") || loaded.getXML().contains("<target>ID</target>"))
+                throw new AssertionError("Length settings lost");
             if (!loaded.getXML().contains("<target_name>LABEL</target_name>"))
                 throw new AssertionError("Missing snapshot after saving the dialog");
             if (!"Second".equals(loaded.getDatabaseMeta().getName()) ||
@@ -292,11 +297,33 @@ public class OutputIntegrationTest {
                 }
             }
             button(shell, "Get fields").notifyListeners(SWT.Selection, null);
+            button(shell, "Get fields").notifyListeners(SWT.Selection, null);
             for (Control c : shell.getChildren()) if (c instanceof Table) {
                 Table grid = (Table)c;
                 if (grid.getItemCount() != 2 || !"ID".equals(grid.getItem(0).getText()))
                     throw new AssertionError("Field lookup failed");
-                ((org.eclipse.swt.custom.CCombo)grid.getChildren()[1]).setText("name");
+                if (grid.getColumnCount()!=5 || !grid.getColumn(4).getText().equals("Validate")
+                        || !grid.getItem(0).getText(3).isEmpty() || grid.getItem(1).getText(2).isEmpty()
+                        || !"100".equals(grid.getItem(1).getText(3))) throw new AssertionError("Column metadata");
+                java.util.List<Button> checks = new java.util.ArrayList<>();
+                java.util.List<org.eclipse.swt.custom.CCombo> inputs = new java.util.ArrayList<>();
+                for (Control child : grid.getChildren()) {
+                    if (child instanceof Button) checks.add((Button)child);
+                    if (child instanceof org.eclipse.swt.custom.CCombo) inputs.add((org.eclipse.swt.custom.CCombo)child);
+                }
+                Button master = button(shell,"Enable field length validation");
+                if (master.getSelection() || checks.get(1).isEnabled()) throw new AssertionError("Unexpected default");
+                master.setSelection(true);
+                master.notifyListeners(SWT.Selection,null);
+                inputs.get(1).setText("name");
+                if (checks.get(0).isEnabled() || !checks.get(1).isEnabled()) throw new AssertionError("Wrong eligibility");
+                checks.get(1).setSelection(true);
+                inputs.get(1).setText("");
+                if (checks.get(1).isEnabled()) throw new AssertionError("Unmapped column enabled");
+                inputs.get(1).setText("name");
+                button(shell, "Refresh metadata").notifyListeners(SWT.Selection, null);
+                if (!checks.get(1).getSelection() || !"name".equals(inputs.get(1).getText()))
+                    throw new AssertionError("Refresh reset choices");
             }
             button(shell, "Refresh metadata").notifyListeners(SWT.Selection, null);
             button(shell, "OK").notifyListeners(SWT.Selection, null);
@@ -304,6 +331,28 @@ public class OutputIntegrationTest {
         if (!"Valid rows".equals(dialog.open()) ||
                 !input.getXML().contains("<ferron_stream_buffer_kib>2048</ferron_stream_buffer_kib>") || !"name".equals(input.getFieldStream()[1]))
             throw new AssertionError("Dialog mapping failed");
+        String beforeCancel = input.getXML();
+        StepDialogInterface reopened = (StepDialogInterface)type
+                .getConstructor(Shell.class, Object.class, TransMeta.class, String.class)
+                .newInstance(parent, input, trans, "Valid rows");
+        display.asyncExec(() -> {
+            Shell window = outputWindow(parent);
+            Button master = button(window, "Enable field length validation");
+            if (!master.getSelection()) throw new AssertionError("Lost global setting");
+            int selected = 0;
+            for (Control control : window.getChildren()) if (control instanceof Table) {
+                Table grid = (Table)control;
+                if (!"100".equals(grid.getItem(1).getText(3))) throw new AssertionError("Cached length missing");
+                for (Control child : grid.getChildren())
+                    if (child instanceof Button && ((Button)child).getSelection() && child.isEnabled()) selected++;
+            }
+            if (selected != 1) throw new AssertionError("Wrong saved checkboxes");
+            master.setSelection(false);
+            master.notifyListeners(SWT.Selection, null);
+            button(window, "Cancel").notifyListeners(SWT.Selection, null);
+        });
+        reopened.open();
+        if (!beforeCancel.equals(input.getXML())) throw new AssertionError("Cancel changed settings");
         parent.dispose();
         display.dispose();
         System.out.println("SWT dialog passed");

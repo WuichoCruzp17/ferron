@@ -14,7 +14,7 @@ import java.util.List;
 import java.util.Set;
 import org.eclipse.swt.SWT;
 import org.eclipse.swt.custom.CCombo;
-import org.eclipse.swt.custom.TableEditor;
+import java.util.Map;
 import org.eclipse.swt.layout.*;
 import org.eclipse.swt.widgets.*;
 import org.pentaho.di.core.database.*;
@@ -37,7 +37,9 @@ public final class FerronOutputDialog extends BaseStepDialog implements StepDial
     private Combo adaptiveStrategy;
     private Text name, batch, interval;
     private Table mapping;
-    private final List<TableEditor> editors = new ArrayList<>();
+    private Button lengthEnabled;
+    private boolean loadingChoices;
+    private final List<MappingRow> rows = new ArrayList<>();
 
     public FerronOutputDialog(Shell parent, Object input, TransMeta trans, String title) {
         super(parent, (BaseStepMeta) input, trans, title);
@@ -69,17 +71,21 @@ public final class FerronOutputDialog extends BaseStepDialog implements StepDial
         else ((Combo)control).setText(value == null ? "" : value);
     }
 
-    private void addMapping(String target, String source, String[] names) {
-        TableItem item = new TableItem(mapping, SWT.NONE);
-        item.setText(0, target);
-        CCombo combo = new CCombo(mapping, SWT.BORDER);
-        combo.setItems(names);
-        combo.setText(source);
-        combo.addModifyListener(e -> connectionStatus.setText(""));
-        TableEditor editor = new TableEditor(mapping);
-        editor.grabHorizontal = true;
-        editor.setEditor(combo, item, 1);
-        editors.add(editor);
+    private void addMapping(String target, String value, String[] names, DestinationColumn column, boolean selected) {
+        MappingRow row = new MappingRow(mapping, target, value, names, lengthEnabled,
+                () -> connectionStatus.setText(""));
+        row.metadata(column, selected, lengthEnabled.getSelection());
+        rows.add(row);
+    }
+
+    private void refreshColumns(Map<String,DestinationColumn> columns) {
+        for (MappingRow row : rows)
+            row.metadata(columns.get(row.target), columns.containsKey(row.target) && row.selected(), lengthEnabled.getSelection());
+    }
+
+    private void clearDestination() {
+        if (loadingChoices) return;
+        for (MappingRow row : rows) row.metadata(null, false, false);
     }
 
     private String[] inputs() {
@@ -101,9 +107,9 @@ public final class FerronOutputDialog extends BaseStepDialog implements StepDial
         }
         List<WritePlan.Column> columns = new ArrayList<>();
         List<String> targets = new ArrayList<>();
-        for (int i = 0; i < editors.size(); i++) {
-            if (((CCombo)editors.get(i).getEditor()).getText().isEmpty()) continue;
-            String target = mapping.getItem(i).getText(0);
+        for (MappingRow row : rows) {
+            if (row.input().isEmpty()) continue;
+            String target = row.target;
             columns.add(new WritePlan.Column(columns.size(), target));
             targets.add(target);
         }
@@ -159,21 +165,24 @@ public final class FerronOutputDialog extends BaseStepDialog implements StepDial
             } else if (mode.equals("mode")) {
                 checkMode(c, namespace);
             } else if (mode.equals("fields")) {
-                Set<String> fields = Destination.columns(c, namespace,
-                        transformation.environmentSubstitute(table.getText())).keySet();
+                Map<String,DestinationColumn> fields = Destination.columns(c, namespace,
+                        transformation.environmentSubstitute(table.getText()));
                 String[] names = inputs();
                 if (names.length == 0) { message("Connect an input step with fields first."); return; }
-                for (TableEditor editor : editors) {
-                    editor.getEditor().dispose();
-                    editor.dispose();
-                }
-                editors.clear();
+                Set<String> selected = new HashSet<>();
+                for (MappingRow row : rows) if (row.selected()) selected.add(row.target);
+                rows.clear();
                 mapping.removeAll();
-                for (String target : fields) {
+                for (DestinationColumn column : fields.values()) {
                     String match = "";
-                    for (String n : names) if (n.equalsIgnoreCase(target)) { match = n; break; }
-                    addMapping(target, match, names);
+                    for (String n : names) if (n.equalsIgnoreCase(column.name)) { match = n; break; }
+                    addMapping(column.name, match, names, column, selected.contains(column.name));
                 }
+            } else if (mode.equals("refresh")) {
+                Map<String,DestinationColumn> fields = Destination.columns(c, namespace,
+                        transformation.environmentSubstitute(table.getText()));
+                refreshColumns(fields);
+                connectionStatus.setText("Metadata refreshed. Input mappings preserved.");
             } else {
                 boolean schemas = mode.equals("schemas");
                 Combo box = schemas ? schema : table;
@@ -189,8 +198,11 @@ public final class FerronOutputDialog extends BaseStepDialog implements StepDial
                 } else {
                     choices = Destination.tables(c, namespace).toArray(new String[0]);
                 }
-                box.setItems(choices == null ? new String[0] : choices);
-                box.setText(previous);
+                loadingChoices = true;
+                try {
+                    box.setItems(choices == null ? new String[0] : choices);
+                    box.setText(previous);
+                } finally { loadingChoices = false; }
                 box.setListVisible(true);
             }
         } catch (Exception e) {
@@ -226,7 +238,7 @@ public final class FerronOutputDialog extends BaseStepDialog implements StepDial
         } finally { db.disconnect(); }
     }
 
-    private void save(boolean refreshOnly) {
+    private void save() {
         DatabaseMeta db = transformation.findDatabase(connection.getText());
         if (db == null || name.getText().trim().isEmpty() || table.getText().trim().isEmpty()) {
             message("Step name, connection and table are required."); return;
@@ -236,15 +248,17 @@ public final class FerronOutputDialog extends BaseStepDialog implements StepDial
                 throw new NumberFormatException();
         } catch (NumberFormatException e) { message("Enter a positive batch size."); return; }
         List<String> src = new ArrayList<>(), dst = new ArrayList<>();
+        Set<String> selected = new java.util.LinkedHashSet<>();
         Set<String> available = new HashSet<>(java.util.Arrays.asList(inputs()));
-        for (int i = 0; i < editors.size(); i++) {
-            String value = ((CCombo)editors.get(i).getEditor()).getText();
+        for (MappingRow row : rows) {
+            String value = row.input();
             if (value.isEmpty()) continue;
             if (!available.isEmpty() && !available.contains(value)) {
                 message("Unknown input field " + value); return;
             }
             src.add(value);
-            dst.add(mapping.getItem(i).getText(0));
+            dst.add(row.target);
+            if (row.selected()) selected.add(row.target);
         }
         if (src.isEmpty()) { message("Map at least one field."); return; }
         String period = interval.getText().trim();
@@ -266,12 +280,11 @@ public final class FerronOutputDialog extends BaseStepDialog implements StepDial
         } catch (IllegalArgumentException invalid) { message(invalid.getMessage()); return; }
         TableMetadataCache snapshot = capture(db, src, dst);
         if (snapshot == null) return;
-        if (refreshOnly) {
-            connectionStatus.setText(snapshot.reusable()
-                    ? "Checked " + dst.size() + " columns. OK refreshes and saves the metadata."
-                    : "Driver identity unavailable. Execution will query the table.");
-            return;
+        if (snapshot.enabled) {
+            Map<String,DestinationColumn> columns = snapshot.preview();
+            selected.removeIf(target -> !columns.get(target).textLength().isPresent());
         }
+        model.lengths = new LengthSettings(lengthEnabled.getSelection(), selected);
         model.cache = snapshot;
         model.operation = op;
         model.keys = keys.getText().trim();
@@ -377,36 +390,51 @@ public final class FerronOutputDialog extends BaseStepDialog implements StepDial
         validateCache.setText("Validate on execution");
         validateCache.setSelection(model.cache.validate);
         validateCache.setToolTipText("Compare mapped columns before writing. Always checked for truncate.");
-        Button refresh = button(shell, "Refresh metadata", () -> save(true));
-        Runnable updateCache = () -> {
-            validateCache.setEnabled(cacheEnabled.getSelection());
-            refresh.setEnabled(cacheEnabled.getSelection());
-        };
-        cacheEnabled.addListener(SWT.Selection, e -> updateCache.run());
-        updateCache.run();
-        Label hint = new Label(shell, SWT.NONE);
-        hint.setText("Get fields resets mappings. Leave input blank to omit a column.");
+        button(shell, "Refresh metadata", () -> inspect("refresh"));
+        validateCache.setEnabled(cacheEnabled.getSelection());
+        cacheEnabled.addListener(SWT.Selection, e -> validateCache.setEnabled(cacheEnabled.getSelection()));
+        lengthEnabled = new Button(shell, SWT.CHECK);
+        lengthEnabled.setText("Enable field length validation");
+        lengthEnabled.setLayoutData(new GridData(SWT.LEFT, SWT.CENTER, false, false, 2, 1));
+        lengthEnabled.setSelection(model.lengths.enabled);
+        lengthEnabled.addListener(SWT.Selection, e -> {
+            for (MappingRow row : rows) row.updateEnabled(lengthEnabled.getSelection());
+        });
+        new Label(shell, SWT.NONE);
+        Label hint = new Label(shell, SWT.WRAP);
+        hint.setText("Get fields resets mappings. Length settings are saved only. This version does not reject rows.");
         hint.setLayoutData(new GridData(SWT.FILL, SWT.CENTER, true, false, 3, 1));
-        mapping = new Table(shell, SWT.BORDER | SWT.FULL_SELECTION | SWT.V_SCROLL);
+        mapping = new Table(shell, SWT.BORDER | SWT.FULL_SELECTION | SWT.V_SCROLL | SWT.H_SCROLL);
         mapping.setHeaderVisible(true);
         mapping.setLinesVisible(true);
         mapping.setLayoutData(new GridData(SWT.FILL, SWT.FILL, true, true, 3, 1));
-        for (String label : new String[]{"Database column", "Input field"}) {
-            TableColumn col = new TableColumn(mapping, SWT.NONE);
-            col.setText(label);
-            col.setWidth(285);
+        String[] headers = {"Database column", "Input field", "Data type", "Length", "Validate"};
+        int[] widths = {195, 210, 170, 80, 85};
+        for (int i = 0; i < headers.length; i++) {
+            TableColumn col = new TableColumn(mapping, i >= 3 ? SWT.CENTER : SWT.LEFT);
+            col.setText(headers[i]);
+            col.setWidth(widths[i]);
         }
         String[] names = inputs();
-        if (model.getFieldDatabase() != null)
-            for (int i = 0; i < model.getFieldDatabase().length; i++)
-                addMapping(model.getFieldDatabase()[i], model.getFieldStream()[i], names);
+        Map<String,DestinationColumn> cached = model.cache.preview();
+        if (model.getFieldDatabase() != null) {
+            for (int i = 0; i < model.getFieldDatabase().length; i++) {
+                String target = model.getFieldDatabase()[i];
+                addMapping(target, model.getFieldStream()[i], names, cached.get(target),
+                        model.lengths.targets.contains(target));
+            }
+        }
+        if (!rows.isEmpty() && cached.isEmpty())
+            connectionStatus.setText("Use Refresh metadata to load data types and lengths without resetting mappings.");
+        connection.addModifyListener(e -> clearDestination());
+        schema.addModifyListener(e -> clearDestination());
+        table.addModifyListener(e -> clearDestination());
         Composite actions = new Composite(shell, SWT.NONE);
         actions.setLayoutData(new GridData(SWT.CENTER, SWT.CENTER, true, false, 3, 1));
         actions.setLayout(new RowLayout());
-        button(actions, "OK", () -> save(false));
+        button(actions, "OK", this::save);
         button(actions, "Cancel", shell::dispose);
-        shell.addListener(SWT.Dispose, e -> editors.forEach(TableEditor::dispose));
-        shell.setSize(820, 735);
+        shell.setSize(860, 745);
         shell.setMinimumSize(550, 410);
         Display display = shell.getDisplay();
         shell.open();
