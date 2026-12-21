@@ -561,3 +561,23 @@ fn should_preserve_position_of_invalid_record() {
 
     assert!(!invalid.is_valid());
 }
+
+#[test]
+fn validate_before_trimming_and_copy_only_retained_bytes() {
+    let data = "a,b,c\n  42   ,    ,\u{2003}x\u{2003}\n";
+    let options = CsvReaderOptions {
+        trim: CsvTrim::All,
+        error_policy: CsvErrorPolicy::ContinueOnError,
+        max_field_bytes: 5,
+        max_record_bytes: 12,
+        ..Default::default()
+    };
+    let mut reader = CsvReader::new(data.as_bytes(), options).unwrap();
+    let row = reader.next_record().unwrap().unwrap();
+    assert_eq!(row.values, ["42", "", "x"]);
+    assert_eq!(row.values[1].capacity(), 0);
+    assert_eq!(row.anomalies.len(), 3);
+    assert_eq!(row.anomalies[0].column_index, None);
+    assert_eq!(row.anomalies[1].column_index, Some(0));
+    assert_eq!(row.anomalies[2].column_index, Some(2));
+}

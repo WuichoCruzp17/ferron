@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "schema": {
+    "entityName": "Customer",
+    "primaryKeys": [
+      "id"
+    ],
+    "columns": [
+      {
+        "propertyName": "id",
+        "dataType": "integer",
+        "nullable": false,
+        "isPrimaryKey": true,
+        "isGenerated": false,
+        "updatable": false
+      },
+      {
+        "propertyName": "name",
+        "dataType": "string",
+        "nullable": false,
+        "isPrimaryKey": false,
+        "isGenerated": false,
+        "updatable": true
+      },
+      {
+        "propertyName": "note",
+        "dataType": "string",
+        "nullable": true,
+        "isPrimaryKey": false,
+        "isGenerated": false,
+        "updatable": true
+      }
+    ]
+  },
+  "rules": [],
+  "defaultAction": "INSERT",
+  "chunkSize": 2,
+  "concurrency": 1,
+  "errorPolicy": "FAIL_FAST",
+  "reportMode": "metrics"
+}

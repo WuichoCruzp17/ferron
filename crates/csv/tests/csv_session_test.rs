@@ -551,3 +551,28 @@ fn should_release_source_when_closed() {
 
     assert_eq!(dropped.load(Ordering::Relaxed), 1,);
 }
+
+#[test]
+fn recycled_fields_reuse_storage_without_leaking_old_cells() {
+    let input = "a,b\n  x ,  \nlonger,new\n";
+    let mut opts = options(1);
+    opts.trim = CsvTrim::All;
+    let mut session = CsvSession::new(input.as_bytes(), opts).unwrap();
+    let old = vec![
+        "previous".to_owned(),
+        "hidden".to_owned(),
+        "extra".to_owned(),
+    ];
+    let row_ptr = old.as_ptr();
+    let cell_ptr = old[0].as_ptr();
+    session.recycle_fields(vec![old]);
+    let first = session.next_chunk().unwrap().unwrap();
+    let values = &first.records[0].values;
+    assert_eq!(values.as_ptr(), row_ptr);
+    assert_eq!(values[0].as_ptr(), cell_ptr);
+    assert_eq!(values, &["x", ""]);
+    session.recycle_fields(vec![vec!["z".to_owned()]]);
+    let second = session.next_chunk().unwrap().unwrap();
+    assert_eq!(second.records[0].values, ["longer", "new"]);
+    assert_eq!(values, &["x", ""]);
+}

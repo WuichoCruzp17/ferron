@@ -1,3 +1,5 @@
+#[cfg(feature = "alloc-profile")]
+pub mod allocations;
 pub mod config;
 pub mod engine;
 pub mod rules;

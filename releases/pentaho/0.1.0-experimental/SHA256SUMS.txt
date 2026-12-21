@@ -1,0 +1,6 @@
+92a6a05ff09cc12c0bac5b37dfd8aa013100b8c081f0ac0009b0cd2a9a3f6ddd  ferron-input-linux-arm64.zip
+7ce71692a7cd618aa40350d20be4ae73876e46d356ddd1463bebbfa73cfbeb5e  ferron-input-linux-x64.zip
+392a9e8815040d63c804483afcfb1bf13e349b1f27a12ab3ed6118c0eed8445d  ferron-input-macos-arm64.zip
+8c7513216c0283ef5100d84e8ffcfd87d4a03f7ef6d252045e5b28554de49615  ferron-input-macos-intel.zip
+69899d750b83c72e26fcf41e321647f60a506d5be59ce23717c9b9b7db99e058  ferron-input-windows-x64.zip
+28e3afeca3b6913f51a9572511bd0cc7b3b044598367f5f6a8d15bef9d5a150f  ferron-output-java8.zip

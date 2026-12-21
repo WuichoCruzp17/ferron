@@ -1,0 +1,232 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<transformation>
+  <info><name>Ferron Customers Buffered Copy</name><trans_type>Normal</trans_type><size_rowset>1000</size_rowset></info>
+  <connection>
+    <name>Ferron PostgreSQL</name><type>POSTGRESQL</type><access>Native</access>
+    <server>${FERRON_PG_HOST}</server><port>${FERRON_PG_PORT}</port><database>${FERRON_PG_DATABASE}</database>
+    <username>${FERRON_PG_USER}</username><password>${FERRON_PG_PASSWORD}</password>
+    <attributes></attributes>
+  </connection>
+  <order><hop><from>Ferron CSV Input</from><to>Write customers</to><enabled>Y</enabled></hop></order>
+  <step>
+    <name>Ferron CSV Input</name><type>FerronInput</type><copies>1</copies>
+    <csv_path>${FERRON_CUSTOMERS_CSV}</csv_path>
+    <binary>Y</binary><prefetch>Y</prefetch><profile>N</profile><fail_on_reject>Y</fail_on_reject>
+    <config_json>{
+  "version": 1,
+  "schema": {
+    "entityName": "Customer",
+    "primaryKeys": [
+      "Customer Id"
+    ],
+    "columns": [
+      {
+        "propertyName": "Index",
+        "dataType": "integer",
+        "nullable": false,
+        "isPrimaryKey": false,
+        "isGenerated": false,
+        "updatable": false
+      },
+      {
+        "propertyName": "Customer Id",
+        "dataType": "string",
+        "nullable": false,
+        "isPrimaryKey": true,
+        "isGenerated": false,
+        "updatable": false
+      },
+      {
+        "propertyName": "First Name",
+        "dataType": "string",
+        "nullable": false,
+        "isPrimaryKey": false,
+        "isGenerated": false,
+        "updatable": true
+      },
+      {
+        "propertyName": "Last Name",
+        "dataType": "string",
+        "nullable": false,
+        "isPrimaryKey": false,
+        "isGenerated": false,
+        "updatable": true
+      },
+      {
+        "propertyName": "Company",
+        "dataType": "string",
+        "nullable": false,
+        "isPrimaryKey": false,
+        "isGenerated": false,
+        "updatable": true
+      },
+      {
+        "propertyName": "City",
+        "dataType": "string",
+        "nullable": false,
+        "isPrimaryKey": false,
+        "isGenerated": false,
+        "updatable": true
+      },
+      {
+        "propertyName": "Country",
+        "dataType": "string",
+        "nullable": false,
+        "isPrimaryKey": false,
+        "isGenerated": false,
+        "updatable": true
+      },
+      {
+        "propertyName": "Phone 1",
+        "dataType": "string",
+        "nullable": false,
+        "isPrimaryKey": false,
+        "isGenerated": false,
+        "updatable": true
+      },
+      {
+        "propertyName": "Phone 2",
+        "dataType": "string",
+        "nullable": false,
+        "isPrimaryKey": false,
+        "isGenerated": false,
+        "updatable": true
+      },
+      {
+        "propertyName": "Email",
+        "dataType": "string",
+        "nullable": false,
+        "isPrimaryKey": false,
+        "isGenerated": false,
+        "updatable": true
+      },
+      {
+        "propertyName": "Subscription Date",
+        "dataType": "date",
+        "format": "yyyy-MM-dd",
+        "nullable": false,
+        "isPrimaryKey": false,
+        "isGenerated": false,
+        "updatable": true
+      },
+      {
+        "propertyName": "Website",
+        "dataType": "string",
+        "nullable": false,
+        "isPrimaryKey": false,
+        "isGenerated": false,
+        "updatable": true
+      }
+    ]
+  },
+  "rules": [],
+  "defaultAction": "API",
+  "chunkSize": 500,
+  "csvOptions": {
+    "hasHeaders": true,
+    "delimiter": ",",
+    "quote": "\"",
+    "chunkSize": 500
+  }
+}</config_json>
+    <GUI><xloc>96</xloc><yloc>96</yloc><draw>Y</draw></GUI>
+  </step>
+  <step>
+    <name>Write customers</name><type>UserDefinedJavaClass</type><copies>1</copies>
+    <definitions><definition>
+      <class_type>TRANSFORM_CLASS</class_type><class_name>Processor</class_name>
+      <class_source><![CDATA[import org.pentaho.di.core.database.Database;
+import org.postgresql.PGConnection;
+import org.postgresql.copy.CopyIn;
+
+// Always quote non-null values. An unquoted empty field is SQL NULL in CSV mode.
+private void field(StringBuilder block, String text) {
+    block.append('"');
+    int start = 0;
+    for (int at = text.indexOf('"'); at >= 0; at = text.indexOf('"', start)) {
+        block.append(text.substring(start, at)).append("\"\"");
+        start = at + 1;
+    }
+    block.append(text.substring(start)).append('"');
+}
+
+private void flushBlock(CopyIn copy, StringBuilder block) throws Exception {
+    if (block.length() == 0) return;
+    byte[] bytes = block.toString().getBytes("UTF-8");
+    copy.writeToCopy(bytes, 0, bytes.length);
+    block.setLength(0);
+}
+
+public boolean processRow(StepMetaInterface smi, StepDataInterface sdi) throws KettleException {
+    Object[] row = getRow();
+    if (row == null) {
+        setOutputDone();
+        return false;
+    }
+    String[] names = {"Index", "Customer Id", "First Name", "Last Name", "Company", "City",
+        "Country", "Phone 1", "Phone 2", "Email", "Subscription Date", "Website"};
+    int[] columns = new int[names.length];
+    for (int i = 0; i < names.length; i++) {
+        columns[i] = getInputRowMeta().indexOfValue(names[i]);
+        if (columns[i] < 0) throw new KettleException("Missing column " + names[i]);
+    }
+    Database db = new Database(parent, getTransMeta().findDatabase("Ferron PostgreSQL"));
+    db.shareVariablesWith(parent);
+    CopyIn copy = null;
+    java.sql.Connection connection = null;
+    boolean committed = false;
+    try {
+        db.connect();
+        connection = db.getConnection();
+        connection.setAutoCommit(false);
+        PGConnection pg = (PGConnection) connection.unwrap(PGConnection.class);
+        copy = pg.getCopyAPI().copyIn("COPY public.ferron_customers_stage " +
+            "(source_index, customer_id, first_name, last_name, company, city, country, " +
+            "phone_1, phone_2, email, subscription_date, website) FROM STDIN WITH (FORMAT CSV)");
+        StringBuilder block = new StringBuilder(132096);
+        long sent = 0;
+        while (row != null && !isStopped()) {
+            for (int i = 0; i < columns.length; i++) {
+                if (i > 0) block.append(',');
+                Object value = row[columns[i]];
+                if (value != null) {
+                    String text = i == 10 ? new java.sql.Date(((java.util.Date)value).getTime()).toString()
+                            : value.toString();
+                    field(block, text);
+                }
+            }
+            block.append('\n');
+            if (block.length() >= 131072) flushBlock(copy, block);
+            sent++;
+            row = getRow();
+        }
+        if (isStopped() || getTrans().getErrors() != 0 ||
+                getTrans().findRunThread("Ferron CSV Input").getLinesRejected() != 0)
+            throw new KettleException("Incomplete or rejected input");
+        flushBlock(copy, block);
+        long stored = copy.endCopy();
+        if (stored != sent || isStopped() || getTrans().getErrors() != 0)
+            throw new KettleException("COPY did not complete cleanly");
+        connection.commit();
+        committed = true;
+        setLinesOutput(stored);
+        setOutputDone();
+        return false;
+    } catch (Exception failure) {
+        throw new KettleException("Buffered PostgreSQL COPY failed", failure);
+    } finally {
+        if (!committed) {
+            try { if (copy != null && copy.isActive()) copy.cancelCopy(); }
+            catch (Exception error) { logError("Cannot cancel COPY", error); }
+            try { if (connection != null) connection.rollback(); }
+            catch (Exception error) { logError("Cannot roll back COPY", error); }
+        }
+        db.disconnect();
+    }
+}]]></class_source>
+    </definition></definitions>
+    <fields/><clear_result_fields>N</clear_result_fields>
+    <info_steps/><target_steps/><usage_parameters/>
+    <GUI><xloc>352</xloc><yloc>96</yloc><draw>Y</draw></GUI>
+  </step>
+</transformation>
