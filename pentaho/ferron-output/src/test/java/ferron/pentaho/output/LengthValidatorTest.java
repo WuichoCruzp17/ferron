@@ -42,6 +42,21 @@ public final class LengthValidatorTest {
         check(validator.firstFailure(new Object[]{bad, "ab"}).target.equals("B") && reads.get() == 1);
         check(validator.firstFailure(new Object[]{null, null}) == null);
         check(validator.firstFailure(new Object[]{new byte[]{65}, "a\uD83D\uDE00"}) == null);
+        check(validator.summary(4).equals("WARNING: Ferron length validation received=4 accepted=2 "
+                + "rejected=2 rejectionRate=50% firstFailures=[A=1, B=1]"));
+        LengthSummary summary = new LengthSummary();
+        check(summary.format(0).equals("Ferron length validation received=0 accepted=0 rejected=0 "
+                + "rejectionRate=0% firstFailures=[]"));
+        summary.add("unused", 0);
+        summary.add("first_name", 5);
+        summary.add("company", 7);
+        summary.add("email", 3);
+        check(summary.format(2000000).equals("WARNING: Ferron length validation received=2000000 "
+                + "accepted=1999985 rejected=15 rejectionRate=0.00075% firstFailures=[first_name=5, company=7, email=3]"));
+        check(summary.format(15).contains("accepted=0 rejected=15 rejectionRate=100%"));
+        check(summary.format(Long.MAX_VALUE).contains("rejectionRate=<0.00000001%"));
+        summary.add("big", 3000000000L);
+        check(summary.format(6000000030L).contains("rejected=3000000015 rejectionRate=50%"));
         selected.remove("B");
         check(LengthValidator.prepare(selected, columns, indexes, fields)
                 .firstFailure(new Object[]{bad, ""}) == null && reads.get() == 2);

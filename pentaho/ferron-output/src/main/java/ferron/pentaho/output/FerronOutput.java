@@ -172,10 +172,12 @@ public final class FerronOutput extends BaseStep implements StepInterface {
         if (row == null) {
             if (!isStopped() && getTrans().getErrors() == 0) {
                 flush();
-                if (lengths != null && getLinesRejected() > 0)
-                    logBasic("WARNING: Ferron length validation rejected=" + getLinesRejected());
                 if (profile != null) logBasic("Ferron BATCH profile " + profile + " " + inputProfile);
                 if (stream != null) streamRows(true);
+                if (lengths != null) logBasic(lengths.summary(getLinesRead()));
+                else if (session == null && ((FerronOutputMeta) meta).lengths.enabled
+                        && !((FerronOutputMeta) meta).lengths.targets.isEmpty())
+                    logBasic(new LengthSummary().format(0));
             } else if (stream != null) {
                 abortStream();
             }
@@ -196,9 +198,6 @@ public final class FerronOutput extends BaseStep implements StepInterface {
                 } else {
                     incrementLinesRejected();
                 }
-                if (getLinesRejected() == 1)
-                    logBasic("WARNING: First length rejection. Column=" + failure.target
-                            + " limit=" + failure.limit + " actual=" + failure.actual);
                 return true;
             }
         }

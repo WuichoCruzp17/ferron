@@ -134,6 +134,20 @@ try {
             $count = @(Select-String -Path $log -SimpleMatch "requested=$mode selected=$mode ").Count
             if ($count -ne $(if ($mode -eq 'BULK') {30} else {6})) { throw "Unexpected mode count for $mode" }
         }
+        $summaries = @(Select-String -Path $log -SimpleMatch 'Ferron length validation received=')
+        if ($summaries.Count -ne $results.Count) { throw 'Expected one summary per step' }
+        $expected = @{
+            clean = 'Ferron length validation received=8 accepted=8 rejected=0 rejectionRate=0% firstFailures=[]'
+            mixed = 'WARNING: Ferron length validation received=8 accepted=5 rejected=3 rejectionRate=37.5% firstFailures=[first_name=2, last_name=1]'
+            all = 'WARNING: Ferron length validation received=8 accepted=0 rejected=8 rejectionRate=100% firstFailures=[first_name=7, last_name=1]'
+        }
+        for ($i=0; $i -lt $results.Count; $i++) {
+            $scenario = $results[$i].Split(',')[1]
+            $line = $summaries[$i].Line
+            if (!$line.EndsWith($expected[$scenario]) -or ($scenario -eq 'clean' -and $line.Contains('WARNING:'))) {
+                throw "Unexpected length summary for $($results[$i]): $line"
+            }
+        }
         $profiles = @(Select-String -Path $log -Pattern 'COPY committed=')
         $streams = @($results | Where-Object { $_ -like 'COPY*' })
         if ($profiles.Count -ne 24 -or $streams.Count -ne 24) { throw 'Missing COPY profiles' }

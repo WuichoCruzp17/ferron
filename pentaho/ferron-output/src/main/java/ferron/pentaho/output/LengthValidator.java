@@ -12,6 +12,7 @@ final class LengthValidator {
     private static final class Rule {
         final String target;
         final int index, limit;
+        long rejected;
         final ValueMetaInterface decoder;
 
         Rule(String target, int index, int limit, ValueMetaInterface field) {
@@ -53,6 +54,12 @@ final class LengthValidator {
 
     int size() { return rules.length; }
 
+    String summary(long received) {
+        LengthSummary summary = new LengthSummary();
+        for (Rule rule : rules) summary.add(rule.target, rule.rejected);
+        return summary.format(received);
+    }
+
     Failure firstFailure(Object[] row) throws KettleException {
         for (Rule rule : rules) {
             Object value = row[rule.index];
@@ -62,7 +69,10 @@ final class LengthValidator {
             String text = (String)value;
             if (text.length() <= rule.limit) continue;
             int actual = text.codePointCount(0, text.length());
-            if (actual > rule.limit) return new Failure(rule, actual);
+            if (actual > rule.limit) {
+                rule.rejected++;
+                return new Failure(rule, actual);
+            }
         }
         return null;
     }
