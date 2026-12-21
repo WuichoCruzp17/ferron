@@ -261,9 +261,11 @@ public class PostgresBench {
         }
         if (phase2311) xml = xml.replace("\"chunkSize\": 650", "\"chunkSize\": 800");
         if (Boolean.getBoolean("bench.phase2315")) {
+            String strategy = System.getProperty("bench.strategy");
             String flag = Boolean.getBoolean("bench.adaptive") ? "Y" : "N";
             xml = xml.replace("<type>TableOutput</type>", "<type>TableOutput</type>"
-                    + "<ferron_adaptive_batches>" + flag + "</ferron_adaptive_batches>");
+                    + "<ferron_adaptive_batches>" + flag + "</ferron_adaptive_batches>"
+                    + (strategy == null ? "" : "<ferron_adaptive_strategy>" + strategy + "</ferron_adaptive_strategy>"));
         }
         boolean truncate = plugin && Boolean.getBoolean("bench.truncate");
         if (truncate) {

@@ -19,9 +19,14 @@ param(
     [switch]$Phase2315,
     [switch]$Phase2317,
     [switch]$Phase2318,
+    [switch]$Phase2320,
     [switch]$TestTruncate
 )
 $ErrorActionPreference = 'Stop'
+if ($Phase2320) {
+    if ($Phase2318) { throw 'Choose one benchmark suite' }
+    $Phase2318 = $true
+}
 if ($Phase2318) {
     if ($Phase2317) { throw 'Choose one benchmark suite' }
     $Phase2317 = $true
@@ -159,6 +164,13 @@ try {
             $modes = @('ferron_10000') * 16 + @('duplicate','duplicate')
             $limits = @(10000) * 16 + @(1000,1000)
             $header += ',scenario,heap_mib'
+            if ($Phase2320) {
+                $width = 16
+                $strategies = @('OFF','MEMORY','LATENCY','BALANCED')
+                $modes = @('ferron_10000') * 32 + @('duplicate') * 4
+                $limits = @(10000) * 32 + @(1000) * 4
+                $header += ',strategy'
+            }
         }
         $header | Set-Content -Encoding Ascii "$dir/results.csv"
     } else {
@@ -179,13 +191,24 @@ try {
         $scenario = 'combined'
         if ($Phase2318) {
             $scenario = if ($run -le 16) { $cases[[int][Math]::Floor(($run-1)/2)] } else { 'rollback' }
+            if ($Phase2320) {
+                $scenario = if ($run -le 32) { $cases[[int][Math]::Floor(($run-1)/4)] } else { 'rollback' }
+                $index = ($run-1)%4
+                if ($run -gt 16 -and $run -le 32) { $index = 3-$index }
+                $strategy = $strategies[$index]
+            }
             $cap = if ($scenario -eq 'heap') { 256 } else { 2048 }
             $heap = "-Xmx${cap}m"
             $adaptive = $run -in 2,3,6,7,10,11,14,15,18
+            if ($Phase2320) {
+                $adaptive = $strategy -ne 'OFF'
+                Write-Output "Strategy=$strategy"
+            }
             Write-Output "Trial $run scenario=$scenario adaptive=$adaptive heap=$cap"
         }
         $opts = @($heap,"-Dbench.scenario=$scenario","-Dbench.stress=$Phase2317","-Dbench.phase2315=$Phase2315","-Dbench.adaptive=$adaptive","-Dbench.sendLimit=$limit","-Dbench.phase2312=$Phase2312","-Dbench.phase2311=$Phase2311","-Dbench.phase264=$Phase264","-Dbench.phase263=$Phase263","-Dbench.variant=$format","-Dbench.phase262=$Phase262","-Dbench.kib=$kib","-Dbench.truncate=$TestTruncate","-Dbench.phase261=$Phase261","-Dbench.phase26=$Phase26","-Dbench.phase21=$Phase21","-DKETTLE_HOME=$dir","-DKETTLE_PLUGIN_BASE_FOLDERS=$dir\plugins",'-cp',"$dir;$libs",
             'PostgresBench',$mode,$Rows,$dir,$marker,$run) | ForEach-Object { '"' + $_ + '"' }
+        if ($Phase2320) { $opts = @("-Dbench.strategy=$strategy") + $opts }
         $profile = $Phase264 -and $mode -eq "stream_10000"
         $java = Start-Process -FilePath "$JdkHome\bin\java.exe" -WindowStyle Hidden -PassThru -Wait:(!$profile) -ArgumentList $opts -RedirectStandardOutput $log -RedirectStandardError "$log.err"
         if ($profile) {
@@ -200,6 +223,9 @@ try {
         }
         if ($Phase2315) {
             $enabled = [bool](Select-String -Path $log -SimpleMatch 'Ferron adaptive JDBC batches enabled')
+            if ($Phase2320 -and $adaptive -and !(Select-String -Path $log -SimpleMatch "Strategy=$strategy.")) {
+                throw "Unexpected strategy in $log"
+            }
             if ($enabled -ne $adaptive) { throw 'Unexpected adaptive selection' }
             if ($mode -eq 'duplicate' -and !(Select-String -Path "$log.err",$log -Pattern 'SQLState=23505.*committed=0 rolledBack=4001')) {
                 throw 'Expected duplicate key rollback'
@@ -248,6 +274,7 @@ try {
             }
             if ($Phase2315) { $record += ",$adaptive" }
             if ($Phase2318) { $record += ",$scenario,$cap" }
+            if ($Phase2320) { $record += ",$strategy" }
             $record | Add-Content -Encoding Ascii "$dir/results.csv"
         }
         Write-Output $line

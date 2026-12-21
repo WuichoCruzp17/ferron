@@ -1,6 +1,6 @@
 # Ferron Database Output · Fase 22
 
-**Estado** - Fases 22.1 a 22.13 completadas. 22.14 en pruebas locales. 22.15 y 22.16 validadas con H2. 22.17 parcial (Windows y Pan en Ubuntu WSL). 22.18, 23.1, 23.2, 23.2.1, 23.2.2, 23.2.3, 23.2.4, 23.3, 23.4, 23.5, 23.6, 23.7, 23.8, 23.9 y 23.10 probadas en Windows con H2. 23.11, 23.12 y 23.13 probadas en Windows con PostgreSQL 17. 23.14 probada en Windows con H2. 23.15, 23.16, 23.17 y 23.18 probadas en Windows con PostgreSQL 17. 23.19 probada en Windows con H2.
+**Estado** - Fases 22.1 a 22.13 completadas. 22.14 en pruebas locales. 22.15 y 22.16 validadas con H2. 22.17 parcial (Windows y Pan en Ubuntu WSL). 22.18, 23.1, 23.2, 23.2.1, 23.2.2, 23.2.3, 23.2.4, 23.3, 23.4, 23.5, 23.6, 23.7, 23.8, 23.9 y 23.10 probadas en Windows con H2. 23.11, 23.12 y 23.13 probadas en Windows con PostgreSQL 17. 23.14 probada en Windows con H2. 23.15, 23.16, 23.17 y 23.18 probadas en Windows con PostgreSQL 17. 23.19 probada en Windows con H2. 23.20 probada en Windows con PostgreSQL 17.
 
 El objetivo es escribir filas de cualquier paso de Pentaho Data Integration (PDI) mediante una conexión configurada en Kettle. Una aplicación Java también podrá usar el motor de escritura sin instalar Pentaho. El primer caso será INSERT por lotes con JDBC. La compatibilidad con cada combinación de controlador, motor y plataforma se publicará después de probarla.
 
@@ -1011,7 +1011,46 @@ Solo se evalúan envíos completos. El mínimo es 128 filas o el máximo configu
 
 El XML y el repositorio de Pentaho guardan `ferron_adaptive_strategy`. Si falta, la casilla antigua `ferron_adaptive_batches` con valor Y activa BALANCED y N o ausencia activa OFF. Las versiones que solo leen la casilla interpretan MEMORY y LATENCY como BALANCED.
 
-En Windows pasaron 84 pruebas Maven y la integración con PDI 8.3, H2, CSV nativo, Ferron CSV y el diálogo SWT. Con 1 024 filas y tres envíos iniciales lentos simulados, OFF y MEMORY enviaron cuatro lotes de 256. LATENCY y BALANCED enviaron tres de 256 y dos de 128. Todos confirmaron las 1 024 filas. Queda pendiente comparar las estrategias bajo carga en PostgreSQL y validar el guardado en un repositorio externo.
+En Windows pasaron 84 pruebas Maven y la integración con PDI 8.3, H2, CSV nativo, Ferron CSV y el diálogo SWT. Con 1 024 filas y tres envíos iniciales lentos simulados, OFF y MEMORY enviaron cuatro lotes de 256. LATENCY y BALANCED enviaron tres de 256 y dos de 128. Todos confirmaron las 1 024 filas. La fase 23.20 compara las estrategias en PostgreSQL. Queda pendiente validar el guardado en un repositorio externo.
+
+## 23.20 Estrategias JDBC bajo carga en PostgreSQL 17
+
+[Resultados de las 32 cargas](benchmark/output-stress-23-20.csv). Windows, PDI 8.3, Java 8, PostgreSQL temporal local y Ferron Database Output en BATCH. Cada carga procesó dos millones de filas de customers.csv con FTB1, prefetch y bloques de 800. Se invirtió el orden en la segunda ronda. Los 64 millones de filas acumulados reprodujeron la huella de referencia en cada carga. Cada ejecución hizo 200 commits de 10 000 filas y generó entre 587,2 y 588,9 MB de WAL. Las cuatro pruebas adicionales de clave duplicada revirtieron 4 001 filas por estrategia y dejaron cero almacenadas.
+
+- baseline usa 2 048 MiB de heap máximo.
+- heap limita la JVM a 256 MiB.
+- latency añade esperas de 0, 20, 40 o 60 ms cada 10 000 filas mediante un trigger.
+- contention usa tres clientes que compiten por un bloqueo asesor de PostgreSQL.
+
+Las columnas R1 y R2 miden segundos por transformación. El rendimiento divide dos millones de filas entre el tiempo medio. Las últimas cuatro columnas promedian los envíos JDBC, el pico muestreado del heap de Java, el tiempo de recolección de basura y el percentil 95 de una consulta indexada de control en otra tabla durante la carga. El heap excluye la memoria del servidor PostgreSQL.
+
+| Escenario | Modo | R1 s | R2 s | Media s | Filas/s | Envíos | Heap MiB | GC ms | p95 µs |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| baseline | OFF | 28.101 | 36.872 | 32.4865 | 61564 | 200 | 667.3 | 241 | 462 |
+| baseline | MEMORY | 31.720 | 31.915 | 31.8175 | 62858 | 200 | 660.0 | 220 | 426 |
+| baseline | LATENCY | 28.047 | 27.907 | 27.9770 | 71487 | 397 | 650.7 | 235 | 453.5 |
+| baseline | BALANCED | 30.934 | 31.057 | 30.9955 | 64525 | 397 | 658.6 | 222.5 | 427.5 |
+| heap | OFF | 30.025 | 32.374 | 31.1995 | 64104 | 200 | 196.0 | 2237.5 | 469 |
+| heap | MEMORY | 30.532 | 32.872 | 31.7020 | 63088 | 200 | 201.5 | 2314 | 463 |
+| heap | LATENCY | 31.133 | 30.305 | 30.7190 | 65106 | 397 | 198.9 | 1892.5 | 456 |
+| heap | BALANCED | 32.091 | 32.323 | 32.2070 | 62098 | 397 | 193.6 | 1888 | 433 |
+| latency | OFF | 37.754 | 39.555 | 38.6545 | 51740 | 200 | 600.2 | 267.5 | 392 |
+| latency | MEMORY | 37.925 | 38.781 | 38.3530 | 52147 | 200 | 662.8 | 247.5 | 456.5 |
+| latency | LATENCY | 40.023 | 41.638 | 40.8305 | 48983 | 397 | 654.6 | 248 | 414 |
+| latency | BALANCED | 38.315 | 41.280 | 39.7975 | 50254 | 397 | 661.7 | 249.5 | 420.5 |
+| contention | OFF | 38.947 | 39.714 | 39.3305 | 50851 | 200 | 664.6 | 258 | 389 |
+| contention | MEMORY | 45.056 | 39.221 | 42.1385 | 47463 | 200 | 647.7 | 251 | 389 |
+| contention | LATENCY | 40.163 | 41.674 | 40.9185 | 48878 | 397 | 666.3 | 254.5 | 383 |
+| contention | BALANCED | 38.419 | 42.647 | 40.5330 | 49343 | 397 | 651.9 | 250 | 375.5 |
+
+Mantener OFF como valor inicial. LATENCY obtuvo el menor tiempo medio en baseline y heap, pero con demoras inducidas tardó un 5,6 % más que OFF. MEMORY mantuvo los mismos 200 envíos que OFF en todas las cargas. BALANCED redujo el tiempo medio de GC un 15,6 % con heap limitado frente a OFF, aunque la transformación tardó un 3,2 % más. Con dos rondas por combinación y variación entre ejecuciones, conviene repetir con la carga real antes de cambiar la configuración.
+
+Para reproducir en Windows con los plugins compilados, ejecutar desde la raíz y sustituir la ruta del segundo comando por el directorio indicado en el registro.
+
+```powershell
+.\scripts\pdi\postgres.ps1 -Csv docs/customers.csv -Phase2320 -ExpectedDigest 'AAJl1ReRlW073kKTQdBgnSvqQxBkSqajLQCjkUsSQHE='
+py -3.12 scripts/pdi/export_stress.py target/ferron_ID
+```
 
 ## Revisión antes de cerrar cada fase
 

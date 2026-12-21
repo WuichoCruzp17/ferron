@@ -38,15 +38,17 @@ def metrics(folder, index, row):
 def export(folder):
     with (folder / "results.csv").open() as stream:
         rows = list(csv.DictReader(stream))
-    expected = {(case, flag, str(i)) for case in CASES for flag in ("False", "True") for i in (1, 2)}
+    key = "strategy" if rows and "strategy" in rows[0] else "adaptive"
+    flags = ("OFF", "MEMORY", "LATENCY", "BALANCED") if key == "strategy" else ("False", "True")
+    expected = {(case, flag, str(i)) for case in CASES for flag in flags for i in (1, 2)}
     if len(rows) != len(expected) or len({r["sha256_base64"] for r in rows}) != 1:
         raise ValueError("Incomplete matrix or inconsistent destination hashes")
     for i, row in enumerate(rows, 1):
-        expected.remove((row["scenario"], row["adaptive"], row["round"]))
+        expected.remove((row["scenario"], row[key], row["round"]))
         if int(row["commits"]) != math.ceil(int(row["rows"]) / 10000):
             raise ValueError(f"Unexpected transaction count in trial {i}")
         metrics(folder, i, row)
-    for i in (17, 18):
+    for i in range(len(rows) + 1, len(rows) + len(flags) + 1):
         log = (folder / f"duplicate-{i}.log").read_text(encoding="utf8", errors="replace")
         if "ROLLBACK duplicate stored=0" not in log:
             raise ValueError(f"Missing rollback verification for trial {i}")
