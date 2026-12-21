@@ -216,7 +216,15 @@ See [how to read the results](docs/native.md#reading-the-results) and
 
 ## Pentaho Data Integration
 
-**Ferron Database Output** is a separate Pentaho plugin. In phase 24.2, Spoon displays JDBC types and text lengths and saves per-column validation settings. Row rejection starts in phase 24.3. See the [roadmap and validation flow](docs/database-output-roadmap.md#flujo-previsto) (Spanish).
+**Ferron Database Output** is a separate Pentaho plugin. Since phase 24.3, enabling field length validation discards a row at the first overlong selected string. Review settings saved in 24.2 before upgrading. Rejected rows are counted but not yet routed to an error stream. See the [roadmap and validation flow](docs/database-output-roadmap.md#flujo-previsto) (Spanish).
+
+Close Spoon and stop any jobs using Ferron Output. From the repository root, run the [installer](install-ferron-output.sh) in Git Bash on Windows or Bash on Linux/macOS with `unzip` installed.
+
+```bash
+bash install-ferron-output.sh
+```
+
+Windows defaults to `C:/data-integration`. For any other location, set `PDI_HOME`, for example `PDI_HOME="/opt/data-integration" bash install-ferron-output.sh`. The script uses `target/pdi-output/ferron-output.zip` or a ZIP path passed as its first argument. It checks the package, moves the current output plugin to a unique directory under `PDI_HOME/backups`, and installs the replacement. It attempts to restore the previous version if the replacement fails. Keep the printed backup path. To revert manually with Spoon closed, move the new folder outside `plugins` and move the backup back to `plugins/ferron-output`. Ferron CSV Input is left untouched.
 
 **Ferron CSV Input** is an input step for Spoon and Pan. It reads and validates a local CSV
 through the worker and emits typed PDI rows with batch ID, sequence, action, source line and

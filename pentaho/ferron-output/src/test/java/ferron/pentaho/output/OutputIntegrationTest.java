@@ -121,6 +121,7 @@ public class OutputIntegrationTest {
             throw new AssertionError("Truncate flag lost");
         if (!Boolean.getBoolean("test.ui") && !Boolean.getBoolean("test.platform")) {
             String strategyXml = saved.getXML();
+            verifyLengthFilter(sql, file, strategyXml);
             String legacy = strategyXml.replace("<ferron_adaptive_strategy>OFF</ferron_adaptive_strategy>", "");
             for (String flag : new String[]{"N","Y"}) {
                 Files.write(file, legacy.replace("<ferron_adaptive_batches>N", "<ferron_adaptive_batches>" + flag)
@@ -140,6 +141,52 @@ public class OutputIntegrationTest {
             verifyRows(sql, saved, loaded.truncateTable());
         }
         System.out.println((ferron ? "Ferron" : "Native") + " CSV roundtrip passed");
+    }
+
+    private static void verifyLengthFilter(Statement sql, Path file, String xml) throws Exception {
+        String enabled = xml.replaceFirst("(?s)<ferron_length_validation>.*?</ferron_length_validation>",
+                "<ferron_length_validation><enabled>Y</enabled><target>LABEL</target></ferron_length_validation>");
+        for (String mode : new String[]{"JDBC","BATCH"}) {
+            Files.write(file, enabled.replace("<ferron_write_mode>AUTO", "<ferron_write_mode>" + mode).getBytes(UTF_8));
+            TransMeta meta = new TransMeta(file.toString());
+            TableOutputMeta output = (TableOutputMeta)meta.findStep("Valid rows").getStepMetaInterface();
+            if (!output.getXML().contains("<target>LABEL</target>")) throw new AssertionError("Missing selected column");
+            output.setTableName("NARROW_ITEMS");
+            output.setTruncateTable(true);
+            sql.execute("DROP TABLE IF EXISTS NARROW_ITEMS");
+            sql.execute("CREATE TABLE NARROW_ITEMS(ID INTEGER PRIMARY KEY, LABEL VARCHAR(1))");
+            sql.execute("INSERT INTO NARROW_ITEMS VALUES (99,'Z')");
+            Trans run = new Trans(meta);
+            run.setVariable("FERRON_OUTPUT_RANGE_COPY", "true");
+            run.execute(null);
+            run.waitUntilFinished();
+            if (run.getErrors()!=0 || run.findRunThread("Valid rows").getLinesRejected()!=1
+                    || run.findRunThread("Valid rows").getLinesOutput()!=2)
+                throw new AssertionError("Unexpected length counters in " + mode);
+            try (ResultSet rs = sql.executeQuery("SELECT ID,LABEL FROM NARROW_ITEMS ORDER BY ID")) {
+                if (!rs.next() || rs.getInt(1)!=1 || !"A".equals(rs.getString(2))
+                        || !rs.next() || rs.getInt(1)!=3 || !"C".equals(rs.getString(2)) || rs.next())
+                    throw new AssertionError("Valid rows lost in " + mode);
+            }
+
+            Path csv = file.resolveSibling("customers.csv");
+            byte[] original = Files.readAllBytes(csv);
+            try {
+                Files.write(csv, ("id,name,balance,active\n1,AA,1,true\n2,BB,2,true\n3,CC,3,true\n").getBytes(UTF_8));
+                Trans rejected = new Trans(meta);
+                rejected.execute(null);
+                rejected.waitUntilFinished();
+                if (rejected.getErrors()!=0 || rejected.findRunThread("Valid rows").getLinesRejected()!=3
+                        || rejected.findRunThread("Valid rows").getLinesOutput()!=0)
+                    throw new AssertionError("Expected three rejections in " + mode);
+                try (ResultSet rs = sql.executeQuery("SELECT COUNT(*), SUM(ID) FROM NARROW_ITEMS")) {
+                    if (!rs.next() || rs.getInt(1)!=2 || rs.getInt(2)!=4)
+                        throw new AssertionError("All-invalid input truncated destination");
+                }
+            } finally {
+                Files.write(csv, original);
+            }
+        }
     }
 
     private static void verifyRows(Statement sql, TransMeta saved, boolean truncate) throws Exception {

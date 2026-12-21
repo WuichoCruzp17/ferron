@@ -37,6 +37,10 @@ public final class PdiWriteSession implements AutoCloseable, WriteStrategy {
         return openSession(trans, variables, partition, reference, batchSize, types, null, null);
     }
 
+    private DestinationColumn[] lengthColumns;
+
+    DestinationColumn[] lengthColumns() { return lengthColumns; }
+
     static PdiWriteSession openMapped(Trans trans, VariableSpace variables, String partition,
             FerronOutputMeta step, int batchSize, String schema, String table,
             org.pentaho.di.core.row.ValueMetaInterface[] fields) throws KettleException {
@@ -79,8 +83,15 @@ public final class PdiWriteSession implements AutoCloseable, WriteStrategy {
             Connection connection = db.getConnection();
             if (connection == null || connection.getAutoCommit() == shared)
                 throw new SQLException("Unexpected transaction mode");
-            if (lookup != null) types = lookup.resolve(connection, step.cache, step.truncateTable());
+            DestinationColumn[] columns = null;
+            if (lookup != null && step.lengths.enabled && !step.lengths.targets.isEmpty()) {
+                columns = lookup.resolveColumns(connection, step.cache, step.truncateTable());
+                for (int i = 0; i < columns.length; i++) types[i] = columns[i].type;
+            } else if (lookup != null) {
+                types = lookup.resolve(connection, step.cache, step.truncateTable());
+            }
             PdiWriteSession session = new PdiWriteSession(db, new JdbcBatchWriter(connection, batchSize, types), shared);
+            session.lengthColumns = columns;
             session.sqlTypes = types.clone();
             session.batchSize = batchSize;
             return session;

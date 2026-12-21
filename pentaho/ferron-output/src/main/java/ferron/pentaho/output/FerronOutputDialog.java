@@ -402,7 +402,7 @@ public final class FerronOutputDialog extends BaseStepDialog implements StepDial
         });
         new Label(shell, SWT.NONE);
         Label hint = new Label(shell, SWT.WRAP);
-        hint.setText("Get fields resets mappings. Length settings are saved only. This version does not reject rows.");
+        hint.setText("Get fields resets mappings. The first overlong selected string rejects the entire row.");
         hint.setLayoutData(new GridData(SWT.FILL, SWT.CENTER, true, false, 3, 1));
         mapping = new Table(shell, SWT.BORDER | SWT.FULL_SELECTION | SWT.V_SCROLL | SWT.H_SCROLL);
         mapping.setHeaderVisible(true);

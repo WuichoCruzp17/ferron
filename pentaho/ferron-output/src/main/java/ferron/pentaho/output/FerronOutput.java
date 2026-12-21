@@ -16,6 +16,7 @@ import org.pentaho.di.trans.step.*;
 public final class FerronOutput extends BaseStep implements StepInterface {
     private List<Object[]> pending = new ArrayList<>();
     private JdbcRows jdbcRows;
+    private LengthValidator lengths;
     private int copyOffset = -1;
     private BatchProfile profile;
     private InputQueueProfile inputProfile;
@@ -52,11 +53,18 @@ public final class FerronOutput extends BaseStep implements StepInterface {
         if (source == null || target == null || source.length != target.length || source.length == 0)
             throw new KettleException("Map at least one field");
         operation = m.operation;
+        Set<String> selected = m.lengths.targets;
         if (operation != Operation.INSERT) {
             if (m.truncateTable() || m.mode == WriteSelection.Mode.BULK || !m.commitRows.isEmpty()
                     || m.binaryCopy || m.doubleBuffer)
                 throw new KettleException("Truncate, BULK and COPY options require INSERT");
-            try { KeySql.validate(operation, m.keys, Arrays.asList(target)); }
+            try {
+                Set<String> keys = KeySql.validate(operation, m.keys, Arrays.asList(target));
+                if (operation == Operation.DELETE && m.lengths.enabled) {
+                    selected = new HashSet<>(selected);
+                    selected.retainAll(keys);
+                }
+            }
             catch (IllegalArgumentException e) { throw new KettleException(e.getMessage()); }
         }
         indexes = new int[source.length];
@@ -78,6 +86,13 @@ public final class FerronOutput extends BaseStep implements StepInterface {
         decode = Arrays.copyOf(encoded, count);
         session = PdiWriteSession.openMapped(getTrans(), this, getPartitionID(),
                 m, size, schema, table, fields);
+        if (session.lengthColumns() != null) {
+            lengths = LengthValidator.prepare(selected, session.lengthColumns(), indexes, fields);
+            int active = lengths == null ? 0 : lengths.size();
+            if (active < selected.size())
+                logBasic("WARNING: Ferron length checks active=" + active + " selected=" + selected.size()
+                        + ". Check string input types and destination lengths.");
+        }
         executor = new WriteExecutor(session);
         catalog = session.catalog();
         plan = new WritePlan(schema == null || schema.isEmpty() ? null : schema,
@@ -157,6 +172,8 @@ public final class FerronOutput extends BaseStep implements StepInterface {
         if (row == null) {
             if (!isStopped() && getTrans().getErrors() == 0) {
                 flush();
+                if (lengths != null && getLinesRejected() > 0)
+                    logBasic("WARNING: Ferron length validation rejected=" + getLinesRejected());
                 if (profile != null) logBasic("Ferron BATCH profile " + profile + " " + inputProfile);
                 if (stream != null) streamRows(true);
             } else if (stream != null) {
@@ -168,6 +185,16 @@ public final class FerronOutput extends BaseStep implements StepInterface {
         }
         if (session == null) begin((FerronOutputMeta) meta);
         long start = profile == null ? 0 : System.nanoTime();
+        if (lengths != null) {
+            LengthValidator.Failure failure = lengths.firstFailure(row);
+            if (failure != null) {
+                incrementLinesRejected();
+                if (getLinesRejected() == 1)
+                    logBasic("WARNING: First length rejection. Column=" + failure.target
+                            + " limit=" + failure.limit + " actual=" + failure.actual);
+                return true;
+            }
+        }
         if (copyOffset >= 0) {
             jdbcRows.copyFrom(row, copyOffset);
         } else {

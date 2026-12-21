@@ -48,6 +48,8 @@ with tempfile.TemporaryDirectory(dir=out) as tmp:
                    cwd=work, check=True, timeout=30)
     subprocess.run([jdk / "java", "-cp", cp, "ferron.pentaho.output.JdbcRowsTest"],
                    cwd=work, check=True, timeout=30)
+    subprocess.run([jdk / "java", "-cp", cp, "ferron.pentaho.output.LengthValidatorTest"],
+                   cwd=work, check=True, timeout=30)
     package = plugins / "ferron-output"
     (package / "lib").mkdir(parents=True)
     for dependency in jars:
