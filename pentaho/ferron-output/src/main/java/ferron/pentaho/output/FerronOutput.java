@@ -86,12 +86,12 @@ public final class FerronOutput extends BaseStep implements StepInterface {
         decode = Arrays.copyOf(encoded, count);
         session = PdiWriteSession.openMapped(getTrans(), this, getPartitionID(),
                 m, size, schema, table, fields);
-        if (session.lengthColumns() != null) {
-            lengths = LengthValidator.prepare(selected, session.lengthColumns(), indexes, fields);
+        if (session.textLimits() != null) {
+            lengths = LengthValidator.prepare(selected, target, session.textLimits(), indexes, fields);
             int active = lengths == null ? 0 : lengths.size();
             if (active < selected.size())
                 logBasic("WARNING: Ferron length checks active=" + active + " selected=" + selected.size()
-                        + ". Check string input types and destination lengths.");
+                        + ". Check string inputs, destination lengths and supported measurement units.");
         }
         executor = new WriteExecutor(session);
         catalog = session.catalog();
@@ -193,7 +193,7 @@ public final class FerronOutput extends BaseStep implements StepInterface {
                 if (getStepMeta().isDoingErrorHandling()) {
                     // PDI counts the rejection and applies the configured error thresholds.
                     putError(getInputRowMeta(), row, 1L,
-                            "Field length exceeded: limit=" + failure.limit + " actual=" + failure.actual,
+                            "Field length exceeded: limit=" + failure.limit + " actual=" + failure.actual + " unit=" + failure.unit,
                             failure.target, "FERRON_LENGTH_EXCEEDED");
                 } else {
                     incrementLinesRejected();

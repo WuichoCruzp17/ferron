@@ -243,7 +243,7 @@ public class OutputIntegrationTest {
                 || fields.getInteger(row, "error_count", -1L)!=1L
                 || !"LABEL".equals(fields.getString(row, "error_column", null))
                 || !"FERRON_LENGTH_EXCEEDED".equals(fields.getString(row, "error_code", null))
-                || !"Field length exceeded: limit=1 actual=8".equals(fields.getString(row, "error_description", null)))
+                || !"Field length exceeded: limit=1 actual=8 unit=UTF16_UNITS".equals(fields.getString(row, "error_description", null)))
             throw new AssertionError("Incorrect rejected row in " + mode);
         try (ResultSet rs = sql.executeQuery("SELECT COUNT(*), SUM(ID) FROM NARROW_ITEMS")) {
             if (!rs.next() || rs.getInt(1)!=2 || rs.getInt(2)!=4) throw new AssertionError("Incorrect destination");

@@ -37,9 +37,9 @@ public final class PdiWriteSession implements AutoCloseable, WriteStrategy {
         return openSession(trans, variables, partition, reference, batchSize, types, null, null);
     }
 
-    private DestinationColumn[] lengthColumns;
+    private TextLimit[] textLimits;
 
-    DestinationColumn[] lengthColumns() { return lengthColumns; }
+    TextLimit[] textLimits() { return textLimits; }
 
     static PdiWriteSession openMapped(Trans trans, VariableSpace variables, String partition,
             FerronOutputMeta step, int batchSize, String schema, String table,
@@ -83,15 +83,16 @@ public final class PdiWriteSession implements AutoCloseable, WriteStrategy {
             Connection connection = db.getConnection();
             if (connection == null || connection.getAutoCommit() == shared)
                 throw new SQLException("Unexpected transaction mode");
-            DestinationColumn[] columns = null;
+            TextLimit[] limits = null;
             if (lookup != null && step.lengths.enabled && !step.lengths.targets.isEmpty()) {
-                columns = lookup.resolveColumns(connection, step.cache, step.truncateTable());
+                DestinationColumn[] columns = lookup.resolveColumns(connection, step.cache, step.truncateTable());
+                limits = lookup.textLimits(connection, columns);
                 for (int i = 0; i < columns.length; i++) types[i] = columns[i].type;
             } else if (lookup != null) {
                 types = lookup.resolve(connection, step.cache, step.truncateTable());
             }
             PdiWriteSession session = new PdiWriteSession(db, new JdbcBatchWriter(connection, batchSize, types), shared);
-            session.lengthColumns = columns;
+            session.textLimits = limits;
             session.sqlTypes = types.clone();
             session.batchSize = batchSize;
             return session;

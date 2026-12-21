@@ -2,7 +2,6 @@ package ferron.pentaho.output;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.OptionalInt;
 import java.util.Set;
 import org.pentaho.di.core.exception.KettleException;
 import org.pentaho.di.core.row.ValueMetaInterface;
@@ -11,11 +10,12 @@ import org.pentaho.di.core.row.ValueMetaInterface;
 final class LengthValidator {
     private static final class Rule {
         final String target;
-        final int index, limit;
+        final int index;
+        final TextLimit limit;
         long rejected;
         final ValueMetaInterface decoder;
 
-        Rule(String target, int index, int limit, ValueMetaInterface field) {
+        Rule(String target, int index, TextLimit limit, ValueMetaInterface field) {
             this.target = target;
             this.index = index;
             this.limit = limit;
@@ -25,11 +25,14 @@ final class LengthValidator {
 
     static final class Failure {
         final String target;
-        final int limit, actual;
+        final int limit;
+        final long actual;
+        final TextLimit.Unit unit;
 
-        Failure(Rule rule, int actual) {
+        Failure(Rule rule, long actual) {
             target = rule.target;
-            limit = rule.limit;
+            limit = rule.limit.maximum;
+            unit = rule.limit.unit;
             this.actual = actual;
         }
     }
@@ -40,14 +43,12 @@ final class LengthValidator {
         this.rules = rules.toArray(new Rule[0]);
     }
 
-    static LengthValidator prepare(Set<String> selected, DestinationColumn[] columns,
+    static LengthValidator prepare(Set<String> selected, String[] targets, TextLimit[] limits,
                                    int[] indexes, ValueMetaInterface[] fields) {
         List<Rule> rules = new ArrayList<>();
-        for (int i = 0; i < columns.length; i++) {
-            DestinationColumn column = columns[i];
-            if (!selected.contains(column.name) || fields[i].getType() != ValueMetaInterface.TYPE_STRING) continue;
-            OptionalInt limit = column.textLength();
-            if (limit.isPresent()) rules.add(new Rule(column.name, indexes[i], limit.getAsInt(), fields[i]));
+        for (int i = 0; i < targets.length; i++) {
+            if (limits[i] != null && selected.contains(targets[i]) && fields[i].getType() == ValueMetaInterface.TYPE_STRING)
+                rules.add(new Rule(targets[i], indexes[i], limits[i], fields[i]));
         }
         return rules.isEmpty() ? null : new LengthValidator(rules);
     }
@@ -66,10 +67,8 @@ final class LengthValidator {
             if (value == null) continue;
             if (rule.decoder != null) value = rule.decoder.convertToNormalStorageType(value);
             if (value == null) continue;
-            String text = (String)value;
-            if (text.length() <= rule.limit) continue;
-            int actual = text.codePointCount(0, text.length());
-            if (actual > rule.limit) {
+            long actual = rule.limit.excessLength((String)value);
+            if (actual > 0) {
                 rule.rejected++;
                 return new Failure(rule, actual);
             }

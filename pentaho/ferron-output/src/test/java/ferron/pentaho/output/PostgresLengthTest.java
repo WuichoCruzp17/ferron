@@ -14,6 +14,8 @@ import org.pentaho.di.trans.steps.dummytrans.DummyTransMeta;
 public final class PostgresLengthTest {
     private static final String WRITE = "Write customers";
     private static final String TABLE = "length_items";
+    private static final String EXACT = "\u00e9\u6771\uD83D\uDE00"; // three code points, four UTF-16 units
+    private static final String OVER = EXACT + "X";
     private static final String HEADER = "Index,Customer Id,First Name,Last Name,Company,City,Country,"
             + "Phone 1,Phone 2,Email,Subscription Date,Website\n";
 
@@ -55,7 +57,8 @@ public final class PostgresLengthTest {
         for (int i = 1; i <= 8; i++) {
             boolean bad = scenario.equals("all") || (scenario.equals("mixed") && (i == 1 || i == 4 || i == 8));
             (bad ? invalid : accepted).add(i);
-            csv.append(i).append(",C").append(i).append(bad ? (i == 4 ? ",Ada,Long" : ",Long,Long") : ",Ada,Lee")
+            csv.append(i).append(",C").append(i).append(',').append(bad && i != 4 ? OVER : EXACT)
+               .append(',').append(bad ? OVER : "Lee")
                .append(",Acme,City,MX,111,222,a@example.org,2024-02-29,example.org\n");
         }
         Files.write(dir.resolve("length.csv"), csv.toString().getBytes(UTF_8));
@@ -89,7 +92,7 @@ public final class PostgresLengthTest {
                 int id = rs.getInt(1);
                 stored.add(id);
                 check(id==0 ? "seed".equals(rs.getString(2)) : ("C"+id).equals(rs.getString(2))
-                        && "Ada".equals(rs.getString(3)) && "Lee".equals(rs.getString(4)), "Changed row");
+                        && EXACT.equals(rs.getString(3)) && "Lee".equals(rs.getString(4)), "Changed row");
             }
         }
         check(stored.equals(accepted.isEmpty() ? Collections.singletonList(0) : accepted), "Stored rows " + stored);

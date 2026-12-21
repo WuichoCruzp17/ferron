@@ -147,6 +147,10 @@ final class TableMetadataCache {
             return new TableMetadataCache(true, validate, signature(c, columns), columns);
         }
 
+        TextLimit[] textLimits(Connection c, DestinationColumn[] columns) throws SQLException {
+            return TextLimits.resolve(c, schema, table, columns);
+        }
+
         DestinationColumn[] resolveColumns(Connection c, TableMetadataCache cache, boolean truncate) throws SQLException {
             if (!matches(c, cache)) return capture(c, false).columns;
             return checked(c, cache, truncate).clone();

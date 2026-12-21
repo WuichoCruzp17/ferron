@@ -1,7 +1,6 @@
 package ferron.pentaho.output;
 
 import java.lang.reflect.Proxy;
-import java.sql.Types;
 import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.Set;
@@ -28,14 +27,20 @@ public final class LengthValidatorTest {
                         default: throw new AssertionError(method.getName());
                     }
                 });
-        DestinationColumn[] columns = {
-            new DestinationColumn("A", "VARCHAR", Types.VARCHAR, 2, 0, 1),
-            new DestinationColumn("B", "CHAR", Types.CHAR, 1, 0, 1)
-        };
+        String emoji = "\uD83D\uDE00";
+        TextLimit utf8 = TextLimits.oracleLimit("B", 4, 4, "AL32UTF8");
+        check(utf8.excessLength(emoji) == 0 && utf8.excessLength(emoji + "a") == 5);
+        check(utf8.excessLength("\u00e9\u00e9")==0 && utf8.excessLength("\u00e9\u6771")==5);
+        check(TextLimits.oracleLimit("C", 1, 4, "AL32UTF8").excessLength(emoji)==0);
+        check(TextLimits.oracleLimit("B", 5, 5, "UNKNOWN")==null);
+        check(new TextLimit(1, TextLimit.Unit.UTF16_UNITS).excessLength(emoji)==2);
+        check(new TextLimit(1, TextLimit.Unit.CODE_POINTS).excessLength("e\u0301")==2);
+        String[] targets = {"A","B"};
+        TextLimit[] limits = {new TextLimit(2, TextLimit.Unit.CODE_POINTS), new TextLimit(1, TextLimit.Unit.CODE_POINTS)};
         int[] indexes = {1, 0};
         ValueMetaInterface[] fields = {new ValueMetaString("a"), lazy};
         Set<String> selected = new LinkedHashSet<>(Arrays.asList("B", "A"));
-        LengthValidator validator = LengthValidator.prepare(selected, columns, indexes, fields);
+        LengthValidator validator = LengthValidator.prepare(selected, targets, limits, indexes, fields);
         byte[] bad = {65, 66};
         LengthValidator.Failure failure = validator.firstFailure(new Object[]{bad, "abc"});
         check(reads.get() == 0 && failure.target.equals("A") && failure.actual == 3 && failure.limit == 2);
@@ -58,10 +63,10 @@ public final class LengthValidatorTest {
         summary.add("big", 3000000000L);
         check(summary.format(6000000030L).contains("rejected=3000000015 rejectionRate=50%"));
         selected.remove("B");
-        check(LengthValidator.prepare(selected, columns, indexes, fields)
+        check(LengthValidator.prepare(selected, targets, limits, indexes, fields)
                 .firstFailure(new Object[]{bad, ""}) == null && reads.get() == 2);
         selected.clear();
-        check(LengthValidator.prepare(selected, columns, indexes, fields) == null);
+        check(LengthValidator.prepare(selected, targets, limits, indexes, fields) == null);
         System.out.println("Fail-fast length validation passed");
     }
 }
