@@ -23,7 +23,8 @@ param(
     [switch]$Phase2322,
     [switch]$RollbackOnly2322,
     [switch]$TestTruncate,
-    [switch]$Phase245
+    [switch]$Phase245,
+    [switch]$Phase248
 )
 $ErrorActionPreference = 'Stop'
 if ($RollbackOnly2322) { $Phase2322 = $true }
@@ -73,6 +74,10 @@ if ($Phase245) {
     if (!$Csv) { throw 'Specify -Csv for this benchmark' }
     $csvPath = (Resolve-Path -LiteralPath $Csv).Path
 }
+if ($Phase248) {
+    if ($Phase245 -or $Phase21 -or $Smoke -or $Finalists) { throw 'Run Phase248 alone with -Csv' }
+    $Phase26 = $true
+}
 Push-Location "$PSScriptRoot\..\.."
 $marker = 'ferron_' + [guid]::NewGuid().ToString('N')
 $dir = "$pwd\target\$marker"
@@ -86,7 +91,12 @@ try {
     if ($Phase26) {
         Expand-Archive -LiteralPath target/pdi-output/ferron-output.zip -DestinationPath "$dir\plugins"
     }
-    $source = if ($Phase245) {
+    $source = if ($Phase245 -or $Phase248) {
+        if ($Phase248) {
+            py -3.12 -B "$PSScriptRoot/length_samples.py" $dir $csvPath
+            if ($LASTEXITCODE) { throw 'Cannot prepare length samples' }
+        }
+        "pentaho/ferron-output/src/test/java/ferron/pentaho/output/PostgresLengthBenchmark.java"
         $csvPath = "$dir\length.csv"
         "pentaho/ferron-output/src/test/java/ferron/pentaho/output/PostgresLengthTest.java"
     } else { "$PSScriptRoot\PostgresBench.java" }
@@ -124,6 +134,19 @@ try {
     & "$PgBin\pg_ctl.exe" -D $data -l "$dir\server.log" -o "-h 127.0.0.1 -p $port -c cluster_name=$marker" -w start
     if ($LASTEXITCODE) { throw 'Server start failed' }
     $started = $true
+    if ($Phase248) {
+        $log = "$dir/performance.log"
+        & "$JdkHome\bin\java.exe" -Xmx2048m "-Dbench.lengthPerformance=true" "-DKETTLE_HOME=$dir" "-DKETTLE_PLUGIN_BASE_FOLDERS=$dir/plugins" -cp "$dir;$libs" ferron.pentaho.output.PostgresLengthTest $dir $marker > $log
+        if ($LASTEXITCODE) { Get-Content $log -Tail 10; throw 'Length performance failed' }
+        if (@(Import-Csv "$dir/length-performance.csv").Count -ne 30 -or
+            @(Select-String -Path $log -SimpleMatch 'requested=BATCH selected=BATCH').Count -ne 16 -or
+            @(Select-String -Path $log -SimpleMatch 'format=BINARY').Count -ne 16 -or
+            @(Select-String -Path $log -SimpleMatch 'Ferron length validation received=').Count -ne 24) {
+            throw 'Incomplete length measurements'
+        }
+        Write-Output 'Passed 30 measurements and 2 warmups'
+        return
+    }
     if ($Phase245) {
         $log = "$dir/length.log"
         & "$JdkHome\bin\java.exe" "-DKETTLE_HOME=$dir" "-DKETTLE_PLUGIN_BASE_FOLDERS=$dir\plugins" -cp "$dir;$libs" ferron.pentaho.output.PostgresLengthTest $dir $marker > $log
@@ -401,6 +424,12 @@ try {
             if ($resolved -eq "$pwd\target\$marker\data" -and !(Test-Path "$resolved\postmaster.pid")) {
                 Remove-Item -LiteralPath $resolved -Recurse -Force
             }
+        }
+    }
+    if ($Phase248) {
+        foreach ($percent in 0,1,10) {
+            $samplePath = "$dir/sample-$percent.csv"
+            if (Test-Path -LiteralPath $samplePath) { Remove-Item -LiteralPath $samplePath }
         }
     }
     if ($Phase2322 -and (Test-Path -LiteralPath "$dir/sample.csv")) {

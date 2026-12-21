@@ -23,7 +23,7 @@ public final class PostgresLengthTest {
         if (!condition) throw new AssertionError(message);
     }
 
-    private static void route(TransMeta meta) {
+    static void route(TransMeta meta) {
         StepMeta writer = meta.findStep(WRITE);
         StepMeta sink = new StepMeta("Dummy", "Errors", new DummyTransMeta());
         meta.addStep(sink);
@@ -116,6 +116,10 @@ public final class PostgresLengthTest {
              Statement stmt = db.createStatement()) {
             try (ResultSet rs = stmt.executeQuery("SHOW cluster_name")) {
                 check(rs.next() && marker.equals(rs.getString(1)), "Unexpected cluster");
+            }
+            if (Boolean.getBoolean("bench.lengthPerformance")) {
+                PostgresLengthBenchmark.run(stmt, dir, url, template, ddl);
+                return;
             }
             stmt.execute(ddl);
             for (String variant : new String[]{"JDBC","BATCH","BULK","COPY","COPY_window","COPY_binary","COPY_binary_double"})
