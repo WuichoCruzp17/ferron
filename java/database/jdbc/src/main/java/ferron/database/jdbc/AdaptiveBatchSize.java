@@ -2,8 +2,7 @@ package ferron.database.jdbc;
 
 /** Per-writer feedback. The transaction size and the number of pending PDI rows never change. */
 final class AdaptiveBatchSize {
-    private static final long SLOW_NS = 100_000_000L;
-    private static final long FAST_NS = 40_000_000L;
+    private final BatchLatency latency;
     private static final int LATENCY_STREAK = 3;
     private static final int PRESSURE_STREAK = 2;
     private static final int SETTLING_SENDS = 4;
@@ -19,6 +18,7 @@ final class AdaptiveBatchSize {
 
     AdaptiveBatchSize(int maximum, AdaptiveStrategy strategy) {
         this.strategy = strategy;
+        latency = strategy.latency ? new BatchLatency() : null;
         this.maximum = current = maximum;
     }
 
@@ -62,8 +62,12 @@ final class AdaptiveBatchSize {
             settling--;
             return;
         }
-        slow = strategy.latency && elapsedNs >= SLOW_NS ? slow + 1 : 0;
-        fast = current < maximum && (!strategy.latency || elapsedNs <= FAST_NS)
+        if (latency != null && !latency.ready(elapsedNs, current)) return;
+        slow = latency != null && latency.slow(elapsedNs, current) ? slow + 1 : 0;
+        if (latency != null && slow == 0 && pressure == 0 && current == maximum) {
+            latency.learn(elapsedNs, current);
+        }
+        fast = current < maximum && (latency == null || latency.recovered(elapsedNs, current))
                 && (!strategy.memory || usedHeap < maxHeap - maxHeap / 4)
                 ? fast + 1 : 0;
         if (slow >= LATENCY_STREAK) shrink();

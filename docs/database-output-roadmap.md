@@ -1,6 +1,6 @@
 # Ferron Database Output · Fase 22
 
-**Estado** - Fases 22.1 a 22.13 completadas. 22.14 en pruebas locales. 22.15 y 22.16 validadas con H2. 22.17 parcial (Windows y Pan en Ubuntu WSL). 22.18, 23.1, 23.2, 23.2.1, 23.2.2, 23.2.3, 23.2.4, 23.3, 23.4, 23.5, 23.6, 23.7, 23.8, 23.9 y 23.10 probadas en Windows con H2. 23.11, 23.12 y 23.13 probadas en Windows con PostgreSQL 17. 23.14 probada en Windows con H2. 23.15, 23.16, 23.17 y 23.18 probadas en Windows con PostgreSQL 17. 23.19 probada en Windows con H2. 23.20 probada en Windows con PostgreSQL 17.
+**Estado** - Fases 22.1 a 22.13 completadas. 22.14 en pruebas locales. 22.15 y 22.16 validadas con H2. 22.17 parcial (Windows y Pan en Ubuntu WSL). 22.18, 23.1, 23.2, 23.2.1, 23.2.2, 23.2.3, 23.2.4, 23.3, 23.4, 23.5, 23.6, 23.7, 23.8, 23.9 y 23.10 probadas en Windows con H2. 23.11, 23.12 y 23.13 probadas en Windows con PostgreSQL 17. 23.14 probada en Windows con H2. 23.15, 23.16, 23.17 y 23.18 probadas en Windows con PostgreSQL 17. 23.19 probada en Windows con H2. 23.20 y 23.21 probadas en Windows con PostgreSQL 17.
 
 El objetivo es escribir filas de cualquier paso de Pentaho Data Integration (PDI) mediante una conexión configurada en Kettle. Una aplicación Java también podrá usar el motor de escritura sin instalar Pentaho. El primer caso será INSERT por lotes con JDBC. La compatibilidad con cada combinación de controlador, motor y plataforma se publicará después de probarla.
 
@@ -1051,6 +1051,44 @@ Para reproducir en Windows con los plugins compilados, ejecutar desde la raíz y
 .\scripts\pdi\postgres.ps1 -Csv docs/customers.csv -Phase2320 -ExpectedDigest 'AAJl1ReRlW073kKTQdBgnSvqQxBkSqajLQCjkUsSQHE='
 py -3.12 scripts/pdi/export_stress.py target/ferron_ID
 ```
+
+## 23.21 Referencia dinámica de latencia JDBC
+
+LATENCY y BALANCED aprenden el ritmo de cada escritor sin cambiar la configuración guardada. OFF sigue como predeterminado. MEMORY conserva la política de heap. El escritor solo evalúa envíos completos y mantiene independientes el límite de envío y el intervalo de commit.
+
+1. Se toma la mediana de los primeros cinco tiempos por fila. Durante el aprendizaje, BALANCED sigue atendiendo la presión de memoria.
+2. El tiempo esperado es la referencia por fila multiplicada por las filas del envío. Al tamaño máximo, cada muestra sin presión de memoria detectada y por debajo del umbral de lentitud actualiza la referencia con un peso de 1/8.
+3. Tres envíos consecutivos de al menos el doble del tiempo esperado y de al menos 100 ms reducen el lote a la mitad. La referencia se conserva mientras el tamaño está reducido.
+4. Tras cuatro envíos de estabilización, tres tiempos consecutivos de hasta el mayor entre 40 ms y el 125 % del tiempo esperado permiten duplicar el lote hasta el límite. BALANCED requiere también que el heap usado esté por debajo del 75 %.
+
+Una demora constante desde el arranque puede formar parte de la referencia. El algoritmo detecta deterioros relativos y no identifica la causa de una espera. Las pruebas automatizadas cubren el arranque con valores extremos, la deriva gradual, la duplicación sostenida del tiempo y la recuperación. Pasaron 87 pruebas Maven y la integración con H2, PDI 8.3 y SWT.
+
+### Comparación con PostgreSQL 17
+
+[Resultados por ejecución](benchmark/output-stress-23-21.csv). Se repitió el protocolo y los comandos de 23.20 con el paquete nuevo. R1, R2 y media se expresan en segundos. Envíos, pico de heap, tiempo de GC y p95 de la consulta de control son promedios de las dos rondas.
+
+| Escenario | Modo | R1 s | R2 s | Media s | Filas/s | Envíos | Heap MiB | GC ms | p95 µs |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| baseline | OFF | 32.927 | 29.484 | 31.2055 | 64091 | 200 | 657.6 | 258 | 459 |
+| baseline | MEMORY | 38.566 | 38.647 | 38.6065 | 51805 | 200 | 661.7 | 228 | 426 |
+| baseline | LATENCY | 28.855 | 36.925 | 32.8900 | 60809 | 200 | 660.9 | 225 | 460.5 |
+| baseline | BALANCED | 34.438 | 32.690 | 33.5640 | 59588 | 200 | 664.9 | 247.5 | 473 |
+| heap | OFF | 37.331 | 42.819 | 40.0750 | 49906 | 200 | 198.9 | 2030.5 | 437.5 |
+| heap | MEMORY | 35.440 | 32.574 | 34.0070 | 58811 | 200 | 197.3 | 2239.5 | 456 |
+| heap | LATENCY | 26.560 | 38.198 | 32.3790 | 61768 | 200 | 198.8 | 2196.5 | 443.5 |
+| heap | BALANCED | 29.650 | 36.809 | 33.2295 | 60187 | 202 | 200.3 | 2065 | 459 |
+| latency | OFF | 41.374 | 40.733 | 41.0535 | 48717 | 200 | 658.8 | 257.5 | 417 |
+| latency | MEMORY | 37.639 | 55.237 | 46.4380 | 43068 | 200 | 656.9 | 267.5 | 409 |
+| latency | LATENCY | 36.355 | 50.476 | 43.4155 | 46066 | 200 | 657.5 | 268 | 447.5 |
+| latency | BALANCED | 39.911 | 53.440 | 46.6755 | 42849 | 200 | 550.8 | 305 | 446 |
+| contention | OFF | 40.731 | 76.902 | 58.8165 | 34004 | 200 | 588.6 | 290.5 | 387.5 |
+| contention | MEMORY | 42.122 | 53.883 | 48.0025 | 41664 | 200 | 576.1 | 260.5 | 391 |
+| contention | LATENCY | 39.316 | 41.081 | 40.1985 | 49753 | 200 | 663.0 | 255 | 377 |
+| contention | BALANCED | 49.499 | 39.009 | 44.2540 | 45194 | 200 | 654.2 | 256 | 387 |
+
+Las 32 cargas conservaron la huella de referencia y los 200 commits por dos millones de filas. Las cuatro pruebas de clave duplicada dejaron cero filas almacenadas. LATENCY y BALANCED pasaron de 6 352 a 3 204 envíos acumulados (49,56 % menos). Solo BALANCED con heap limitado en la segunda ronda hizo 204 envíos. El perfil no permite atribuir ese ajuste a una señal concreta.
+
+El tiempo acumulado de LATENCY pasó de 280,890 a 297,766 s y el de BALANCED de 287,066 a 315,446 s. OFF también pasó de 283,342 a 342,301 s. La variación entre rondas y entre sesiones impide atribuir el cambio de velocidad al algoritmo. Se mantiene OFF por defecto. Para aislar el efecto sobre el rendimiento conviene alternar las dos versiones en una misma sesión e introducir una demora sostenida después del aprendizaje.
 
 ## Revisión antes de cerrar cada fase
 

@@ -68,20 +68,20 @@ class JdbcBatchWriterTest {
         for (AdaptiveStrategy strategy : AdaptiveStrategy.values()) {
             List<Integer> sizes = new ArrayList<>();
             Connection tracked = onBatch((statement, method, args) -> {
-                if (sizes.size() < 3) Thread.sleep(120);
+                if (sizes.size() >= 5 && sizes.size() < 8) Thread.sleep(120);
                 int[] counts = (int[]) method.invoke(statement, args);
                 sizes.add(counts.length);
                 return counts;
             });
 
             List<Object[]> values = new ArrayList<>();
-            for (int id = 1; id <= 1024; id++) values.add(new Object[]{base + id, "name"});
+            for (int id = 1; id <= 2304; id++) values.add(new Object[]{base + id, "name"});
             try (JdbcBatchWriter writer = new JdbcBatchWriter(tracked, 256, Types.INTEGER, Types.VARCHAR)) {
                 writer.setAdaptiveStrategy(strategy);
                 writer.write(plan(WRITER_MANAGED), values, () -> false);
                 boolean reacts = strategy == AdaptiveStrategy.LATENCY || strategy == AdaptiveStrategy.BALANCED;
-                assertEquals(reacts ? Arrays.asList(256,256,256,128,128) : Arrays.asList(256,256,256,256), sizes);
-                base += 1024;
+                assertEquals(reacts ? Arrays.asList(256,256,256,256,256,256,256,256,128,128) : java.util.Collections.nCopies(9, 256), sizes);
+                base += 2304;
                 assertEquals(base, count());
             }
         }
