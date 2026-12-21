@@ -1,6 +1,6 @@
 # Ferron Database Output · Fase 22
 
-**Estado** - Fases 22.1 a 22.13 completadas. 22.14 en pruebas locales. 22.15 y 22.16 validadas con H2. 22.17 parcial (Windows y Pan en Ubuntu WSL). 22.18, 23.1, 23.2, 23.2.1, 23.2.2, 23.2.3, 23.2.4, 23.3, 23.4, 23.5, 23.6, 23.7, 23.8, 23.9 y 23.10 probadas en Windows con H2. 23.11, 23.12 y 23.13 probadas en Windows con PostgreSQL 17. 23.14 probada en Windows con H2. 23.15, 23.16, 23.17 y 23.18 probadas en Windows con PostgreSQL 17. 23.19 probada en Windows con H2. 23.20 y 23.21 probadas en Windows con PostgreSQL 17.
+**Estado** - Fases 22.1 a 22.13 completadas. 22.14 en pruebas locales. 22.15 y 22.16 validadas con H2. 22.17 parcial (Windows y Pan en Ubuntu WSL). 22.18, 23.1, 23.2, 23.2.1, 23.2.2, 23.2.3, 23.2.4, 23.3, 23.4, 23.5, 23.6, 23.7, 23.8, 23.9 y 23.10 probadas en Windows con H2. 23.11, 23.12 y 23.13 probadas en Windows con PostgreSQL 17. 23.14 probada en Windows con H2. 23.15, 23.16, 23.17 y 23.18 probadas en Windows con PostgreSQL 17. 23.19 probada en Windows con H2. 23.20, 23.21 y 23.22 probadas en Windows con PostgreSQL 17.
 
 El objetivo es escribir filas de cualquier paso de Pentaho Data Integration (PDI) mediante una conexión configurada en Kettle. Una aplicación Java también podrá usar el motor de escritura sin instalar Pentaho. El primer caso será INSERT por lotes con JDBC. La compatibilidad con cada combinación de controlador, motor y plataforma se publicará después de probarla.
 
@@ -1089,6 +1089,37 @@ Una demora constante desde el arranque puede formar parte de la referencia. El a
 Las 32 cargas conservaron la huella de referencia y los 200 commits por dos millones de filas. Las cuatro pruebas de clave duplicada dejaron cero filas almacenadas. LATENCY y BALANCED pasaron de 6 352 a 3 204 envíos acumulados (49,56 % menos). Solo BALANCED con heap limitado en la segunda ronda hizo 204 envíos. El perfil no permite atribuir ese ajuste a una señal concreta.
 
 El tiempo acumulado de LATENCY pasó de 280,890 a 297,766 s y el de BALANCED de 287,066 a 315,446 s. OFF también pasó de 283,342 a 342,301 s. La variación entre rondas y entre sesiones impide atribuir el cambio de velocidad al algoritmo. Se mantiene OFF por defecto. Para aislar el efecto sobre el rendimiento conviene alternar las dos versiones en una misma sesión e introducir una demora sostenida después del aprendizaje.
+
+## 23.22 Comparación directa de latencia
+
+[Mediciones de 36 cargas y validación final](benchmark/output-latency-23-22.csv). PDI 8.3, PostgreSQL 17 temporal, Java 8, BATCH con LATENCY, 10 000 filas por commit. Se instrumentaron copias aisladas de las políticas de 6dc4dc2 y 988e056 con la misma traza por envío completo. La muestra contiene las primeras 250 000 filas de customers.csv. Se alternó el orden por pareja y ronda en una misma instancia con JVM separadas. Cada versión procesó 4,5 millones de filas en tres rondas por escenario. Todas las cargas de muestra coincidieron en huella y confirmaron 25 transacciones cada una.
+
+| Escenario | Mediana 23.20 (s) | Mediana 23.21 (s) |
+|---|---:|---:|
+| Normal | 4.354 | 4.124 |
+| Heap de 256 MiB | 4.651 | 4.594 |
+| Demora progresiva | 7.761 | 13.095 |
+| Saturación repentina | 10.432 | 10.739 |
+| Contención con tres clientes | 5.393 | 4.837 |
+| Recuperación | 6.657 | 5.988 |
+| Suma de medianas | 39.248 | 43.377 |
+
+El heap máximo fue de 2 048 MiB salvo en la prueba de memoria. A partir de la fila 70 000, un trigger añadió 20 ms más cada 10 000 filas en la prueba progresiva y 350 ms cada 10 000 en la repentina. En recuperación, la demora de 350 ms solo se aplicó entre las filas 70 000 y 120 000 inclusive.
+
+- 23.21 ganó cuatro escenarios y redujo los envíos acumulados de 817 a 513 (37,2 %). La mediana del pico de heap muestreado pasó de 269,1 a 275,6 MiB.
+- En la rampa, 23.21 mantuvo el lote completo en las tres rondas. 23.20 ya lo había reducido antes de empezar la demora. La diferencia de 5,334 s en este escenario decidió el resultado. Con solo tres rondas y variaciones importantes, conviene mantener OFF como predeterminado.
+- Ante la demora repentina, 23.21 redujo a 5 000 en la fila 90 000. La mediana fue 1 456 ms desde la fila 60 000. En recuperación volvió a 10 000 en la fila 135 000, mediana de 198 ms desde la fila 120 000. 23.20 no recuperó el tamaño inicial en esas tres cargas. En el CSV, los tiempos vacíos indican que no se observó la transición en la ventana correspondiente. La traza expresa fila acumulada y nuevo tamaño.
+- 23.20 obtuvo la menor suma de medianas. La fila final del CSV corresponde a su validación normal con dos millones de filas en 32,299 s, 61 921 filas/s, 393 envíos, 200 commits y la huella histórica esperada. Solo se evaluó a gran escala la versión seleccionada.
+- Se verificaron clave duplicada (23505) y cancelación de consulta durante la escritura (57014) en ambas versiones. Cada caso revirtió 4 001 filas y dejó cero almacenadas. La primera serie repitió la clave duplicada de 23.21. Tras corregir el orden se repitieron los cuatro casos en otra instancia aislada.
+
+### Reproducción
+
+Con los plugins compilados y los dos commits disponibles en Git, ejecutar desde la raíz. Sustituir la carpeta por la indicada al iniciar. El exportador admite como segundo argumento opcional la carpeta de otra serie de reversión obtenida con `-RollbackOnly2322`.
+
+```powershell
+.\scripts\pdi\postgres.ps1 -Csv docs/customers.csv -Phase2322 -ExpectedDigest 'AAJl1ReRlW073kKTQdBgnSvqQxBkSqajLQCjkUsSQHE='
+py -3.12 -B scripts/pdi/export_latency.py target/ferron_ID
+```
 
 ## Revisión antes de cerrar cada fase
 

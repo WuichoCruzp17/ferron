@@ -20,9 +20,16 @@ param(
     [switch]$Phase2317,
     [switch]$Phase2318,
     [switch]$Phase2320,
+    [switch]$Phase2322,
+    [switch]$RollbackOnly2322,
     [switch]$TestTruncate
 )
 $ErrorActionPreference = 'Stop'
+if ($RollbackOnly2322) { $Phase2322 = $true }
+if ($Phase2322) {
+    if ($Phase2320 -or $Rows -ne 2000000) { throw 'Use the full two-million-row CSV with Phase2322' }
+    $Phase2320 = $true
+}
 if ($Phase2320) {
     if ($Phase2318) { throw 'Choose one benchmark suite' }
     $Phase2318 = $true
@@ -74,6 +81,15 @@ try {
     }
     & "$JdkHome\bin\javac.exe" -encoding UTF-8 -cp $libs -d $dir "$PSScriptRoot\PostgresBench.java"
     if ($LASTEXITCODE) { throw 'Compilation failed' }
+    if ($Phase2322) {
+        py -3.12 -B "$PSScriptRoot/prepare_latency.py" $dir $csvPath $JdkHome
+        if ($LASTEXITCODE) { throw 'Could not prepare isolated variants' }
+        $jdbcJar = (Get-ChildItem "$dir/plugins/ferron-output/lib/ferron-database-jdbc-*.jar").FullName
+        $fullDigest = $ExpectedDigest
+        $ExpectedDigest = ''
+        $Rows = 250000
+        $sample = "$dir/sample.csv"
+    }
     $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
     $listener.Start()
     $port = $listener.LocalEndpoint.Port
@@ -86,6 +102,7 @@ try {
         $previous[$key] = [Environment]::GetEnvironmentVariable($key)
         [Environment]::SetEnvironmentVariable($key,$settings[$key])
     }
+    if ($Phase2322) { $env:FERRON_CUSTOMERS_CSV = $sample }
     Write-Output "Isolated run $dir port $port"
     $pw = "$dir\pw"
     [IO.File]::WriteAllText($pw,$password)
@@ -172,6 +189,14 @@ try {
                 $header += ',strategy'
             }
         }
+        if ($Phase2322) {
+            $cases = @('baseline','heap','ramp','shock','contention','recovery')
+            $modes = @('duplicate','duplicate','cancel','cancel') + @('ferron_10000') * 37
+            if ($RollbackOnly2322) { $modes = $modes[0..3] }
+            $limits = @(1000) * 4 + @(10000) * 37
+            $width = 12
+            $header += ',version'
+        }
         $header | Set-Content -Encoding Ascii "$dir/results.csv"
     } else {
         $modes += @('duplicate','invaliddate')
@@ -197,6 +222,33 @@ try {
                 if ($run -gt 16 -and $run -le 32) { $index = 3-$index }
                 $strategy = $strategies[$index]
             }
+            if ($Phase2322) {
+                $strategy = 'LATENCY'
+                $pair = [int][Math]::Floor(($run-5)/2)
+                $offset = if ($run -le 4) { 0 } else { $pair + [Math]::Floor($pair/6) }
+                $version = if (($run + $offset) % 2 -eq 1) { '23.20' } else { '23.21' }
+                $scenario = if ($run -le 4) { $mode } else { $cases[$pair % 6] }
+                if ($run -eq 41) {
+                    $results = Import-Csv "$dir/results.csv"
+                    $scores = foreach ($v in '23.20','23.21') {
+                        $sum = 0
+                        foreach ($case in $cases) {
+                            $times = @($results | Where-Object { $_.version -eq $v -and $_.scenario -eq $case } | ForEach-Object { [int]$_.elapsed_ms } | Sort-Object)
+                            if ($times.Count -ne 3) { throw 'Missing paired run' }
+                            $sum += $times[1]
+                        }
+                        [pscustomobject]@{version=$v;score=$sum}
+                    }
+                    $scores | Export-Csv "$dir/scores.csv" -NoTypeInformation
+                    $version = ($scores | Sort-Object score,version | Select-Object -First 1).version
+                    $scenario = 'baseline'
+                    $env:FERRON_CUSTOMERS_CSV = $csvPath
+                    $Rows = 2000000
+                    $ExpectedDigest = $fullDigest
+                }
+                Copy-Item -LiteralPath "$dir/$version.jar" -Destination $jdbcJar -Force
+                Write-Output "Version=$version"
+            }
             $cap = if ($scenario -eq 'heap') { 256 } else { 2048 }
             $heap = "-Xmx${cap}m"
             $adaptive = $run -in 2,3,6,7,10,11,14,15,18
@@ -209,6 +261,7 @@ try {
         $opts = @($heap,"-Dbench.scenario=$scenario","-Dbench.stress=$Phase2317","-Dbench.phase2315=$Phase2315","-Dbench.adaptive=$adaptive","-Dbench.sendLimit=$limit","-Dbench.phase2312=$Phase2312","-Dbench.phase2311=$Phase2311","-Dbench.phase264=$Phase264","-Dbench.phase263=$Phase263","-Dbench.variant=$format","-Dbench.phase262=$Phase262","-Dbench.kib=$kib","-Dbench.truncate=$TestTruncate","-Dbench.phase261=$Phase261","-Dbench.phase26=$Phase26","-Dbench.phase21=$Phase21","-DKETTLE_HOME=$dir","-DKETTLE_PLUGIN_BASE_FOLDERS=$dir\plugins",'-cp',"$dir;$libs",
             'PostgresBench',$mode,$Rows,$dir,$marker,$run) | ForEach-Object { '"' + $_ + '"' }
         if ($Phase2320) { $opts = @("-Dbench.strategy=$strategy") + $opts }
+        if ($Phase2322) { $opts = @('-Dbench.idleSamples=5') + $opts }
         $profile = $Phase264 -and $mode -eq "stream_10000"
         $java = Start-Process -FilePath "$JdkHome\bin\java.exe" -WindowStyle Hidden -PassThru -Wait:(!$profile) -ArgumentList $opts -RedirectStandardOutput $log -RedirectStandardError "$log.err"
         if ($profile) {
@@ -227,11 +280,15 @@ try {
                 throw "Unexpected strategy in $log"
             }
             if ($enabled -ne $adaptive) { throw 'Unexpected adaptive selection' }
+            if ($Phase2322 -and !(Select-String -Path $log -SimpleMatch "POLICY $version ")) { throw "Missing policy trace $log" }
+            if ($mode -eq 'cancel' -and !(Select-String -Path "$log.err",$log -Pattern 'SQLState=57014.*committed=0 rolledBack=4001')) {
+                throw 'Expected interrupted write rollback'
+            }
             if ($mode -eq 'duplicate' -and !(Select-String -Path "$log.err",$log -Pattern 'SQLState=23505.*committed=0 rolledBack=4001')) {
                 throw 'Expected duplicate key rollback'
             }
         }
-        if ($mode -in 'duplicate','invaliddate') {
+        if ($mode -in 'duplicate','invaliddate','cancel') {
             $stored = if ($TestTruncate) { 1 } else { 0 }
             $check = Select-String -Path $log -Pattern "^ROLLBACK $mode stored=$stored"
             if ($java.ExitCode -or !$check) {Get-Content "$log.err" -Tail 8; throw "Failed rollback test in $log"}
@@ -257,8 +314,9 @@ try {
         if ($ExpectedDigest -and $hash -cne $ExpectedDigest) {throw "Digest mismatch for $mode"}
         $ExpectedDigest = $hash
         if ($Phase21) {
-            $round = 1 + [Math]::Floor(($run-1)/$width)
-            $position = 1 + (($run-1)%$width)
+            $ordinal = if ($Phase2322) { $run - 5 } else { $run - 1 }
+            $round = 1 + [Math]::Floor($ordinal/$width)
+            $position = 1 + ($ordinal%$width)
             $variant = if ($Phase263) { $format } elseif ($Phase262) { $kib } else { $mode }
             $record = "$round,$position,$variant,$Rows,$($line.Split(' ')[2]),$hash"
             if ($Phase2313) {
@@ -275,6 +333,7 @@ try {
             if ($Phase2315) { $record += ",$adaptive" }
             if ($Phase2318) { $record += ",$scenario,$cap" }
             if ($Phase2320) { $record += ",$strategy" }
+            if ($Phase2322) { $record += ",$version" }
             $record | Add-Content -Encoding Ascii "$dir/results.csv"
         }
         Write-Output $line
@@ -289,6 +348,9 @@ try {
                 Remove-Item -LiteralPath $resolved -Recurse -Force
             }
         }
+    }
+    if ($Phase2322 -and (Test-Path -LiteralPath "$dir/sample.csv")) {
+        Remove-Item -LiteralPath "$dir/sample.csv"
     }
     Pop-Location
 }

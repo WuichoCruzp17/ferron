@@ -155,11 +155,19 @@ public class PostgresBench {
             String scenario = System.getProperty("bench.scenario", "combined");
             boolean latency = scenario.equals("combined") || scenario.equals("latency");
             boolean contention = scenario.equals("combined") || scenario.equals("contention");
-            if (!latency && !contention && !scenario.equals("baseline") && !scenario.equals("heap"))
-                throw new IllegalArgumentException("Unknown stress scenario");
+            String delay;
+            switch (scenario) {
+                case "ramp": delay = "greatest(0, NEW.source_index / 10000 - 6) * 0.020"; break;
+                case "shock": delay = "CASE WHEN NEW.source_index > 60000 THEN 0.35 ELSE 0 END"; break;
+                case "recovery": delay = "CASE WHEN NEW.source_index BETWEEN 70000 AND 120000 THEN 0.35 ELSE 0 END"; break;
+                case "baseline": case "heap": case "contention": delay = null; break;
+                default:
+                    if (!latency) throw new IllegalArgumentException("Unknown stress scenario");
+                    delay = "(NEW.source_index / 10000 % 4) * 0.020";
+            }
             stmt.execute("CREATE OR REPLACE FUNCTION bench_delay() RETURNS trigger LANGUAGE plpgsql AS $$ "
                     + "BEGIN " + (contention ? "PERFORM pg_advisory_xact_lock(2317); " : "")
-                    + (latency ? "PERFORM pg_sleep((NEW.source_index / 10000 % 4) * 0.020); " : "")
+                    + (delay == null ? "" : "PERFORM pg_sleep(" + delay + "); ")
                     + "RETURN NEW; END $$");
             stmt.execute("CREATE TRIGGER delay_insert BEFORE INSERT ON public." + table
                     + " FOR EACH ROW WHEN (NEW.source_index % 10000 = 0) EXECUTE FUNCTION bench_delay()");
@@ -213,8 +221,8 @@ public class PostgresBench {
 
     static void run(String[] args) throws Exception {
         String mode = args[0];
-        if (!mode.matches("buffered|duplicate|invaliddate|copy|(?:batch|rewrite|bulk|ferron|stream|window|jdbc)_(?:800|1000|10000)")) throw new IllegalArgumentException(mode);
-        boolean rollbackTest = mode.equals("duplicate") || mode.equals("invaliddate");
+        if (!mode.matches("buffered|duplicate|cancel|invaliddate|copy|(?:batch|rewrite|bulk|ferron|stream|window|jdbc)_(?:800|1000|10000)")) throw new IllegalArgumentException(mode);
+        boolean rollbackTest = mode.equals("cancel") || mode.equals("duplicate") || mode.equals("invaliddate");
         int sendLimit = Integer.getInteger("bench.sendLimit", 0);
         boolean split = sendLimit > 0;
         boolean phase2311 = Boolean.getBoolean("bench.phase2311");
@@ -317,6 +325,12 @@ public class PostgresBench {
             stmt.execute(read("customers.sql").replace("ferron_customers_stage", table));
             if (truncate) stmt.executeUpdate("INSERT INTO public." + table +
                     " VALUES (0,'seed','a','b','c','d','e','f','g','h','2024-01-01','i')");
+            if (mode.equals("cancel")) {
+                stmt.execute("CREATE OR REPLACE FUNCTION cancel_write() RETURNS trigger LANGUAGE plpgsql AS $$ "
+                        + "BEGIN PERFORM pg_cancel_backend(pg_backend_pid()); PERFORM pg_sleep(0.1); RETURN NEW; END $$");
+                stmt.execute("CREATE TRIGGER cancel_write BEFORE INSERT ON public." + table
+                        + " FOR EACH ROW WHEN (NEW.source_index = 4001) EXECUTE FUNCTION cancel_write()");
+            }
             Trans trans = new Trans(meta);
             if (phase2311) {
                 trans.setVariable("FERRON_OUTPUT_PROFILE", Boolean.toString(split));
@@ -326,7 +340,7 @@ public class PostgresBench {
             Probe probe = null;
             if ((Boolean.getBoolean("bench.phase264") || Boolean.getBoolean("bench.phase2315")) && !rollbackTest) {
                 probe = new Probe(db, Paths.get(args[2], "probe-" + run + ".csv"));
-                for (int i=0; i<60; i++) {
+                for (int i=0; i<Integer.getInteger("bench.idleSamples", 60); i++) {
                     probe.measure("idle");
                     Thread.sleep(100);
                 }
