@@ -1,4 +1,4 @@
-# Ferron Database Output · Fase 22
+# Ferron Database Output · Fases 22 a 24
 
 **Estado** - Fases 22.1 a 22.13 completadas. 22.14 en pruebas locales. 22.15 y 22.16 validadas con H2. 22.17 parcial (Windows y Pan en Ubuntu WSL). 22.18, 23.1, 23.2, 23.2.1, 23.2.2, 23.2.3, 23.2.4, 23.3, 23.4, 23.5, 23.6, 23.7, 23.8, 23.9 y 23.10 probadas en Windows con H2. 23.11, 23.12 y 23.13 probadas en Windows con PostgreSQL 17. 23.14 probada en Windows con H2. 23.15, 23.16, 23.17 y 23.18 probadas en Windows con PostgreSQL 17. 23.19 probada en Windows con H2. 23.20, 23.21 y 23.22 probadas en Windows con PostgreSQL 17.
 
@@ -1120,6 +1120,59 @@ Con los plugins compilados y los dos commits disponibles en Git, ejecutar desde 
 .\scripts\pdi\postgres.ps1 -Csv docs/customers.csv -Phase2322 -ExpectedDigest 'AAJl1ReRlW073kKTQdBgnSvqQxBkSqajLQCjkUsSQHE='
 py -3.12 -B scripts/pdi/export_latency.py target/ferron_ID
 ```
+
+## 24. Validación opcional de longitud
+
+**Estado** — 24.1 implementada y probada con H2 en Windows. Las fases 24.2 a 24.8 están pendientes. La versión actual sigue enviando las filas al escritor sin descartarlas.
+
+El objetivo es impedir que una cadena demasiado larga en una columna seleccionada haga fallar un lote completo. La opción estará desactivada por defecto, también al abrir transformaciones antiguas. Con la opción activa, Ferron recorrerá los campos seleccionados en el orden del mapeo. **El primer campo inválido descarta la fila completa y termina inmediatamente su validación.** Se contará un único rechazo y se conservará únicamente la primera causa. La fila siguiente seguirá su curso. No se recortarán valores ni se reintentará la fila.
+
+### Flujo previsto
+
+```mermaid
+flowchart TD
+    A[Recibir fila de Pentaho] --> B{¿Validación activa?}
+    B -- No --> G[Agregar al lote]
+    B -- Sí --> C{¿Quedan campos seleccionados con límite aplicable?}
+    C -- No --> G
+    C -- Sí --> D[Leer el siguiente campo del mapeo]
+    D --> E{¿Excede el límite?}
+    E -- No --> C
+    E -- Sí --> F[Detener la validación y contar un rechazo]
+    F --> H[Registrar solo la primera causa]
+    H --> I{¿Hay flujo de errores configurado?}
+    I -- Sí --> J[Enviar la fila una vez al flujo de errores]
+    I -- No --> K[Descartar la fila]
+    J --> L[Continuar con la siguiente fila]
+    K --> L
+    G --> M[Escribir por JDBC o BULK cuando corresponda]
+    M --> L
+```
+
+Ejemplo de aceptación: si el nombre admite 50 caracteres y recibe 65, se rechaza esa fila sin evaluar el apellido ni el correo. Si los otros 9 999 registros son válidos, los 9 999 pueden llegar al escritor. La base de datos sigue aplicando sus restricciones, incluidas las que queden fuera de la validación de longitud.
+
+### Plan de implementación
+
+| Fase | Entrega | Cómo verificarla |
+|---|---|---|
+| 24.1 | Obtener nombre, tipo JDBC, tipo nativo y longitud de texto desde JDBC o caché. | Los metadatos directos y guardados entregan el mismo límite y respetan el orden de mapeo. |
+| 24.2 | Mostrar tipo y longitud en la tabla de Spoon. Añadir una casilla global y selección por columna. | Get fields muestra longitudes conocidas. Las transformaciones anteriores se abren con la opción apagada. |
+| 24.3 | Preparar una vez los campos seleccionados y validar antes de agregar al lote. | Un segundo campo instrumentado nunca se consulta tras fallar el primero. Con la opción apagada se omite el recorrido. |
+| 24.4 | Integrar el flujo de errores de Pentaho cuando esté configurado. | Emitir una sola fila por rechazo con código, columna, límite y longitud observada. |
+| 24.5 | Aplicar el mismo descarte en JDBC, BATCH y BULK. | Una fila inválida al inicio, en medio o al final queda fuera del lote. Probar también un lote completamente inválido y evitar truncar la tabla por una fila rechazada. |
+| 24.6 | Acumular advertencias por primera columna fallida y mostrar un resumen. | Sin errores del destino, recibidas = aceptadas + rechazadas. Evitar mensajes por fila y valores sensibles. |
+| 24.7 | Verificar las unidades de longitud por controlador y motor. | Probar acentos, emojis, cadenas multibyte, límites exactos y tipos sin límite. Omitir reglas cuya unidad no se pueda determinar con seguridad. |
+| 24.8 | Medir el costo con 250 000 filas por carga. | Comparar opción apagada, activa sin errores y activa con rechazos. Verificar conteos, contenido, memoria y velocidad. |
+
+### 24.1 Metadatos de destino
+
+`Destination.columns` obtiene los datos mediante la consulta existente sin filas. `DestinationColumn` conserva nombre, código JDBC, nombre del tipo del controlador, precisión, escala y nulabilidad. `textLength()` devuelve una longitud opcional a partir de la precisión de tipos de texto reconocidos de las familias CHAR, VARCHAR, NCHAR y NVARCHAR. Una longitud informada por JDBC todavía requiere confirmar cómo la mide el motor.
+
+Los tipos numéricos, fechas, binarios, LOB, TEXT, nombres desconocidos, precisiones no positivas y el marcador Integer.MAX_VALUE quedan sin límite utilizable. Un controlador puede informar una precisión sintética para columnas sin límite. Esta fase no usa esa cifra para rechazar registros.
+
+`TableMetadataCache.Lookup.resolveColumns` conserva el orden de destino y reutiliza el XML de versión 1 sin etiquetas nuevas. Una caché reutilizable evita la consulta salvo cuando se solicita comprobar el esquema o truncar la tabla. Sin esa comprobación, un cambio externo de longitud puede dejar la caché desactualizada hasta refrescarla. El camino de escritura que solo necesita los códigos JDBC se conserva.
+
+Las pruebas separadas en `TableMetadataCacheTest` cubren VARCHAR(35), CHAR(7), DECIMAL(12,2), fecha, CLOB, binario, metadatos opcionales ausentes, mapeo invertido, lectura de XML y cambios de VARCHAR(50) a VARCHAR(70). Se probó la integración en PDI 8.3 con Java 8 y H2. Queda pendiente la comprobación con controladores de otros motores.
 
 ## Revisión antes de cerrar cada fase
 

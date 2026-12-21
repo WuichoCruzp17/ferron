@@ -216,7 +216,7 @@ See [how to read the results](docs/native.md#reading-the-results) and
 
 ## Pentaho Data Integration
 
-**Ferron Database Output** is planned as a separate plugin. See the [phase 22 roadmap and SOLID design](docs/database-output-roadmap.md) (Spanish).
+**Ferron Database Output** is a separate Pentaho plugin. Phase 24.1 reads JDBC text lengths from live or cached metadata. Optional row rejection on the first length error is planned. See the [roadmap and validation flow](docs/database-output-roadmap.md#flujo-previsto) (Spanish).
 
 **Ferron CSV Input** is an input step for Spoon and Pan. It reads and validates a local CSV
 through the worker and emits typed PDI rows with batch ID, sequence, action, source line and

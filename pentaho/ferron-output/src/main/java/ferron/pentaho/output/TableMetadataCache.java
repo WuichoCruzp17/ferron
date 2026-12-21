@@ -12,48 +12,35 @@ import org.w3c.dom.Node;
 /** A versioned, immutable snapshot. No JDBC handles or source values survive the lookup. */
 final class TableMetadataCache {
     static final String TAG = "ferron_metadata_cache";
-    static final TableMetadataCache OFF = new TableMetadataCache(false, false, "", new Column[0]);
-    static final TableMetadataCache NEW = new TableMetadataCache(true, false, "", new Column[0]);
+    static final TableMetadataCache OFF = new TableMetadataCache(false, false, "", new DestinationColumn[0]);
+    static final TableMetadataCache NEW = new TableMetadataCache(true, false, "", new DestinationColumn[0]);
     final boolean enabled, validate;
     private final String signature;
-    private final Column[] columns;
+    private final DestinationColumn[] columns;
 
-    private TableMetadataCache(boolean enabled, boolean validate, String signature, Column[] columns) {
+    private TableMetadataCache(boolean enabled, boolean validate, String signature, DestinationColumn[] columns) {
         this.enabled = enabled;
         this.validate = validate;
         this.signature = signature;
         this.columns = columns;
     }
 
-    private static final class Column {
-        final String name, typeName;
-        final int type, precision, scale, nullable;
-        Column(ResultSetMetaData md, int i) throws SQLException {
-            name = md.getColumnName(i);
-            typeName = Objects.toString(md.getColumnTypeName(i), "");
-            type = md.getColumnType(i);
-            precision = md.getPrecision(i);
-            scale = md.getScale(i);
-            nullable = md.isNullable(i);
-        }
+    private static DestinationColumn readColumn(Node node) {
+        return new DestinationColumn(XMLHandler.getTagValue(node, "target_name"),
+                XMLHandler.getTagValue(node, "type_name"),
+                Integer.parseInt(XMLHandler.getTagValue(node, "jdbc_type")),
+                Integer.parseInt(XMLHandler.getTagValue(node, "precision")),
+                Integer.parseInt(XMLHandler.getTagValue(node, "scale")),
+                Integer.parseInt(XMLHandler.getTagValue(node, "nullable")));
+    }
 
-        Column(Node node) {
-            name = Objects.requireNonNull(XMLHandler.getTagValue(node, "target_name"));
-            typeName = Objects.toString(XMLHandler.getTagValue(node, "type_name"), "");
-            type = Integer.parseInt(XMLHandler.getTagValue(node, "jdbc_type"));
-            precision = Integer.parseInt(XMLHandler.getTagValue(node, "precision"));
-            scale = Integer.parseInt(XMLHandler.getTagValue(node, "scale"));
-            nullable = Integer.parseInt(XMLHandler.getTagValue(node, "nullable"));
-        }
-
-        String xml() {
-            return "<column>" + XMLHandler.addTagValue("target_name", name)
-                    + XMLHandler.addTagValue("type_name", typeName)
-                    + XMLHandler.addTagValue("jdbc_type", type)
-                    + XMLHandler.addTagValue("precision", precision)
-                    + XMLHandler.addTagValue("scale", scale)
-                    + XMLHandler.addTagValue("nullable", nullable) + "</column>";
-        }
+    private static String columnXml(DestinationColumn column) {
+        return "<column>" + XMLHandler.addTagValue("target_name", column.name)
+                + XMLHandler.addTagValue("type_name", column.typeName)
+                + XMLHandler.addTagValue("jdbc_type", column.type)
+                + XMLHandler.addTagValue("precision", column.precision)
+                + XMLHandler.addTagValue("scale", column.scale)
+                + XMLHandler.addTagValue("nullable", column.nullable) + "</column>";
     }
 
     boolean reusable() { return enabled && !signature.isEmpty(); }
@@ -64,7 +51,7 @@ final class TableMetadataCache {
            .append(XMLHandler.addTagValue("enabled", enabled))
            .append(XMLHandler.addTagValue("validate", validate))
            .append(XMLHandler.addTagValue("signature", signature));
-        for (Column column : columns) out.append(column.xml());
+        for (DestinationColumn column : columns) out.append(columnXml(column));
         return out.append("</").append(TAG).append(">\n").toString();
     }
 
@@ -73,13 +60,13 @@ final class TableMetadataCache {
                 || !"Y".equals(XMLHandler.getTagValue(node, "enabled"))) return OFF;
         boolean validate = "Y".equals(XMLHandler.getTagValue(node, "validate"));
         try {
-            Column[] columns = new Column[XMLHandler.countNodes(node, "column")];
+            DestinationColumn[] columns = new DestinationColumn[XMLHandler.countNodes(node, "column")];
             for (int i = 0; i < columns.length; i++)
-                columns[i] = new Column(XMLHandler.getSubNodeByNr(node, "column", i));
+                columns[i] = readColumn(XMLHandler.getSubNodeByNr(node, "column", i));
             return new TableMetadataCache(true, validate,
                     Objects.toString(XMLHandler.getTagValue(node, "signature"), ""), columns);
         } catch (NumberFormatException | NullPointerException invalid) {
-            return new TableMetadataCache(true, validate, "", new Column[0]);
+            return new TableMetadataCache(true, validate, "", new DestinationColumn[0]);
         }
     }
 
@@ -104,7 +91,7 @@ final class TableMetadataCache {
             this.fields = fields;
         }
 
-        private String signature(Connection c, Column[] columns) {
+        private String signature(Connection c, DestinationColumn[] columns) {
             try { return identify(c, columns); }
             catch (SQLException | AbstractMethodError | UnsupportedOperationException unavailable) {
                 // A driver may expose column types without a stable connection identity.
@@ -112,7 +99,7 @@ final class TableMetadataCache {
             }
         }
 
-        private String identify(Connection c, Column[] columns) throws SQLException {
+        private String identify(Connection c, DestinationColumn[] columns) throws SQLException {
             DatabaseMetaData md = c.getMetaData();
             String url = md.getURL();
             if (url == null || url.isEmpty()) return "";
@@ -130,7 +117,7 @@ final class TableMetadataCache {
                     update(hash, sources[i]);
                     update(hash, targets[i]);
                     update(hash, Integer.toString(fields[i].getType()));
-                    Column column = columns[i];
+                    DestinationColumn column = columns[i];
                     update(hash, column.name);
                     update(hash, column.typeName);
                     update(hash, column.type + "," + column.precision + "," + column.scale + "," + column.nullable);
@@ -145,15 +132,8 @@ final class TableMetadataCache {
         }
 
         TableMetadataCache capture(Connection c, boolean validate) throws SQLException {
-            String name = Destination.qualifiedName(c, schema, table);
-            Map<String,Column> available = new HashMap<>();
-            try (Statement s = c.createStatement();
-                 ResultSet rs = s.executeQuery("SELECT * FROM " + name + " WHERE 1=0")) {
-                ResultSetMetaData md = rs.getMetaData();
-                for (int i = 1; i <= md.getColumnCount(); i++)
-                    available.put(md.getColumnName(i), new Column(md, i));
-            }
-            Column[] columns = new Column[targets.length];
+            Map<String,DestinationColumn> available = Destination.columns(c, schema, table);
+            DestinationColumn[] columns = new DestinationColumn[targets.length];
             for (int i = 0; i < targets.length; i++) {
                 columns[i] = available.get(targets[i]);
                 if (columns[i] == null) throw new SQLException("Unmapped destination column");
@@ -161,17 +141,30 @@ final class TableMetadataCache {
             return new TableMetadataCache(true, validate, signature(c, columns), columns);
         }
 
+        DestinationColumn[] resolveColumns(Connection c, TableMetadataCache cache, boolean truncate) throws SQLException {
+            if (!matches(c, cache)) return capture(c, false).columns;
+            return checked(c, cache, truncate).clone();
+        }
+
+        private boolean matches(Connection c, TableMetadataCache cache) {
+            return cache.enabled && cache.columns.length == targets.length && !cache.signature.isEmpty()
+                    && cache.signature.equals(signature(c, cache.columns));
+        }
+
         int[] resolve(Connection c, TableMetadataCache cache, boolean truncate) throws SQLException {
-            if (!cache.enabled || cache.columns.length != targets.length || cache.signature.isEmpty()
-                    || !cache.signature.equals(signature(c, cache.columns)))
-                return Destination.types(c, schema, table, targets);
+            if (!matches(c, cache)) return Destination.types(c, schema, table, targets);
+            DestinationColumn[] columns = checked(c, cache, truncate);
+            int[] types = new int[targets.length];
+            for (int i = 0; i < types.length; i++) types[i] = columns[i].type;
+            return types;
+        }
+
+        private DestinationColumn[] checked(Connection c, TableMetadataCache cache, boolean truncate) throws SQLException {
             if (cache.validate || truncate) {
                 TableMetadataCache live = capture(c, true);
                 if (!live.signature.equals(cache.signature)) throw new Changed();
             }
-            int[] types = new int[targets.length];
-            for (int i = 0; i < types.length; i++) types[i] = cache.columns[i].type;
-            return types;
+            return cache.columns;
         }
     }
 

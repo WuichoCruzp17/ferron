@@ -44,20 +44,29 @@ final class Destination {
         return names;
     }
 
-    static Map<String,Integer> columns(Connection c, String schema, String table) throws SQLException {
+    static Map<String,DestinationColumn> columns(Connection c, String schema, String table) throws SQLException {
+        return readColumns(c, schema, table, DestinationColumn::read);
+    }
+
+    private interface Reader<T> {
+        T read(ResultSetMetaData md, int index) throws SQLException;
+    }
+
+    private static <T> Map<String,T> readColumns(Connection c, String schema, String table, Reader<T> reader)
+            throws SQLException {
         String name = qualifiedName(c, schema, table);
-        Map<String,Integer> result = new LinkedHashMap<>();
+        Map<String,T> result = new LinkedHashMap<>();
         try (Statement s = c.createStatement();
              ResultSet rs = s.executeQuery("SELECT * FROM " + name + " WHERE 1=0")) {
             ResultSetMetaData md = rs.getMetaData();
             for (int i = 1; i <= md.getColumnCount(); i++)
-                result.put(md.getColumnName(i), md.getColumnType(i));
+                result.put(md.getColumnName(i), reader.read(md, i));
         }
         return result;
     }
 
     static int[] types(Connection connection, String schema, String table, String[] targets) throws SQLException {
-        Map<String,Integer> columns = columns(connection, schema, table);
+        Map<String,Integer> columns = readColumns(connection, schema, table, ResultSetMetaData::getColumnType);
         int[] result = new int[targets.length];
         for (int i = 0; i < targets.length; i++) {
             Integer type = columns.get(targets[i]);
