@@ -1,6 +1,6 @@
 # Ferron Database Output · Fase 22
 
-**Estado** - Fases 22.1 a 22.13 completadas. 22.14 en pruebas locales. 22.15 y 22.16 validadas con H2. 22.17 parcial (Windows y Pan en Ubuntu WSL). 22.18, 23.1, 23.2, 23.2.1, 23.2.2, 23.2.3, 23.2.4, 23.3, 23.4, 23.5, 23.6, 23.7, 23.8, 23.9 y 23.10 probadas en Windows con H2. 23.11, 23.12 y 23.13 probadas en Windows con PostgreSQL 17. 23.14 probada en Windows con H2. 23.15, 23.16 y 23.17 probadas en Windows con PostgreSQL 17.
+**Estado** - Fases 22.1 a 22.13 completadas. 22.14 en pruebas locales. 22.15 y 22.16 validadas con H2. 22.17 parcial (Windows y Pan en Ubuntu WSL). 22.18, 23.1, 23.2, 23.2.1, 23.2.2, 23.2.3, 23.2.4, 23.3, 23.4, 23.5, 23.6, 23.7, 23.8, 23.9 y 23.10 probadas en Windows con H2. 23.11, 23.12 y 23.13 probadas en Windows con PostgreSQL 17. 23.14 probada en Windows con H2. 23.15, 23.16, 23.17 y 23.18 probadas en Windows con PostgreSQL 17.
 
 El objetivo es escribir filas de cualquier paso de Pentaho Data Integration (PDI) mediante una conexión configurada en Kettle. Una aplicación Java también podrá usar el motor de escritura sin instalar Pentaho. El primer caso será INSERT por lotes con JDBC. La compatibilidad con cada combinación de controlador, motor y plataforma se publicará después de probarla.
 
@@ -960,6 +960,41 @@ Se muestran medias por modo y velocidad agregada como en 23.16. El adaptativo ta
 Las cuatro tablas coincidieron con la huella histórica y las cuatro ejecuciones hicieron 200 commits cada una. Después de las cargas, dos pruebas adicionales sin contención inyectada verificaron el rollback ante una clave duplicada y cero filas almacenadas. Se eliminó el clúster temporal. Se recomienda conservar el modo fijo como predeterminado y repetir por separado los factores antes de activar el ajuste en producción.
 
 Reproducción con `./scripts/pdi/postgres.ps1 -Csv docs/customers.csv -Phase2317 -ExpectedDigest 'AAJl1ReRlW073kKTQdBgnSvqQxBkSqajLQCjkUsSQHE='`. El directorio de ejecución bajo target conserva results.csv, las sondas probe-N.csv y los registros de cada paso. En el CSV publicado, queries cuenta las consultas de estrés, blockedSessions suma sesiones bloqueadas por muestra, withBlockers cuenta muestras con bloqueos y observations el total de muestras.
+
+## 23.18 Pruebas independientes de memoria, latencia y contención
+
+[Resultados por ejecución](benchmark/output-stress-23-18.csv). Windows, Java 8, PDI 8.3 y PostgreSQL 17 temporal local. Se usó el paquete de 23.16 sin cambiar la política. Cada carga leyó los dos millones de filas de docs/customers.csv con FTB1, prefetch y bloques de 800. Cola de 10 000, modo BATCH, envíos de hasta 10 000, confirmaciones cada 10 000, reWriteBatchedInserts y perfil activos. Cada prueba arrancó una JVM nueva y escribió en una tabla vacía con clave primaria. La segunda ronda invirtió el orden de los escenarios y de los modos.
+
+Todas las tablas usaron un trigger en los índices múltiplos de 10 000. La sonda de consultas indexadas de 23.15 se mantuvo en los cuatro escenarios.
+
+- Referencia con -Xmx2048m y trigger sin demora ni bloqueo.
+- Heap limitado con -Xmx256m como único cambio.
+- Latencia con -Xmx2048m y pausas de 0, 20, 40 y 60 ms en rotación dentro del trigger. Se simula demora en el servidor, sin alterar el controlador ni la red.
+- Contención con -Xmx2048m y tres conexiones adicionales que compiten por el mismo bloqueo transaccional que toma el trigger. Cada cliente mantiene el bloqueo unos 8 ms por consulta. El trigger no añade pausas artificiales. Las 8 340 consultas de estrés produjeron bloqueos en las 1 492 observaciones de este escenario y en ninguna de las 3 851 observaciones restantes. El conteo abarca todas las sesiones, no solo al escritor.
+
+| Escenario | Modo | Ronda 1 s | Ronda 2 s | Media s | Filas/s | Envíos | Pico heap MiB | GC ms | P95 consulta µs |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Referencia | Fijo | 37.323 | 31.050 | 34.1865 | 58503 | 200.0 | 659.7 | 232.5 | 414.5 |
+| Referencia | Adaptativo | 31.254 | 29.969 | 30.6115 | 65335 | 397.0 | 657.0 | 228.0 | 454.5 |
+| Heap limitado | Fijo | 29.775 | 36.697 | 33.2360 | 60176 | 200.0 | 196.3 | 2284.0 | 447.0 |
+| Heap limitado | Adaptativo | 26.726 | 33.323 | 30.0245 | 66612 | 389.5 | 182.2 | 1885.5 | 432.5 |
+| Latencia | Fijo | 40.311 | 38.689 | 39.5000 | 50633 | 200.0 | 657.5 | 259.5 | 427.5 |
+| Latencia | Adaptativo | 39.639 | 40.752 | 40.1955 | 49757 | 397.0 | 646.3 | 252.5 | 417.0 |
+| Contención | Fijo | 37.985 | 39.465 | 38.7250 | 51646 | 200.0 | 651.2 | 269.0 | 394.5 |
+| Contención | Adaptativo | 34.944 | 47.357 | 41.1505 | 48602 | 397.0 | 650.0 | 267.0 | 389.5 |
+
+Filas/s se calcula sobre cuatro millones de filas y el tiempo acumulado de ambas rondas. Envíos, pico de heap de la JVM, tiempo de recolección y P95 de la consulta de control son medias de dos mediciones. La comprobación de los datos se ejecuta fuera del tiempo de carga. Todos los casos realizaron 200 commits y las 16 tablas coincidieron con la huella histórica. Dos pruebas adicionales de clave duplicada sin estrés inyectado dejaron cero filas tras el rollback.
+
+En referencia y con heap limitado el adaptativo tardó un 10,46 % y un 9,66 % menos respectivamente y ganó las dos rondas. Con 256 MiB el pico medio bajó de 196,3 a 182,2 MiB. Las llamadas más largas a executeBatch en modo fijo con memoria limitada duraron 3,668 y 2,726 s, frente a 0,138 y 0,591 s en adaptativo. La muestra no demuestra que la presión de memoria haya disparado el ajuste. Los picos se muestrearon cada 100 ms aproximadamente.
+
+Con latencia y con contención cada modo ganó una ronda. El adaptativo tardó en promedio un 1,76 % y un 6,26 % más respectivamente. Una pausa de 2,794 s en el segundo caso adaptativo con contención contribuyó a la variación. La referencia difiere de 23.16 incluso con el mismo paquete. Conviene probar la opción con memoria limitada y mantener el modo fijo por defecto hasta disponer de más repeticiones en el entorno de destino.
+
+Para repetir desde la raíz con JAVA_HOME configurado y ambos plugins compilados, ejecuta los siguientes comandos. Sustituye el directorio por la ruta indicada en Isolated run. El exportador comprueba la matriz, las huellas, las confirmaciones, la actividad de los clientes y los resultados del rollback antes de escribir stress.csv en ese directorio.
+
+```powershell
+./scripts/pdi/postgres.ps1 -Csv docs/customers.csv -Phase2318 -ExpectedDigest 'AAJl1ReRlW073kKTQdBgnSvqQxBkSqajLQCjkUsSQHE='
+py -3.12 scripts/pdi/export_stress.py target/ferron_ID
+```
 
 ## Revisión antes de cerrar cada fase
 

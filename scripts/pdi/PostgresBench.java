@@ -144,7 +144,7 @@ public class PostgresBench {
         }
     }
 
-    // Disposable cluster only. Three clients saturate a single transaction lock.
+    // All isolated cases get the same trigger. Only the chosen factor adds work.
     private static final class Stress implements AutoCloseable {
         private final java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(3);
         private final java.util.concurrent.CountDownLatch ready = new java.util.concurrent.CountDownLatch(3);
@@ -152,11 +152,18 @@ public class PostgresBench {
         private volatile boolean stop;
 
         Stress(Statement stmt, String url, String table) throws Exception {
+            String scenario = System.getProperty("bench.scenario", "combined");
+            boolean latency = scenario.equals("combined") || scenario.equals("latency");
+            boolean contention = scenario.equals("combined") || scenario.equals("contention");
+            if (!latency && !contention && !scenario.equals("baseline") && !scenario.equals("heap"))
+                throw new IllegalArgumentException("Unknown stress scenario");
             stmt.execute("CREATE OR REPLACE FUNCTION bench_delay() RETURNS trigger LANGUAGE plpgsql AS $$ "
-                    + "BEGIN PERFORM pg_advisory_xact_lock(2317); "
-                    + "PERFORM pg_sleep((NEW.source_index / 10000 % 4) * 0.020); RETURN NEW; END $$");
+                    + "BEGIN " + (contention ? "PERFORM pg_advisory_xact_lock(2317); " : "")
+                    + (latency ? "PERFORM pg_sleep((NEW.source_index / 10000 % 4) * 0.020); " : "")
+                    + "RETURN NEW; END $$");
             stmt.execute("CREATE TRIGGER delay_insert BEFORE INSERT ON public." + table
                     + " FOR EACH ROW WHEN (NEW.source_index % 10000 = 0) EXECUTE FUNCTION bench_delay()");
+            if (!contention) return;
             try {
                 for (int i = 0; i < 3; i++) workers.add(pool.submit(() -> {
                     int calls = 0;
@@ -192,7 +199,7 @@ public class PostgresBench {
             }
             int total = 0;
             for (java.util.concurrent.Future<Integer> worker : workers) total += worker.get();
-            System.out.println("STRESS clients=3 queries=" + total);
+            System.out.println("STRESS clients=" + workers.size() + " queries=" + total);
         }
     }
 

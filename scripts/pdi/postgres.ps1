@@ -18,9 +18,14 @@ param(
     [switch]$Phase2313,
     [switch]$Phase2315,
     [switch]$Phase2317,
+    [switch]$Phase2318,
     [switch]$TestTruncate
 )
 $ErrorActionPreference = 'Stop'
+if ($Phase2318) {
+    if ($Phase2317) { throw 'Choose one benchmark suite' }
+    $Phase2317 = $true
+}
 if ($Phase2317) {
     if ($Phase2315) { throw 'Choose one benchmark suite' }
     $Phase2315 = $true
@@ -148,6 +153,13 @@ try {
             $limits = @(10000,10000,10000,10000,1000,1000)
             $header += ',adaptive'
         }
+        if ($Phase2318) {
+            $width = 8
+            $cases = @('baseline','heap','latency','contention','contention','latency','heap','baseline')
+            $modes = @('ferron_10000') * 16 + @('duplicate','duplicate')
+            $limits = @(10000) * 16 + @(1000,1000)
+            $header += ',scenario,heap_mib'
+        }
         $header | Set-Content -Encoding Ascii "$dir/results.csv"
     } else {
         $modes += @('duplicate','invaliddate')
@@ -164,7 +176,15 @@ try {
         }
         $limit = if ($Phase2313) { $limits[$run-1] } else { 0 }
         $adaptive = $Phase2315 -and ($run -in 2,3,6)
-        $opts = @($heap,"-Dbench.stress=$Phase2317","-Dbench.phase2315=$Phase2315","-Dbench.adaptive=$adaptive","-Dbench.sendLimit=$limit","-Dbench.phase2312=$Phase2312","-Dbench.phase2311=$Phase2311","-Dbench.phase264=$Phase264","-Dbench.phase263=$Phase263","-Dbench.variant=$format","-Dbench.phase262=$Phase262","-Dbench.kib=$kib","-Dbench.truncate=$TestTruncate","-Dbench.phase261=$Phase261","-Dbench.phase26=$Phase26","-Dbench.phase21=$Phase21","-DKETTLE_HOME=$dir","-DKETTLE_PLUGIN_BASE_FOLDERS=$dir\plugins",'-cp',"$dir;$libs",
+        $scenario = 'combined'
+        if ($Phase2318) {
+            $scenario = if ($run -le 16) { $cases[[int][Math]::Floor(($run-1)/2)] } else { 'rollback' }
+            $cap = if ($scenario -eq 'heap') { 256 } else { 2048 }
+            $heap = "-Xmx${cap}m"
+            $adaptive = $run -in 2,3,6,7,10,11,14,15,18
+            Write-Output "Trial $run scenario=$scenario adaptive=$adaptive heap=$cap"
+        }
+        $opts = @($heap,"-Dbench.scenario=$scenario","-Dbench.stress=$Phase2317","-Dbench.phase2315=$Phase2315","-Dbench.adaptive=$adaptive","-Dbench.sendLimit=$limit","-Dbench.phase2312=$Phase2312","-Dbench.phase2311=$Phase2311","-Dbench.phase264=$Phase264","-Dbench.phase263=$Phase263","-Dbench.variant=$format","-Dbench.phase262=$Phase262","-Dbench.kib=$kib","-Dbench.truncate=$TestTruncate","-Dbench.phase261=$Phase261","-Dbench.phase26=$Phase26","-Dbench.phase21=$Phase21","-DKETTLE_HOME=$dir","-DKETTLE_PLUGIN_BASE_FOLDERS=$dir\plugins",'-cp',"$dir;$libs",
             'PostgresBench',$mode,$Rows,$dir,$marker,$run) | ForEach-Object { '"' + $_ + '"' }
         $profile = $Phase264 -and $mode -eq "stream_10000"
         $java = Start-Process -FilePath "$JdkHome\bin\java.exe" -WindowStyle Hidden -PassThru -Wait:(!$profile) -ArgumentList $opts -RedirectStandardOutput $log -RedirectStandardError "$log.err"
@@ -227,6 +247,7 @@ try {
                 $record += ",$limit,$sends,$commits,$executeNs,$commitNs,$($Matches[1]),$($Matches[2]),$($Matches[3])"
             }
             if ($Phase2315) { $record += ",$adaptive" }
+            if ($Phase2318) { $record += ",$scenario,$cap" }
             $record | Add-Content -Encoding Ascii "$dir/results.csv"
         }
         Write-Output $line
