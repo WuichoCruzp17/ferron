@@ -1,0 +1,67 @@
+# Ferron Java SDK for CSV microservices
+
+**Status — proposed.** This plan extends the [Java client](../java/src/main/java/ferron/Ferron.java) and its [Maven project](../java/pom.xml). Phase numbers are local to the SDK. No new API, Maven publication or platform certification is implied.
+
+## Goal and compatibility
+
+A Java 8+ application should be able to add a Maven dependency, process a local CSV in bounded batches and decide what to do with each batch. The application owns authentication, tenant authorization, storage, transactions and idempotency. The SDK owns worker selection, process lifetime, protocol validation and delivery. Rust owns CSV parsing and business rules. Pentaho, Node.js, Spring and a database are optional consumers or integrations.
+
+Keep both `Ferron.executeBatch` overloads, the Gson contract, `Chunk`, `Dispatcher`, object JSON Lines and positional v1. Keep explicit worker paths available to trusted deployment code. Preserve current defaults of concurrency 1 and FAIL_FAST. Protect Pentaho's existing package-level integration and TypeScript behavior with regression tests. Additive APIs can offer stricter policies. Document any incompatible change separately.
+
+## Implementation phases
+
+Each phase includes unit tests in the same change. The exit checks below are required evidence for this plan.
+
+| Phase | Deliverable | Exit checks |
+|---|---|---|
+| SDK-01 | Establish the baseline and threat model. Inventory trusted configuration, untrusted CSVs, worker artifacts, logs and dispatcher effects. Bring [contract checks](../java/ContractTest.java) and [smoke checks](../java/Smoke.java) into the Maven test lifecycle while preserving current launchers. | Record the public API and current outcomes for both formats, empty files, invalid rows and dispatcher failures. Run the existing Java, TypeScript and Pentaho checks before refactoring. Record environment gaps. |
+| SDK-02 | Separate orchestration, file policy, process execution, protocol codecs and reporting behind the existing facade. Keep new components internal until tested. | A fake worker can complete a session without a real process. Both real formats still produce the baseline results. The core dependency tree excludes PDI, JDBC drivers and Spring. |
+| SDK-03 | Add a typed Java 8 API for immutable job options, schema, batch results and error categories. Supply adapters for existing Gson callers. | Invalid options fail before starting a process. Tests cover missing fields, invalid sizes, null values, mutable inputs, schema order and unknown protocol versions. Compile an unchanged legacy consumer. |
+| SDK-04 | Add file and configuration policies for services. Resolve inputs under a trusted per-job directory, check links and regular files, and use private staging when the source can change. Bound upload bytes, rows, columns, field length and batch size at the layer that reads each value. | Reject out-of-scope paths, link escapes, non-files and excessive inputs. Test exact boundaries, concurrent jobs and cleanup. Document which limits require worker changes. Reject unsupported mandatory limits. |
+| SDK-05 | Package a version-matched worker for each supported OS and CPU. Resolve it offline from Maven artifacts or an administrator-provided location. Verify trusted provenance and integrity before launch. | Test missing, corrupted, wrong-platform and mismatched workers. Concurrent extraction uses a private directory, atomic publication and safe permissions. No executable comes from request data, the current directory or an implicit network download. |
+| SDK-06 | Harden process and protocol handling. Use argument arrays, minimal environment, a controlled working directory and bounded, redacted diagnostics. Limit message bytes before decoding and validate message structure, actions, sequence, widths and acknowledgements. | Fake workers emit truncated, oversized, malformed and out-of-order messages, excessive stderr, missing reports and nonzero exits. No invalid batch reaches the dispatcher. Test paths with Unicode and spaces. |
+| SDK-07 | Add configurable admission limits, deadlines, cancellation and bounded shutdown. Keep one outstanding batch per worker. Coordinate independent jobs without sharing mutable state. | Cancel during startup, blocked reads, dispatch and shutdown. Verify worker termination, stream closure, interrupt handling and permit release. Define cooperative callback cancellation and test a callback that ignores interruption. |
+| SDK-08 | Define failure and recovery semantics. Separate rejected records, pre-dispatch failures, successful acknowledgements and unknown outcomes. Provide optional metrics and structured errors without row contents. | Simulate a commit followed by a lost acknowledgement. Report uncertainty without automatic replay. Demonstrate an application-owned idempotency key across retries. Assert that sample secrets and CSV values never appear in default diagnostics. |
+| SDK-09 | Provide a standalone Java example and an optional microservice example with bounded uploads, worker admission, job cancellation and cleanup. Document application-side access controls. | A clean consumer builds from a local Maven repository and processes a CSV without Rust tooling, Node.js, Pentaho or a database. Verify simultaneous tenants cannot read each other's files or reports. |
+| SDK-10 | Validate compatibility and performance. Test the packaged artifacts across the matrix below, compare both transports and check long-running behavior. | Publish measured runtimes, memory, throughput, failures and cleanup outcomes. Compare identical data and limits against SDK-01. Mark unexecuted combinations as pending. |
+| SDK-11 | Prepare a release candidate with Maven metadata, sources, Javadoc, licenses, dependency inventory, signed artifacts, checksums, migration guide and security reporting instructions. | Verify reproducible inputs, scan dependencies and secrets, resolve blocking findings, check signatures and install from staging into a clean consumer. Publish only after release approval. |
+
+## SOLID design
+
+| Principle | Design decision | Verification |
+|---|---|---|
+| Single responsibility | Keep session coordination separate from worker lookup, process I/O, decoding and dispatch. | Codec tests run on streams without launching Rust. |
+| Open/closed | Register an additional codec or platform resolver through a small interface. | A test implementation works without editing the session loop. |
+| Liskov substitution | Both codecs preserve column order, missing vs null, source positions, actions and failure semantics. | Run the same contract suite against both implementations. |
+| Interface segregation | Keep dispatch, cancellation and metrics independent. | A minimal consumer implements only the dispatcher. |
+| Dependency inversion | Inject a worker launcher, resolver and clock into orchestration. | Use deterministic fakes for timeouts and process failures, then repeat critical cases with the packaged worker. |
+
+## Test layout and execution
+
+```text
+java/
+  src/main/java/ferron/       Production API and internal implementations
+  src/test/java/ferron/       Unit tests, test doubles and integration tests
+  src/test/resources/         Small synthetic CSVs and protocol fixtures
+  examples/                   Standalone consumer and optional service
+tests/contract/               Shared cross-language fixtures
+```
+
+Use a Java 8 compatible test framework. Run unit tests named `*Test` with Maven Surefire and integration tests named `*IT` with Failsafe. Keep test helpers out of production JARs. Use temporary directories and synthetic data. Keep large benchmarks opt-in.
+
+| Planned command | Expected scope |
+|---|---|
+| `mvn -f java/pom.xml test` | Fast deterministic unit tests without network, database or installed worker. |
+| `mvn -f java/pom.xml verify -Pintegration` | Contract and lifecycle checks with a packaged worker. Fail explicitly when required artifacts are missing. |
+| `mvn -f java/pom.xml verify -Pstress` | Repeated workloads, constrained resources and cancellation. Keep reports outside the source tree. |
+
+The profiles above are planned work. Until then use the [current Java instructions](../README.md#java-8) and [client comparison](clients.md).
+
+## Release gates
+
+- **Compatibility.** Target Java 8 bytecode and APIs. Exercise JDK 8, 11, 17, 21 and 25 where available on Windows x64, Linux x64/ARM64 and macOS Intel/Apple Silicon. Record the actual JDK, OS and CPU for every run. Separate compilation, worker smoke tests and full SDK integration results.
+- **Security.** Keep secrets and raw exception details out of logs and child environments. Use an independently trusted release key or approved artifact repository. Pair SDK limits with deployment-level CPU, memory, disk and process quotas. Test that failure paths cannot bypass the configured policy.
+- **Correctness.** Compare shared fixtures across clients. Verify counts, ordering and payloads. Reject incomplete reports. Acknowledged delivery and durable storage have different meanings. A batch ID alone is not a durable retry key.
+- **Performance.** Start with 250,000 rows and repeat finalists on the [two-million-row Customers file](pentaho-plugins.md#test-data-and-metrics). Include wide fields, Unicode, 0%, 1% and 10% rejections, slow dispatch and parallel jobs. Warm up, alternate order and record at least three measured runs per case. Report median throughput, p95 batch latency, JVM heap, worker RSS, CPU, process count and cleanup time separately. Agree on regression limits from the baseline before optimizing.
+
+**First milestone.** SDK-01 is complete when a maintainer can reproduce the existing behavior and inspect the threat model without modifying production behavior. Start automatic worker distribution only after the trust boundaries and file policies are defined.

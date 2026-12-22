@@ -72,6 +72,8 @@ The `full` mode retains individual outcomes. The `metrics` mode keeps all counte
 
 ## Java 8+
 
+See the [Java SDK roadmap for CSV microservices](docs/java-sdk-roadmap.md) for planned Maven packaging, security controls, SOLID design and release tests.
+
 Build the local worker with `cargo build --locked -p ferron-engine --bin ferron-worker`.
 Run `mvn -f java/pom.xml clean install` and add `io.ferron:ferron-batch:0.1.0` to your Maven project.
 Pass the executable path (on Windows, `target/debug/ferron-worker.exe`) separately from the CSV.
