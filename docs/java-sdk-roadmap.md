@@ -1,6 +1,6 @@
 # Ferron Java SDK for CSV microservices
 
-**Status — [SDK-01 completed on Windows x64 with JDK 8](java-sdk-baseline.md). SDK-02 through SDK-11 are planned.** This plan extends the [Java client](../java/src/main/java/ferron/Ferron.java) and its [Maven project](../java/pom.xml). Phase numbers are local to the SDK. No new API, Maven publication or platform certification is implied.
+**Status — [SDK-01 completed on Windows x64 with JDK 8](java-sdk-baseline.md). [SDK-02 completed](#sdk-02-implementation-record). SDK-03 through SDK-11 are planned.** This plan extends the [Java client](../java/src/main/java/ferron/Ferron.java) and its [Maven project](../java/pom.xml). Phase numbers are local to the SDK. No new API, Maven publication or platform certification is implied.
 
 ## Goal and compatibility
 
@@ -25,6 +25,26 @@ Each phase includes unit tests in the same change. The exit checks below are req
 | SDK-09 | Provide a standalone Java example and an optional microservice example with bounded uploads, worker admission, job cancellation and cleanup. Document application-side access controls. | A clean consumer builds from a local Maven repository and processes a CSV without Rust tooling, Node.js, Pentaho or a database. Verify simultaneous tenants cannot read each other's files or reports. |
 | SDK-10 | Validate compatibility and performance. Test the packaged artifacts across the matrix below, compare both transports and check long-running behavior. | Publish measured runtimes, memory, throughput, failures and cleanup outcomes. Compare identical data and limits against SDK-01. Mark unexecuted combinations as pending. |
 | SDK-11 | Prepare a release candidate with Maven metadata, sources, Javadoc, licenses, dependency inventory, signed artifacts, checksums, migration guide and security reporting instructions. | Verify reproducible inputs, scan dependencies and secrets, resolve blocking findings, check signatures and install from staging into a clean consumer. Publish only after release approval. |
+
+## SDK-02 implementation record
+
+The [Ferron facade](../java/src/main/java/ferron/Ferron.java) keeps the two public entry points and the existing package-level hooks. All extracted classes remain package-private. Each call owns its worker connection and positional column state.
+
+| Component | Responsibility |
+|---|---|
+| [BatchConfiguration](../java/src/main/java/ferron/BatchConfiguration.java) | Copy and validate options before launching a worker. |
+| [WorkerCommand](../java/src/main/java/ferron/WorkerCommand.java) | Build separate executable, CSV and flag arguments while preserving relative CSV paths. |
+| [LocalWorker](../java/src/main/java/ferron/LocalWorker.java) | Start the child, expose the tracking callback, write UTF-8 requests, check exit status and close resources. |
+| [JsonLines](../java/src/main/java/ferron/JsonLines.java) | Decode the default response format. Existing custom decoders remain injectable. |
+| [BatchRows](../java/src/main/java/ferron/BatchRows.java) | Read the optional header, map positional rows or pass direct rows to PDI. |
+| [Acknowledgement](../java/src/main/java/ferron/Acknowledgement.java) | Translate dispatcher counts, exceptions and interrupts into the existing protocol behavior. |
+| [BatchSession](../java/src/main/java/ferron/BatchSession.java) | Coordinate configuration, dispatch, acknowledgements and the final report through a launcher and connection interface. |
+
+The [session tests](../java/src/test/java/ferron/BatchSessionTest.java) use an in-memory process. They cover a complete exchange, rejection before launch, invalid headers, unsuccessful exits, interrupted dispatch and decoder setup failures. The [command test](../java/src/test/java/ferron/WorkerCommandTest.java) checks argument boundaries and flag order. Deployments still supply trusted worker and CSV paths. File isolation, worker provenance, message limits and timeouts remain planned controls.
+
+On Windows x64 with JDK 8, Maven passed 13 unit tests and four integration invocations. Comparing the facade and its nested types with `javap -package -s` showed unchanged signatures. The runtime dependency tree contains Gson and its transitive annotations. TypeScript type checking and 24 tests passed, as did PDI Input and Output integration. The MessagePack prototype required rebuilding an older local executable for prefetch. Both prefetch modes and invalid-frame checks passed after rebuilding, with five Rust warnings about the prototype's undeclared `alloc-profile` feature.
+
+For manual compilation include all Java sources in `java/src/main/java/ferron`. Maven consumers keep the same dependency. This phase does not publish a new SDK or update installed plugins.
 
 ## SOLID design
 
@@ -64,4 +84,4 @@ The unit suite and integration profile are available. The stress profile is plan
 - **Correctness.** Compare shared fixtures across clients. Verify counts, ordering and payloads. Reject incomplete reports. Acknowledged delivery and durable storage have different meanings. A batch ID alone is not a durable retry key.
 - **Performance.** Start with 250,000 rows and repeat finalists on the [two-million-row Customers file](pentaho-plugins.md#test-data-and-metrics). Include wide fields, Unicode, 0%, 1% and 10% rejections, slow dispatch and parallel jobs. Warm up, alternate order and record at least three measured runs per case. Report median throughput, p95 batch latency, JVM heap, worker RSS, CPU, process count and cleanup time separately. Agree on regression limits from the baseline before optimizing.
 
-**Next milestone.** SDK-02 will separate the internal responsibilities behind the existing facade. Start automatic worker distribution only after the trust boundaries and file policies are defined.
+**Next milestone.** SDK-03 will add typed Java 8 options and results alongside the existing Gson API. Start automatic worker distribution only after the trust boundaries and file policies are defined.

@@ -20,7 +20,7 @@ try {
     if ($LASTEXITCODE) {throw 'Worker build failed'}
     $compat = @('-source', '8', '-target', '8')
     $sources = (Get-ChildItem pentaho/src/ferron/*.java).FullName
-    & "$jdk\javac.exe" @compat -encoding UTF-8 -cp "$libs;$gsonJar" -d $classes java/src/main/java/ferron/Ferron.java $sources
+    & "$jdk\javac.exe" @compat -encoding UTF-8 -cp "$libs;$gsonJar" -d $classes (Get-ChildItem java/src/main/java/ferron/*.java).FullName $sources
     if ($LASTEXITCODE) {throw 'PDI compilation failed'}
     & "$jdk\jar.exe" cf "$plugin\ferron-input.jar" -C $classes . -C pentaho ferron.svg
     if ($LASTEXITCODE) {throw 'Plugin packaging failed'}

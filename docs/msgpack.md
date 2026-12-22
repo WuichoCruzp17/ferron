@@ -57,7 +57,7 @@ $cp = 'target/phase3;java/target/dependency/*'
 $json = 'target/release/ferron-worker.exe'
 $binary = 'target/phase3/release/ferron-msgpack.exe'
 $sources = (Get-ChildItem scripts/msgpack/*.java).FullName
-javac --release 8 -encoding UTF-8 -cp $cp -d target/phase3 java/src/main/java/ferron/Ferron.java java/ContractTest.java scripts/JsonlBenchmark.java $sources
+javac --release 8 -encoding UTF-8 -cp $cp -d target/phase3 (Get-ChildItem java/src/main/java/ferron/*.java).FullName java/ContractTest.java scripts/JsonlBenchmark.java $sources
 java -cp $cp ContractTest $json
 java -cp $cp MessagePackTest $json $binary
 java -cp $cp ferron.FrameTest

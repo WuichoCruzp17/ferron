@@ -37,7 +37,7 @@ try {
     $hook = 'BenchmarkTransport.executeTrackedRows(types, dates, sink, '
     [IO.File]::WriteAllText("$dir\FerronInput.java",$step.Replace('Ferron.executeTrackedRows(', $hook))
     $sources = (Get-ChildItem pentaho/src/ferron/*.java -Exclude FerronInput.java).FullName
-    & "$jdk\javac.exe" -encoding UTF-8 -cp "$libs;$Gson;$Msgpack" -d "$dir\classes" $sources "$dir\FerronInput.java" java/src/main/java/ferron/Ferron.java scripts/native/java/NativeBatch.java scripts/msgpack/MessagePackClient.java "$PSScriptRoot\BenchmarkTransport.java"
+    & "$jdk\javac.exe" -encoding UTF-8 -cp "$libs;$Gson;$Msgpack" -d "$dir\classes" $sources "$dir\FerronInput.java" (Get-ChildItem java/src/main/java/ferron/*.java).FullName scripts/native/java/NativeBatch.java scripts/msgpack/MessagePackClient.java "$PSScriptRoot\BenchmarkTransport.java"
     if ($LASTEXITCODE) {throw 'Plugin compilation failed'}
     & "$jdk\jar.exe" cf "$plugin\ferron-input.jar" -C "$dir\classes" . -C pentaho ferron.svg
     if ($LASTEXITCODE) {throw 'Plugin packaging failed'}

@@ -88,7 +88,7 @@ were active. Zero is not an estimate for workloads with rules.
 These intervals overlap the worker loop. Do not sum them across threads.
 The main thread spent only 24 ms at the median obtaining source blocks.
 A faster CSV parser may save CPU, but the measured handoff delay is small.
-Java sends its reply after [dispatch](../java/src/main/java/ferron/Ferron.java#L200).
+Java sends its reply after [dispatch](../java/src/main/java/ferron/Acknowledgement.java).
 The Java read timer includes waiting on Rust, so adding it to Rust's
 reply wait would double count overlapping activity.
 
