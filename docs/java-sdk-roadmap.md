@@ -1,6 +1,6 @@
 # Ferron Java SDK for CSV microservices
 
-**Status — [SDK-01 completed on Windows x64 with JDK 8](java-sdk-baseline.md). [SDK-02 completed](#sdk-02-implementation-record). SDK-03 through SDK-11 are planned.** This plan extends the [Java client](../java/src/main/java/ferron/Ferron.java) and its [Maven project](../java/pom.xml). Phase numbers are local to the SDK. No new API, Maven publication or platform certification is implied.
+**Status — [SDK-01 completed on Windows x64 with JDK 8](java-sdk-baseline.md). [SDK-02 completed](#sdk-02-implementation-record). [SDK-03 completed](java-sdk-typed.md). SDK-04 through SDK-11 are planned.** This plan extends the [Java client](../java/src/main/java/ferron/Ferron.java) and its [Maven project](../java/pom.xml). Phase numbers are local to the SDK. The typed API is available in the source tree. Maven publication and platform certification remain pending.
 
 ## Goal and compatibility
 
@@ -46,6 +46,12 @@ On Windows x64 with JDK 8, Maven passed 13 unit tests and four integration invoc
 
 For manual compilation include all Java sources in `java/src/main/java/ferron`. Maven consumers keep the same dependency. This phase does not publish a new SDK or update installed plugins.
 
+## SDK-03 implementation record
+
+The [typed Java guide](java-sdk-typed.md) covers builders, report stages and Gson conversion. The two new Ferron.execute methods keep legacy executeBatch calls unambiguous. [Option tests](../java/src/test/java/ferron/BatchOptionsTest.java) cover invalid version, size, null, key and rule inputs, schema order and defensive copies. [Worker tests](../java/src/test/java/WorkerIT.java) check the shared fixture in both formats and compare the typed and legacy reports.
+
+On Windows x64 and Java 8, 19 unit tests and seven integration invocations passed. The unchanged launchers compiled against the SDK-02 JAR and ran with SDK-03. The guide example returned two valid rows and one rejection. TypeScript type checking, all 24 TypeScript tests and both PDI integration suites passed. No service-specific access or quota policy is enabled by this phase.
+
 ## SOLID design
 
 | Principle | Design decision | Verification |
@@ -84,4 +90,4 @@ The unit suite and integration profile are available. The stress profile is plan
 - **Correctness.** Compare shared fixtures across clients. Verify counts, ordering and payloads. Reject incomplete reports. Acknowledged delivery and durable storage have different meanings. A batch ID alone is not a durable retry key.
 - **Performance.** Start with 250,000 rows and repeat finalists on the [two-million-row Customers file](pentaho-plugins.md#test-data-and-metrics). Include wide fields, Unicode, 0%, 1% and 10% rejections, slow dispatch and parallel jobs. Warm up, alternate order and record at least three measured runs per case. Report median throughput, p95 batch latency, JVM heap, worker RSS, CPU, process count and cleanup time separately. Agree on regression limits from the baseline before optimizing.
 
-**Next milestone.** SDK-03 will add typed Java 8 options and results alongside the existing Gson API. Start automatic worker distribution only after the trust boundaries and file policies are defined.
+**Next milestone.** SDK-04 will enforce file and configuration policies for services. Start automatic worker distribution only after the trust boundaries and file policies are defined.

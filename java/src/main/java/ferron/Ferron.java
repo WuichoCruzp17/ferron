@@ -34,6 +34,23 @@ public final class Ferron {
         long dispatch(Chunk chunk) throws Exception;
     }
 
+    /** Execute an immutable version 1 job using object-based JSON Lines. */
+    public static BatchResult execute(Path worker, Path csv, BatchOptions options, Dispatcher dispatcher)
+            throws IOException, InterruptedException {
+        return execute(worker, csv, options, Format.OBJECTS, dispatcher);
+    }
+
+    /** Execute a typed job with the same synchronous dispatcher as executeBatch. */
+    public static BatchResult execute(Path worker, Path csv, BatchOptions options, Format format,
+                                      Dispatcher dispatcher) throws IOException, InterruptedException {
+        JsonObject report = executeBatch(worker, csv, options.toJson(), format, dispatcher);
+        try {
+            return new BatchResult(report);
+        } catch (IllegalArgumentException invalidReport) {
+            throw new IOException("Invalid Ferron execution report", invalidReport);
+        }
+    }
+
     public static JsonObject executeBatch(Path worker, Path csv, JsonObject options,
                                           Dispatcher dispatcher) throws IOException, InterruptedException {
         return executeBatch(worker, csv, options, Format.OBJECTS, dispatcher);
