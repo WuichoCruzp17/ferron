@@ -1,6 +1,6 @@
 # Ferron Java SDK for CSV microservices
 
-**Status — proposed.** This plan extends the [Java client](../java/src/main/java/ferron/Ferron.java) and its [Maven project](../java/pom.xml). Phase numbers are local to the SDK. No new API, Maven publication or platform certification is implied.
+**Status — [SDK-01 completed on Windows x64 with JDK 8](java-sdk-baseline.md). SDK-02 through SDK-11 are planned.** This plan extends the [Java client](../java/src/main/java/ferron/Ferron.java) and its [Maven project](../java/pom.xml). Phase numbers are local to the SDK. No new API, Maven publication or platform certification is implied.
 
 ## Goal and compatibility
 
@@ -49,13 +49,13 @@ tests/contract/               Shared cross-language fixtures
 
 Use a Java 8 compatible test framework. Run unit tests named `*Test` with Maven Surefire and integration tests named `*IT` with Failsafe. Keep test helpers out of production JARs. Use temporary directories and synthetic data. Keep large benchmarks opt-in.
 
-| Planned command | Expected scope |
+| Command | Expected scope |
 |---|---|
 | `mvn -f java/pom.xml test` | Fast deterministic unit tests without network, database or installed worker. |
 | `mvn -f java/pom.xml verify -Pintegration` | Contract and lifecycle checks with a packaged worker. Fail explicitly when required artifacts are missing. |
 | `mvn -f java/pom.xml verify -Pstress` | Repeated workloads, constrained resources and cancellation. Keep reports outside the source tree. |
 
-The profiles above are planned work. Until then use the [current Java instructions](../README.md#java-8) and [client comparison](clients.md).
+The unit suite and integration profile are available. The stress profile is planned for SDK-10. See the [current Java instructions](../README.md#java-8) and [client comparison](clients.md).
 
 ## Release gates
 
@@ -64,4 +64,4 @@ The profiles above are planned work. Until then use the [current Java instructio
 - **Correctness.** Compare shared fixtures across clients. Verify counts, ordering and payloads. Reject incomplete reports. Acknowledged delivery and durable storage have different meanings. A batch ID alone is not a durable retry key.
 - **Performance.** Start with 250,000 rows and repeat finalists on the [two-million-row Customers file](pentaho-plugins.md#test-data-and-metrics). Include wide fields, Unicode, 0%, 1% and 10% rejections, slow dispatch and parallel jobs. Warm up, alternate order and record at least three measured runs per case. Report median throughput, p95 batch latency, JVM heap, worker RSS, CPU, process count and cleanup time separately. Agree on regression limits from the baseline before optimizing.
 
-**First milestone.** SDK-01 is complete when a maintainer can reproduce the existing behavior and inspect the threat model without modifying production behavior. Start automatic worker distribution only after the trust boundaries and file policies are defined.
+**Next milestone.** SDK-02 will separate the internal responsibilities behind the existing facade. Start automatic worker distribution only after the trust boundaries and file policies are defined.
